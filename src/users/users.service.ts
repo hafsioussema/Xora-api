@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model } from 'mongoose';
+import * as bcrypt from 'bcrypt';
 import { User, UserDocument } from './schemas/user.schema';
 import { CreateUserDto, UpdateUserDto } from './dto/user.dto';
 
@@ -16,7 +17,13 @@ export class UsersService {
    * Créer un nouvel utilisateur
    */
   async create(createUserDto: CreateUserDto): Promise<UserDocument> {
-    const newUser = new this.userModel(createUserDto);
+    // Hasher le mot de passe avant de le stocker
+    const hashedPassword = await bcrypt.hash(createUserDto.password, 10);
+    const userWithHashedPassword = {
+      ...createUserDto,
+      password: hashedPassword,
+    };
+    const newUser = new this.userModel(userWithHashedPassword);
     return newUser.save();
   }
 

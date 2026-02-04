@@ -7,8 +7,9 @@ import {
   HttpException,
   HttpStatus,
 } from '@nestjs/common';
+import { ApiOperation, ApiBody, ApiResponse, ApiTags, ApiBearerAuth } from '@nestjs/swagger';
 import { AuthService } from './auth.service';
-import { CreateUserDto, LoginDto, RefreshTokenDto } from '../users/dto/user.dto';
+import { CreateUserDto, LoginDto, RefreshTokenDto, AuthResponseDto } from '../users/dto/user.dto';
 import { LocalAuthGuard } from './guards/local-auth.guard';
 import { JwtAuthGuard } from './guards/jwt-auth.guard';
 
@@ -16,6 +17,7 @@ import { JwtAuthGuard } from './guards/jwt-auth.guard';
  * Contrôleur Auth
  * Endpoints pour la gestion de l'authentification
  */
+@ApiTags('Authentication')
 @Controller('auth')
 export class AuthController {
   constructor(private authService: AuthService) {}
@@ -25,6 +27,35 @@ export class AuthController {
    * Enregistrer un nouvel utilisateur
    */
   @Post('register')
+  @ApiOperation({
+    summary: 'Enregistrer un nouvel utilisateur',
+    description: 'Crée un nouveau compte utilisateur et retourne les tokens JWT',
+  })
+  @ApiBody({
+    type: CreateUserDto,
+    examples: {
+      example1: {
+        summary: 'Exemple d\'enregistrement',
+        value: {
+          email: 'user@example.com',
+          password: 'SecurePassword123!',
+          firstName: 'John',
+          lastName: 'Doe',
+          bio: 'Développeur passionné',
+          walletAddress: '0x1234567890abcdef1234567890abcdef12345678',
+        },
+      },
+    },
+  })
+  @ApiResponse({
+    status: 201,
+    description: 'Utilisateur créé avec succès',
+    type: AuthResponseDto,
+  })
+  @ApiResponse({
+    status: 400,
+    description: 'Erreur de validation ou email déjà utilisé',
+  })
   async register(@Body() createUserDto: CreateUserDto) {
     try {
       return await this.authService.register(createUserDto);
@@ -41,6 +72,31 @@ export class AuthController {
    * Connexion utilisateur
    */
   @Post('login')
+  @ApiOperation({
+    summary: 'Connecter un utilisateur',
+    description: 'Authentifie l\'utilisateur et retourne les tokens JWT',
+  })
+  @ApiBody({
+    type: LoginDto,
+    examples: {
+      example1: {
+        summary: 'Exemple de connexion',
+        value: {
+          email: 'user@example.com',
+          password: 'SecurePassword123!',
+        },
+      },
+    },
+  })
+  @ApiResponse({
+    status: 200,
+    description: 'Connexion réussie',
+    type: AuthResponseDto,
+  })
+  @ApiResponse({
+    status: 401,
+    description: 'Email ou mot de passe incorrect',
+  })
   async login(@Body() loginDto: LoginDto) {
     try {
       return await this.authService.login(loginDto);
@@ -57,6 +113,35 @@ export class AuthController {
    * Rafraîchir le access token avec le refresh token
    */
   @Post('refresh')
+  @ApiOperation({
+    summary: 'Rafraîchir le token d\'accès',
+    description: 'Utilise le refresh token pour obtenir un nouvel access token',
+  })
+  @ApiBody({
+    type: RefreshTokenDto,
+    examples: {
+      example1: {
+        summary: 'Exemple de rafraîchissement',
+        value: {
+          refresh_token: 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...',
+        },
+      },
+    },
+  })
+  @ApiResponse({
+    status: 200,
+    description: 'Token rafraîchi avec succès',
+    schema: {
+      properties: {
+        access_token: { type: 'string' },
+        refresh_token: { type: 'string' },
+      },
+    },
+  })
+  @ApiResponse({
+    status: 401,
+    description: 'Refresh token invalide ou expiré',
+  })
   async refresh(@Body() refreshTokenDto: RefreshTokenDto) {
     try {
       // Décoder le refresh token pour obtenir l'user ID
@@ -84,6 +169,24 @@ export class AuthController {
    */
   @Post('logout')
   @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth('JWT')
+  @ApiOperation({
+    summary: 'Déconnecter l\'utilisateur',
+    description: 'Invalide les tokens de l\'utilisateur connecté',
+  })
+  @ApiResponse({
+    status: 201,
+    description: 'Déconnexion réussie',
+    schema: {
+      properties: {
+        message: { type: 'string' },
+      },
+    },
+  })
+  @ApiResponse({
+    status: 401,
+    description: 'Token invalide ou manquant',
+  })
   async logout(@Req() req: any) {
     try {
       return await this.authService.logout(req.user.sub);

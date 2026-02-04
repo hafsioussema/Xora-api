@@ -117,7 +117,7 @@ export class AuthService {
 
     const refresh_token = this.jwtService.sign(payload, {
       expiresIn: (process.env.JWT_REFRESH_EXPIRATION || '7d') as any,
-      secret: process.env.JWT_REFRESH_SECRET || process.env.JWT_SECRET,
+      // Utiliser la même clé que pour l'access_token pour la cohérence
     });
 
     return { access_token, refresh_token };

@@ -64,16 +64,18 @@ export const UserSchema = SchemaFactory.createForClass(User);
 /**
  * Middleware Mongoose pour hasher le mot de passe avant sauvegarde
  */
-UserSchema.pre('save', async function (next) {
-  if (!this.isModified('password')) return next();
+UserSchema.pre('save', async function (next: any) {
+  if (!this.isModified('password')) {
+    return next();
+  }
 
   try {
     const salt = await bcrypt.genSalt(10);
     this.password = await bcrypt.hash(this.password, salt);
+    return next();
   } catch (error) {
     return next(error as Error);
   }
-  next();
 });
 
 /**

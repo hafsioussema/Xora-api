@@ -112,11 +112,11 @@ export class AuthService {
     };
 
     const access_token = this.jwtService.sign(payload, {
-      expiresIn: (process.env.JWT_EXPIRATION || '15m') as string | number,
+      expiresIn: (process.env.JWT_EXPIRATION || '15m') as any,
     });
 
     const refresh_token = this.jwtService.sign(payload, {
-      expiresIn: (process.env.JWT_REFRESH_EXPIRATION || '7d') as string | number,
+      expiresIn: (process.env.JWT_REFRESH_EXPIRATION || '7d') as any,
       secret: process.env.JWT_REFRESH_SECRET || process.env.JWT_SECRET,
     });
 

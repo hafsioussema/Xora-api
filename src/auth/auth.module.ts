@@ -16,7 +16,7 @@ import { UsersModule } from '../users/users.module';
     PassportModule,
     JwtModule.register({
       secret: process.env.JWT_SECRET || 'your-secret-key-change-in-prod',
-      signOptions: { expiresIn: process.env.JWT_EXPIRATION || '15m' },
+      signOptions: { expiresIn: (process.env.JWT_EXPIRATION || '15m') as any },
     }),
     UsersModule,
   ],

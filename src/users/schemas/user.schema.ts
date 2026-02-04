@@ -70,10 +70,10 @@ UserSchema.pre('save', async function (next) {
   try {
     const salt = await bcrypt.genSalt(10);
     this.password = await bcrypt.hash(this.password, salt);
-    next();
   } catch (error) {
-    next(error);
+    return next(error as Error);
   }
+  next();
 });
 
 /**
@@ -89,8 +89,10 @@ UserSchema.methods.comparePassword = async function (
  * Méthode pour masquer les données sensibles lors de la sérialisation
  */
 UserSchema.methods.toJSON = function () {
-  const { password, refreshToken, ...rest } = this.toObject();
-  return rest;
+  const userObj = this.toObject();
+  delete userObj.password;
+  delete userObj.refreshToken;
+  return userObj;
 };
 
 export type UserDocument = User & Document;

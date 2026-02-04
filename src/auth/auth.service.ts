@@ -30,8 +30,12 @@ export class AuthService {
 
     // Créer l'utilisateur
     const user = await this.usersService.create({
-      ...createUserDto,
-      role: UserRole.USER,
+      email: createUserDto.email,
+      password: createUserDto.password,
+      firstName: createUserDto.firstName,
+      lastName: createUserDto.lastName,
+      bio: createUserDto.bio || '',
+      walletAddress: createUserDto.walletAddress || null,
     });
 
     // Générer les tokens
@@ -58,7 +62,7 @@ export class AuthService {
     }
 
     // Vérifier le mot de passe
-    const isPasswordValid = await user.comparePassword(loginDto.password);
+    const isPasswordValid = await (user as any).comparePassword(loginDto.password);
     if (!isPasswordValid) {
       throw new Error('Email ou mot de passe incorrect');
     }
@@ -108,11 +112,11 @@ export class AuthService {
     };
 
     const access_token = this.jwtService.sign(payload, {
-      expiresIn: process.env.JWT_EXPIRATION || '15m',
+      expiresIn: (process.env.JWT_EXPIRATION || '15m') as string | number,
     });
 
     const refresh_token = this.jwtService.sign(payload, {
-      expiresIn: process.env.JWT_REFRESH_EXPIRATION || '7d',
+      expiresIn: (process.env.JWT_REFRESH_EXPIRATION || '7d') as string | number,
       secret: process.env.JWT_REFRESH_SECRET || process.env.JWT_SECRET,
     });
 
@@ -125,7 +129,7 @@ export class AuthService {
   async validateUser(email: string, password: string): Promise<any> {
     const user = await this.usersService.findByEmail(email);
 
-    if (user && (await user.comparePassword(password))) {
+    if (user && (await (user as any).comparePassword(password))) {
       return user;
     }
 

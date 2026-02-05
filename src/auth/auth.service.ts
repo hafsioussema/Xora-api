@@ -14,7 +14,7 @@ export class AuthService {
   constructor(
     private usersService: UsersService,
     private jwtService: JwtService,
-  ) {}
+  ) { }
 
   /**
    * Enregistrer un nouvel utilisateur
@@ -25,7 +25,7 @@ export class AuthService {
       createUserDto.email,
     );
     if (existingUser) {
-      throw new Error('Cet email est déjà utilisé');
+      throw new Error('Email already in use');
     }
 
     // Créer l'utilisateur
@@ -58,13 +58,13 @@ export class AuthService {
     const user = await this.usersService.findByEmail(loginDto.email);
 
     if (!user || !user.isActive) {
-      throw new Error('Email ou mot de passe incorrect');
+      throw new Error('Invalid email or password');
     }
 
     // Vérifier le mot de passe
     const isPasswordValid = await (user as any).comparePassword(loginDto.password);
     if (!isPasswordValid) {
-      throw new Error('Email ou mot de passe incorrect');
+      throw new Error('Invalid email or password');
     }
 
     // Mettre à jour la date du dernier login
@@ -90,7 +90,7 @@ export class AuthService {
     const user = await this.usersService.findById(userId);
 
     if (!user || user.refreshToken !== refreshToken || !user.isActive) {
-      throw new Error('Refresh token invalide');
+      throw new Error('Invalid refresh token');
     }
 
     const { access_token } = await this.generateTokens(user);

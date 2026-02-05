@@ -17,12 +17,14 @@ export class UsersService {
    * Créer un nouvel utilisateur
    */
   async create(createUserDto: CreateUserDto): Promise<UserDocument> {
-    // Hasher le mot de passe avant de le stocker
-    const hashedPassword = await bcrypt.hash(createUserDto.password, 10);
-    const userWithHashedPassword = {
-      ...createUserDto,
-      password: hashedPassword,
-    };
+    // Hasher le mot de passe avant de le stocker (si fourni)
+    const userWithHashedPassword = createUserDto.password
+      ? {
+          ...createUserDto,
+          password: await bcrypt.hash(createUserDto.password, 10),
+        }
+      : createUserDto;
+    
     const newUser = new this.userModel(userWithHashedPassword);
     return newUser.save();
   }
@@ -102,5 +104,42 @@ export class UsersService {
   async userExists(email: string): Promise<boolean> {
     const user = await this.findByEmail(email);
     return !!user;
+  }
+
+  /**
+   * Trouver un utilisateur par adresse wallet
+   */
+  async findByWalletAddress(walletAddress: string): Promise<UserDocument | null> {
+    return this.userModel.findOne({ 
+      walletAddress: walletAddress.toLowerCase() 
+    });
+  }
+
+  /**
+   * Mettre à jour le nonce pour un utilisateur
+   */
+  async updateNonce(
+    walletAddress: string,
+    nonce: string,
+    expiresAt: Date,
+  ): Promise<UserDocument> {
+    return this.userModel.findOneAndUpdate(
+      { walletAddress: walletAddress.toLowerCase() },
+      { nonce, nonceExpiresAt: expiresAt },
+      { new: true, upsert: true, setDefaultsOnInsert: true },
+    );
+  }
+
+  /**
+   * Créer un utilisateur Web3 (sans email/password)
+   */
+  async createWeb3User(walletAddress: string): Promise<UserDocument> {
+    const newUser = new this.userModel({
+      walletAddress: walletAddress.toLowerCase(),
+      firstName: 'Web3',
+      lastName: 'User',
+      isVerified: true, // Les utilisateurs Web3 sont vérifiés par défaut (signature)
+    });
+    return newUser.save();
   }
 }

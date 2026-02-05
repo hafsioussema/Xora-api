@@ -17,23 +17,29 @@ export enum UserRole {
  */
 @Schema({ timestamps: true })
 export class User extends Document {
-  @Prop({ required: true, unique: true, lowercase: true, trim: true })
+  @Prop({ required: false, unique: true, sparse: true, lowercase: true, trim: true })
   email: string;
 
-  @Prop({ required: true })
+  @Prop({ required: false })
   password: string;
 
-  @Prop({ required: true })
+  @Prop({ required: false })
   firstName: string;
 
-  @Prop({ required: true })
+  @Prop({ required: false })
   lastName: string;
 
   @Prop({ default: '' })
   bio: string;
 
-  @Prop({ default: null })
+  @Prop({ default: null, unique: true, sparse: true })
   walletAddress: string | null;
+
+  @Prop({ default: null })
+  nonce: string | null;
+
+  @Prop({ default: null })
+  nonceExpiresAt: Date | null;
 
   @Prop({ default: null })
   profilePicture: string | null;
@@ -67,6 +73,9 @@ export const UserSchema = SchemaFactory.createForClass(User);
 UserSchema.methods.comparePassword = async function (
   candidatePassword: string,
 ): Promise<boolean> {
+  if (!this.password) {
+    return false;
+  }
   return bcrypt.compare(candidatePassword, this.password);
 };
 

@@ -132,3 +132,48 @@ export class RefreshTokenDto {
   })
   refresh_token: string;
 }
+
+/**
+ * DTO pour la requête de nonce Web3
+ */
+export class Web3NonceRequestDto {
+  @ApiProperty({
+    description: 'Adresse du wallet Ethereum',
+    example: '0x742d35Cc6634C0532925a3b844Bc9e7595f0bEb',
+  })
+  walletAddress: string;
+}
+
+/**
+ * DTO pour la réponse de nonce Web3
+ */
+export class Web3NonceResponseDto {
+  @ApiProperty({
+    description: 'Nonce unique à signer avec le wallet',
+    example: 'a1b2c3d4e5f6g7h8i9j0',
+  })
+  nonce: string;
+
+  @ApiProperty({
+    description: 'Adresse du wallet',
+    example: '0x742d35Cc6634C0532925a3b844Bc9e7595f0bEb',
+  })
+  walletAddress: string;
+}
+
+/**
+ * DTO pour la vérification de la signature Web3
+ */
+export class Web3VerifyDto {
+  @ApiProperty({
+    description: 'Message SIWE signé complet',
+    example: 'localhost wants you to sign in with your Ethereum account...',
+  })
+  message: string;
+
+  @ApiProperty({
+    description: 'Signature du message par le wallet',
+    example: '0x...',
+  })
+  signature: string;
+}

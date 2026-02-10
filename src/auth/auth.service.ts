@@ -20,6 +20,8 @@ export class AuthService {
 
   /**
    * Enregistrer un nouvel utilisateur
+   * ✅ Wallet linking MUST NOT happen during registration (security)
+   * ✅ Wallet must be linked AFTER login via /auth/wallet/verify
    */
   async register(createUserDto: CreateUserDto) {
     // Vérifier que l'utilisateur n'existe pas déjà
@@ -30,14 +32,14 @@ export class AuthService {
       throw new Error('Email already in use');
     }
 
-    // Créer l'utilisateur
+    // Créer l'utilisateur (wallet linking explicitly not allowed here)
     const user = await this.usersService.create({
       email: createUserDto.email,
       password: createUserDto.password,
       firstName: createUserDto.firstName,
       lastName: createUserDto.lastName,
       bio: createUserDto.bio || '',
-      walletAddress: createUserDto.walletAddress || null,
+      // ✅ walletAddress NOT set during registration - must link after email/password login
     });
 
     // Générer les tokens
@@ -87,12 +89,30 @@ export class AuthService {
 
   /**
    * Rafraîchir le access token avec le refresh token
+   * ✅ Validates refresh token signature cryptographically
    */
   async refreshAccessToken(userId: string, refreshToken: string) {
     const user = await this.usersService.findById(userId);
 
-    if (!user || user.refreshToken !== refreshToken || !user.isActive) {
+    if (!user || !user.isActive) {
       throw new Error('Invalid refresh token');
+    }
+
+    // ✅ SECURITY: Verify refresh token signature before accepting it
+    try {
+      const decoded = this.jwtService.verify(refreshToken);
+      
+      // Ensure token belongs to the requesting user
+      if (decoded.sub !== userId) {
+        throw new Error('Token does not belong to this user');
+      }
+
+      // Double-check refresh token in DB matches (defense-in-depth)
+      if (user.refreshToken !== refreshToken) {
+        throw new Error('Refresh token mismatch');
+      }
+    } catch (error) {
+      throw new Error(`Invalid refresh token: ${error.message}`);
     }
 
     const { access_token } = await this.generateTokens(user);
@@ -155,25 +175,35 @@ export class AuthService {
 
   /**
    * Générer un nonce pour l'authentification Web3
+   * Le wallet doit déjà être lié à un compte existant
    */
   async generateNonce(walletAddress: string) {
+    const normalizedWallet = walletAddress.toLowerCase();
+
+    // Vérifier que ce wallet existe et est lié à un utilisateur
+    const existingUser = await this.usersService.findByWalletAddress(normalizedWallet);
+    if (!existingUser) {
+      throw new Error('Wallet not linked to any account. Please create an account first and link your wallet.');
+    }
+
     // Générer un nonce aléatoire
     const nonce = randomBytes(16).toString('hex');
     
     // Définir l'expiration du nonce (10 minutes)
     const expiresAt = new Date(Date.now() + 10 * 60 * 1000);
 
-    // Mettre à jour ou créer l'utilisateur avec le nonce
-    await this.usersService.updateNonce(walletAddress, nonce, expiresAt);
+    // Mettre à jour le nonce pour cet utilisateur
+    await this.usersService.updateNonce(normalizedWallet, nonce, expiresAt);
 
     return {
       nonce,
-      walletAddress: walletAddress.toLowerCase(),
+      walletAddress: normalizedWallet,
     };
   }
 
   /**
    * Vérifier la signature Web3 (SIWE) et authentifier l'utilisateur
+   * ✅ ATOMIC NONCE VALIDATION: Uses atomic operation to verify and invalidate nonce
    */
   async verifyWeb3Signature(message: string, signature: string) {
     try {
@@ -189,29 +219,14 @@ export class AuthService {
 
       const walletAddress = siweMessage.address.toLowerCase();
 
-      // Vérifier le nonce
-      const user = await this.usersService.findByWalletAddress(walletAddress);
+      // ✅ ATOMIC: Verify nonce and invalidate in single DB operation (prevents replay)
+      const user = await this.usersService.validateAndInvalidateNonce(
+        walletAddress,
+        siweMessage.nonce
+      );
       
       if (!user) {
-        throw new Error('User not found. Please request a nonce first.');
-      }
-
-      if (user.nonce !== siweMessage.nonce) {
-        throw new Error('Invalid nonce');
-      }
-
-      // Vérifier l'expiration du nonce
-      if (user.nonceExpiresAt && new Date() > user.nonceExpiresAt) {
-        throw new Error('Nonce expired. Please request a new one.');
-      }
-
-      // Invalider le nonce après utilisation (sécurité)
-      await this.usersService.updateNonce(walletAddress, null, null);
-
-      // Si c'est un nouvel utilisateur (pas de firstName défini), créer son profil
-      if (!user.firstName || user.firstName === 'Web3') {
-        // L'utilisateur existe déjà (créé lors de la génération du nonce)
-        // Mais on peut le mettre à jour ici si nécessaire
+        throw new Error('Wallet not linked to any account. Please create an account first and link your wallet.');
       }
 
       // Mettre à jour la date du dernier login
@@ -239,5 +254,129 @@ export class AuthService {
   async logout(userId: string) {
     await this.usersService.updateRefreshToken(userId, null);
     return { message: 'Déconnexion réussie' };
+  }
+
+  /**
+   * Générer un nonce pour la liaison de wallet (endpoint authentifié)
+   * L'utilisateur doit être connecté pour lier son wallet
+   */
+  async generateWalletLinkNonce(walletAddress: string, userId?: string) {
+    const normalizedWallet = walletAddress.toLowerCase();
+
+    if (userId) {
+      // Vérifier si ce wallet est déjà lié à un autre utilisateur
+      const existingUser = await this.usersService.findByWalletAddress(normalizedWallet);
+      if (existingUser && existingUser._id.toString() !== userId) {
+        throw new Error('Wallet already linked to another account');
+      }
+    }
+
+    // Générer un nonce aléatoire
+    const nonce = randomBytes(16).toString('hex');
+    
+    // Définir l'expiration du nonce (10 minutes)
+    const expiresAt = new Date(Date.now() + 10 * 60 * 1000);
+
+    // Pour la liaison, on utilise une recherche directe pour mettre à jour sans upsert
+    const user = await this.usersService.findById(userId);
+    if (!user) {
+      throw new Error('User not found');
+    }
+
+    // Mettre à jour le nonce pour cet utilisateur spécifique
+    const updated = await this.usersService.updateProfile(
+      userId,
+      {
+        nonce,
+        nonceExpiresAt: expiresAt,
+      } as any,
+    );
+
+    return {
+      nonce,
+      walletAddress: normalizedWallet,
+    };
+  }
+
+  /**
+   * Vérifier la signature Web3 pour lier le wallet à un compte existant
+   * Requiert une authentification JWT
+   * ✅ ATOMIC NONCE VALIDATION: Uses atomic operation to verify and invalidate nonce
+   */
+  async verifyWalletLinkSignature(
+    userId: string,
+    message: string,
+    signature: string,
+  ) {
+    try {
+      // Parser le message SIWE
+      const siweMessage = new SiweMessage(message);
+      
+      // Vérifier la signature
+      const fields = await siweMessage.verify({ signature });
+
+      if (!fields.success) {
+        throw new Error('Invalid signature');
+      }
+
+      const walletAddress = siweMessage.address.toLowerCase();
+
+      // Récupérer l'utilisateur authentifié
+      const user = await this.usersService.findById(userId);
+      if (!user) {
+        throw new Error('User not found');
+      }
+
+      // ✅ ATOMIC: Verify nonce matches AND is not expired AND invalidate in single DB operation
+      await this.usersService.validateAndInvalidateNonceByUserId(
+        userId,
+        siweMessage.nonce
+      );
+
+      // Vérifier que le wallet n'est pas déjà utilisé
+      const existingUser = await this.usersService.findByWalletAddress(walletAddress);
+      if (existingUser && existingUser._id.toString() !== userId) {
+        throw new Error('Wallet already linked to another account');
+      }
+
+      // Lier le wallet à l'utilisateur
+      const updatedUser = await this.usersService.linkWalletToUser(userId, walletAddress);
+
+      return {
+        success: true,
+        user: this.formatUserResponse(updatedUser),
+        message: 'Wallet successfully linked to account',
+      };
+    } catch (error) {
+      throw new Error(`Wallet link verification failed: ${error.message}`);
+    }
+  }
+
+  /**
+   * Délier un wallet d'un compte utilisateur
+   * Requiert une authentification JWT
+   */
+  async unlinkWallet(userId: string) {
+    try {
+      const user = await this.usersService.findById(userId);
+      if (!user) {
+        throw new Error('User not found');
+      }
+
+      if (!user.walletAddress) {
+        throw new Error('No wallet linked to this account');
+      }
+
+      // Délier le wallet
+      const updatedUser = await this.usersService.unlinkWallet(userId);
+
+      return {
+        success: true,
+        user: this.formatUserResponse(updatedUser),
+        message: 'Wallet successfully unlinked from account',
+      };
+    } catch (error) {
+      throw new Error(`Wallet unlink failed: ${error.message}`);
+    }
   }
 }

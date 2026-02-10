@@ -116,30 +116,153 @@ export class UsersService {
   }
 
   /**
-   * Mettre à jour le nonce pour un utilisateur
+   * Mettre à jour le nonce pour un utilisateur existant (ne crée PAS de nouveau user)
    */
   async updateNonce(
     walletAddress: string,
     nonce: string,
     expiresAt: Date,
-  ): Promise<UserDocument> {
+  ): Promise<UserDocument | null> {
     return this.userModel.findOneAndUpdate(
       { walletAddress: walletAddress.toLowerCase() },
       { nonce, nonceExpiresAt: expiresAt },
-      { new: true, upsert: true, setDefaultsOnInsert: true },
+      { new: true },
     );
   }
 
   /**
-   * Créer un utilisateur Web3 (sans email/password)
+   * Valider et invalider le nonce de manière atomique
+   * ✅ ATOMIC OPERATION: Verifies nonce validity and clears it in one DB operation
+   * ✅ Prevents replay attacks from race conditions
+   * 
+   * Returns the user if nonce is valid, throws error if invalid/expired
    */
-  async createWeb3User(walletAddress: string): Promise<UserDocument> {
-    const newUser = new this.userModel({
-      walletAddress: walletAddress.toLowerCase(),
-      firstName: 'Web3',
-      lastName: 'User',
-      isVerified: true, // Les utilisateurs Web3 sont vérifiés par défaut (signature)
-    });
-    return newUser.save();
+  async validateAndInvalidateNonce(
+    walletAddress: string,
+    expectedNonce: string,
+  ): Promise<UserDocument> {
+    const normalizedWallet = walletAddress.toLowerCase();
+
+    // Atomic operation: verify nonce is correct AND not expired AND invalidate in single DB call
+    const updatedUser = await this.userModel.findOneAndUpdate(
+      {
+        walletAddress: normalizedWallet,
+        nonce: expectedNonce,
+        nonceExpiresAt: { $gt: new Date() }, // Only match if nonce is NOT expired
+      },
+      {
+        $set: { nonce: null, nonceExpiresAt: null },
+      },
+      { new: true }
+    );
+
+    if (!updatedUser) {
+      throw new Error('Invalid nonce or nonce expired');
+    }
+
+    return updatedUser;
+  }
+
+  /**
+   * Valider et invalider le nonce pour un utilisateur (par userId, pas par wallet)
+   * ✅ ATOMIC OPERATION: Used for wallet linking where user is already authenticated
+   * ✅ Prevents replay attacks and ensures nonce is cleared atomically
+   */
+  async validateAndInvalidateNonceByUserId(
+    userId: string,
+    expectedNonce: string,
+  ): Promise<UserDocument> {
+    // Atomic operation: verify nonce matches AND is not expired AND invalidate in single DB call
+    const updatedUser = await this.userModel.findOneAndUpdate(
+      {
+        _id: userId,
+        nonce: expectedNonce,
+        nonceExpiresAt: { $gt: new Date() }, // Only match if nonce is NOT expired
+      },
+      {
+        $set: { nonce: null, nonceExpiresAt: null },
+      },
+      { new: true }
+    );
+
+    if (!updatedUser) {
+      throw new Error('Invalid nonce or nonce expired');
+    }
+
+    return updatedUser;
+  }
+
+  /**
+   * Lier un wallet à un utilisateur existant (pour la conversion Web2 -> Web2+Web3)
+   * ✅ ATOMIC OPERATION: Uses MongoDB transaction to prevent race conditions
+   * ✅ Ensures wallet uniqueness even under concurrent requests
+   */
+  async linkWalletToUser(
+    userId: string,
+    walletAddress: string,
+  ): Promise<UserDocument> {
+    const normalizedWallet = walletAddress.toLowerCase();
+    
+    // Start atomic transaction to prevent race condition
+    const session = await this.userModel.startSession();
+    session.startTransaction();
+
+    try {
+      // Step 1: Atomic check - verify wallet is not linked to another user
+      const conflictingUser = await this.userModel.findOne(
+        { 
+          walletAddress: normalizedWallet,
+          _id: { $ne: userId } // Exclude current user
+        },
+        {},
+        { session }
+      );
+
+      if (conflictingUser) {
+        throw new Error('Wallet already linked to another account');
+      }
+
+      // Step 2: Atomic update - link wallet to this user
+      // Use findOneAndUpdate with _id filter to ensure we're updating the right user
+      const updatedUser = await this.userModel.findOneAndUpdate(
+        { _id: userId },
+        { 
+          walletAddress: normalizedWallet,
+          walletLinkVerifiedAt: new Date(),
+          isVerified: true,
+        },
+        { new: true, session }
+      );
+
+      if (!updatedUser) {
+        throw new Error('User not found');
+      }
+
+      // Step 3: Commit transaction (all or nothing)
+      await session.commitTransaction();
+      return updatedUser;
+    } catch (error) {
+      // Rollback transaction on error
+      await session.abortTransaction();
+      throw error;
+    } finally {
+      await session.endSession();
+    }
+  }
+
+  /**
+   * Délier un wallet d'un utilisateur
+   */
+  async unlinkWallet(userId: string): Promise<UserDocument> {
+    return this.userModel.findByIdAndUpdate(
+      userId,
+      { 
+        walletAddress: null,
+        walletLinkVerifiedAt: null,
+        nonce: null,
+        nonceExpiresAt: null,
+      },
+      { new: true },
+    );
   }
 }

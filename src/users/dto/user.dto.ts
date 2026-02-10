@@ -34,11 +34,8 @@ export class CreateUserDto {
   })
   bio?: string;
 
-  @ApiPropertyOptional({
-    description: 'Adresse portefeuille Ethereum (Web3)',
-    example: '0x1234567890abcdef1234567890abcdef12345678',
-  })
-  walletAddress?: string;
+  // ⚠️ Wallet linking MUST go through /auth/wallet/verify flow
+  // ⚠️ walletAddress removed from registration (security: no unverified wallet hijacking)
 }
 
 /**
@@ -64,16 +61,13 @@ export class UpdateUserDto {
   bio?: string;
 
   @ApiPropertyOptional({
-    description: 'Adresse portefeuille à mettre à jour',
-    example: '0xabcdefabcdefabcdefabcdefabcdefabcdefabcd',
-  })
-  walletAddress?: string;
-
-  @ApiPropertyOptional({
     description: 'URL de la photo de profil',
     example: 'https://example.com/profile.jpg',
   })
   profilePicture?: string;
+
+  // ⚠️ Wallet linking MUST go through /auth/wallet/verify flow
+  // ⚠️ walletAddress removed from profile update (security: prevent unauthorized wallet takeover)
 }
 
 /**

@@ -137,11 +137,14 @@ export class UsersController {
   /**
    * GET /users
    * Lister tous les utilisateurs actifs
+   * ⚠️ REQUIRES AUTHENTICATION
    */
   @Get()
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth('JWT')
   @ApiOperation({
     summary: 'Lister tous les utilisateurs',
-    description: 'Retourne la liste de tous les utilisateurs actifs du système',
+    description: 'Retourne la liste de tous les utilisateurs actifs du système (requires JWT)',
   })
   @ApiResponse({
     status: 200,
@@ -159,6 +162,10 @@ export class UsersController {
         },
       },
     },
+  })
+  @ApiResponse({
+    status: 401,
+    description: 'Token invalide ou manquant',
   })
   async getAllUsers() {
     try {

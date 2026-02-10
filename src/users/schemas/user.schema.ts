@@ -17,10 +17,10 @@ export enum UserRole {
  */
 @Schema({ timestamps: true })
 export class User extends Document {
-  @Prop({ required: false, unique: true, sparse: true, lowercase: true, trim: true })
+  @Prop({ required: true, unique: true, sparse: false, lowercase: true, trim: true })
   email: string;
 
-  @Prop({ required: false })
+  @Prop({ required: true })
   password: string;
 
   @Prop({ required: false })
@@ -32,8 +32,8 @@ export class User extends Document {
   @Prop({ default: '' })
   bio: string;
 
-  @Prop({ default: null, unique: true, sparse: true })
-  walletAddress: string | null;
+  @Prop({ default: undefined, unique: true, sparse: true })
+  walletAddress?: string;
 
   @Prop({ default: null })
   nonce: string | null;
@@ -58,6 +58,9 @@ export class User extends Document {
 
   @Prop({ default: null })
   refreshToken: string | null;
+
+  @Prop({ default: null })
+  walletLinkVerifiedAt: Date | null;
 
   // Timestamps automatiques (createdAt, updatedAt)
 }

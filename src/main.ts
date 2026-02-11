@@ -10,7 +10,7 @@ async function bootstrap() {
 
   // Activer CORS
   app.enableCors({
- origin: [/localhost:\d+/],  // allow all localhost ports
+    origin: true, // Allow all origins in development
     credentials: true,
   });
 
@@ -47,7 +47,7 @@ async function bootstrap() {
   });
 
   const port = process.env.PORT || 3001;
-  await app.listen(port,'0.0.0.0');
+  await app.listen(port, '0.0.0.0');
 
   console.log(`✓ PromptChain API démarrée sur http://localhost:${port}`);
   console.log(`✓ Documentation Swagger: http://localhost:${port}/api/docs`);

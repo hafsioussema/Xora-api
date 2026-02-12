@@ -9,6 +9,8 @@ import { UsersModule } from './users/users.module';
 /**
  * Module racine de l'application
  */
+import { WorkflowsModule } from './workflows/workflows.module';
+
 @Module({
   imports: [
     ConfigModule.forRoot({
@@ -20,8 +22,9 @@ import { UsersModule } from './users/users.module';
     ),
     AuthModule,
     UsersModule,
+    WorkflowsModule,
   ],
   controllers: [AppController],
   providers: [AppService],
 })
-export class AppModule {}
+export class AppModule { }

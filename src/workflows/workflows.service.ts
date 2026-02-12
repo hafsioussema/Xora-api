@@ -1,0 +1,69 @@
+import { Injectable, Logger } from '@nestjs/common';
+import { InjectModel } from '@nestjs/mongoose';
+import { Model } from 'mongoose';
+import { Workflow, WorkflowDocument } from './schemas/workflow.schema';
+import { CreateWorkflowDto } from './dto/create-workflow.dto';
+import { TelegramAdapter } from './adapters/platforms/telegram.adapter';
+import { N8nService } from './services/n8n.service';
+
+@Injectable()
+export class WorkflowsService {
+    private readonly logger = new Logger(WorkflowsService.name);
+
+    constructor(
+        @InjectModel(Workflow.name) private workflowModel: Model<WorkflowDocument>,
+        private telegramAdapter: TelegramAdapter,
+        private n8nService: N8nService,
+    ) { }
+
+    async create(createWorkflowDto: CreateWorkflowDto, userId: string): Promise<Workflow> {
+        this.logger.log('Creating new workflow', { userId });
+
+        // Validate Telegram Token if trigger type is telegram
+        if (createWorkflowDto.triggerType === 'telegram') {
+            const token = createWorkflowDto.metadata?.telegramBotToken;
+            if (!token) {
+                throw new Error('Telegram Bot Token is required for Telegram workflows');
+            }
+            // Validate token with Telegram API
+            await this.telegramAdapter.getMe(token);
+        }
+
+        // Generate and deploy n8n workflow
+        let n8nWorkflowId = '';
+        let n8nActive = false;
+
+        try {
+            const prompt = createWorkflowDto.metadata?.prompt || 'A helpful assistant';
+            const telegramToken = createWorkflowDto.metadata?.telegramBotToken || '';
+
+            const result = await this.n8nService.createAndDeploy(
+                createWorkflowDto.name,
+                prompt,
+                telegramToken,
+            );
+
+            n8nWorkflowId = result.n8nWorkflowId;
+            n8nActive = result.n8nActive;
+        } catch (error) {
+            this.logger.error('Failed to deploy n8n workflow', error?.message);
+            // Non-blocking: continue to save workflow in local DB
+        }
+
+        const createdWorkflow = new this.workflowModel({
+            ...createWorkflowDto,
+            userId,
+            n8nWorkflowId,
+            n8nActive,
+        });
+        return createdWorkflow.save();
+    }
+
+    async findAll(userId: string): Promise<Workflow[]> {
+        return this.workflowModel.find({ userId }).exec();
+    }
+
+    async findOne(id: string, userId: string): Promise<Workflow> {
+        return this.workflowModel.findOne({ _id: id, userId }).exec();
+    }
+}

@@ -6,6 +6,7 @@ import { AppService } from './app.service';
 import { AuthModule } from './auth/auth.module';
 import { UsersModule } from './users/users.module';
 import { AnalysisModule } from './analysis/analysis.module';
+import { TemplateModule } from './templates/template.module';
 
 @Module({
   imports: [
@@ -22,6 +23,7 @@ import { AnalysisModule } from './analysis/analysis.module';
     AuthModule,
     UsersModule,
     AnalysisModule,
+    TemplateModule,
   ],
   controllers: [AppController],
   providers: [AppService],

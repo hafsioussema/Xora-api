@@ -1,0 +1,54 @@
+{
+  "id": "erc721-nft",
+  "name": "ERC721 NFT Collection",
+  "category": "nft",
+  "version": "1.0.0",
+  "description": "Standard ERC721 NFT contract with minting and burning",
+  "tags": ["nft", "erc721", "collection", "digital-art"],
+  "baseCode": "// SPDX-License-Identifier: MIT\npragma solidity ^0.8.0;\n\nimport \"@openzeppelin/contracts/token/ERC721/ERC721.sol\";\nimport \"@openzeppelin/contracts/token/ERC721/extensions/ERC721Burnable.sol\";\nimport \"@openzeppelin/contracts/access/Ownable.sol\";\nimport \"@openzeppelin/contracts/utils/Counters.sol\";\n\ncontract {{contractName}} is ERC721, ERC721Burnable, Ownable {\n    using Counters for Counters.Counter;\n    Counters.Counter private _tokenIdCounter;\n    string private _baseTokenURI;\n\n    constructor(string memory baseURI) ERC721(\"{{nftName}}\", \"{{nftSymbol}}\") {\n        _baseTokenURI = baseURI;\n    }\n\n    function mint(address to) public onlyOwner {\n        uint256 tokenId = _tokenIdCounter.current();\n        _tokenIdCounter.increment();\n        _safeMint(to, tokenId);\n    }\n\n    function _baseURI() internal view override returns (string memory) {\n        return _baseTokenURI;\n    }\n}",
+  "imports": [
+    "@openzeppelin/contracts/token/ERC721/ERC721.sol",
+    "@openzeppelin/contracts/token/ERC721/extensions/ERC721Burnable.sol",
+    "@openzeppelin/contracts/access/Ownable.sol",
+    "@openzeppelin/contracts/utils/Counters.sol"
+  ],
+  "parameters": [
+    {
+      "key": "contractName",
+      "label": "Contract Name",
+      "type": "string",
+      "description": "Name of the contract (no spaces)",
+      "required": true,
+      "pattern": "^[A-Za-z0-9]+$"
+    },
+    {
+      "key": "nftName",
+      "label": "NFT Collection Name",
+      "type": "string",
+      "description": "Human-readable collection name",
+      "required": true
+    },
+    {
+      "key": "nftSymbol",
+      "label": "NFT Symbol",
+      "type": "string",
+      "description": "Collection ticker (max 5 chars)",
+      "required": true,
+      "pattern": "^[A-Z0-9]{1,5}$"
+    },
+    {
+      "key": "baseURI",
+      "label": "Base Metadata URI",
+      "type": "string",
+      "description": "IPFS or HTTP URI for metadata (e.g., ipfs://...)",
+      "required": false,
+      "defaultValue": "ipfs://"
+    }
+  ],
+  "complexity": "intermediate",
+  "estimatedGasUsage": "2.1M",
+  "auditStatus": "reviewed",
+  "lastUpdated": "2026-02-12",
+  "matchKeywords": ["nft", "erc721", "collection", "digital", "art"],
+  "relatedFeatures": ["mint", "burn", "metadata"]
+}

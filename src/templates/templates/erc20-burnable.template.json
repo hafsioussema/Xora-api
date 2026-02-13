@@ -1,0 +1,53 @@
+{
+  "id": "erc20-burnable",
+  "name": "ERC20 Token (Burnable + Ownable)",
+  "category": "token",
+  "version": "1.0.0",
+  "description": "ERC20 token with burning capability and ownership control",
+  "tags": ["token", "erc20", "burnable", "ownable", "deflationary"],
+  "baseCode": "// SPDX-License-Identifier: MIT\npragma solidity ^0.8.0;\n\nimport \"@openzeppelin/contracts/token/ERC20/ERC20.sol\";\nimport \"@openzeppelin/contracts/token/ERC20/extensions/ERC20Burnable.sol\";\nimport \"@openzeppelin/contracts/access/Ownable.sol\";\n\ncontract {{tokenName}} is ERC20, ERC20Burnable, Ownable {\n    constructor(uint256 initialSupply) ERC20(\"{{tokenFullName}}\", \"{{tokenSymbol}}\") {\n        _mint(msg.sender, initialSupply * 10 ** decimals());\n    }\n\n    function mint(address to, uint256 amount) public onlyOwner {\n        _mint(to, amount);\n    }\n\n    function _update(address from, address to, uint256 amount) internal override(ERC20) {\n        super._update(from, to, amount);\n    }\n}",
+  "imports": [
+    "@openzeppelin/contracts/token/ERC20/ERC20.sol",
+    "@openzeppelin/contracts/token/ERC20/extensions/ERC20Burnable.sol",
+    "@openzeppelin/contracts/access/Ownable.sol"
+  ],
+  "parameters": [
+    {
+      "key": "tokenName",
+      "label": "Contract Name",
+      "type": "string",
+      "description": "Name of the contract (no spaces)",
+      "required": true,
+      "pattern": "^[A-Za-z0-9]+$"
+    },
+    {
+      "key": "tokenFullName",
+      "label": "Token Full Name",
+      "type": "string",
+      "description": "Human-readable token name",
+      "required": true
+    },
+    {
+      "key": "tokenSymbol",
+      "label": "Token Symbol",
+      "type": "string",
+      "description": "Token ticker (max 5 chars)",
+      "required": true,
+      "pattern": "^[A-Z0-9]{1,5}$"
+    },
+    {
+      "key": "initialSupply",
+      "label": "Initial Supply",
+      "type": "number",
+      "description": "Total supply of tokens to mint initially",
+      "required": true,
+      "min": 1
+    }
+  ],
+  "complexity": "beginner",
+  "estimatedGasUsage": "1.8M",
+  "auditStatus": "reviewed",
+  "lastUpdated": "2026-02-12",
+  "matchKeywords": ["token", "erc20", "burn", "burnable", "deflationary"],
+  "relatedFeatures": ["burn", "transfer", "mint"]
+}

@@ -106,11 +106,17 @@ Output must be a strictly valid JSON object with this structure (no markdown, no
     private async analyzeWithOllama(prompt: string): Promise<AnalysisResponse> {
         try {
             // Strict JSON prompt with low temperature for consistency
-            const fullPrompt = `You are an expert Smart Contract Architect. Analyze this request and respond with ONLY valid JSON with NO additional text before or after.
+            const fullPrompt = `You are an expert Smart Contract Architect. Analyze this request and respond with ONLY valid JSON.
 
-${prompt}
+User Request: "${prompt}"
 
-CRITICAL INSTRUCTIONS:
+CRITICAL TYPE CLASSIFICATION RULES:
+- If request mentions "vote", "ballot", "election", "governance", "dao" -> detectedType MUST be "DAO/Governance" or "Voting"
+- If request mentions "token", "coin", "currency", "mint" -> detectedType MUST be "ERC20"
+- If request mentions "nft", "art", "collection", "image" -> detectedType MUST be "ERC721"
+- If request mentions "multi-sig", "owners", "signatures" -> detectedType MUST be "Multi-Sig Wallet"
+
+INSTRUCTIONS:
 1. Extract ALL numeric values mentioned (e.g., 3, 5, 10%)
 2. Use CONSISTENT and DESCRIPTIVE parameter keys
 3. Ensure confidenceScore is a NUMBER (0-100)
@@ -120,7 +126,7 @@ CRITICAL INSTRUCTIONS:
 
 Respond with this exact JSON structure - DO NOT CHANGE KEY NAMES:
 {
-    "detectedType": "string (the primary contract type)",
+    "detectedType": "string (Use specific types based on rules above)",
     "confidenceScore": number (0-100),
     "summary": "string (clear explanation)",
     "features": ["feature1", "feature2"],
@@ -137,8 +143,8 @@ Respond with this exact JSON structure - DO NOT CHANGE KEY NAMES:
                     model: this.ollamaModel,
                     prompt: fullPrompt,
                     stream: false,
-                    temperature: 0.2,
-                    top_p: 0.6,
+                    temperature: 0.1, // Lower temperature for more deterministic results
+                    top_p: 0.5,
                     num_predict: 500,
                 }),
             });
@@ -151,27 +157,51 @@ Respond with this exact JSON structure - DO NOT CHANGE KEY NAMES:
             let text = data.response || '';
 
             // Robust JSON extraction and parsing with fallback
+            // Match the first valid JSON object structure
             const jsonMatch = text.match(/\{[\s\S]*\}/);
+
             if (jsonMatch) {
                 let jsonStr = jsonMatch[0];
-                
+
                 try {
-                    // Direct parse attempt
+                    // 1. Direct parse attempt
                     const parsed = JSON.parse(jsonStr);
                     return this.validateAndFixResponse(parsed);
                 } catch (e) {
-                    // Cleanup and retry
-                    this.logger.debug(`Direct parse failed, cleaning JSON: ${e.message}`);
-                    
-                    jsonStr = jsonStr.replace(/\\'/g, "'");
-                    jsonStr = jsonStr.replace(/[\n\r]/g, " ");
-                    
+                    this.logger.debug(`Direct parse failed, attempting repairs: ${e.message}`);
+
+                    // 2. Aggressive Repair Strategy
                     try {
+                        // Fix 1: Remove trailing commas before closing braces/brackets
+                        jsonStr = jsonStr.replace(/,\s*([}\]])/g, '$1');
+
+                        // Fix 2: Quote unquoted keys (simple implementation)
+                        jsonStr = jsonStr.replace(/([{,]\s*)([a-zA-Z0-9_]+)\s*:/g, '$1"$2":');
+
+                        // Fix 3: Remove newlines within strings (basic)
+                        jsonStr = jsonStr.replace(/\n(?=(?:[^"]*"[^"]*")*[^"]*$)/g, ' ');
+
                         const parsed = JSON.parse(jsonStr);
                         return this.validateAndFixResponse(parsed);
                     } catch (e2) {
-                        this.logger.error(`Cleanup failed: ${e2.message}. Raw: ${jsonStr.substring(0, 100)}`);
-                        throw new Error(`Failed to parse Ollama JSON: ${e2.message}`);
+                        // 3. Fallback: Try to use a JSON repair library approach (simplified custom implementation here) or just fail gracefully
+                        // If the error is likely due to truncation (common with local LLMs), try to close the object
+                        if (e2.message.includes('Unexpected end of JSON')) {
+                            try {
+                                jsonStr += '"}'; // Try closing a string and object
+                                const parsed = JSON.parse(jsonStr);
+                                return this.validateAndFixResponse(parsed);
+                            } catch (e3) {
+                                try {
+                                    jsonStr = jsonStr.substring(0, jsonStr.lastIndexOf(',')) + '}'; // Try truncating last property
+                                    const parsed = JSON.parse(jsonStr);
+                                    return this.validateAndFixResponse(parsed);
+                                } catch (e4) { }
+                            }
+                        }
+
+                        this.logger.error(`JSON Repair failed: ${e2.message}. Raw: ${jsonStr.substring(0, 100)}...`);
+                        throw new Error(`Failed to parse Ollama JSON after repairs: ${e2.message}`);
                     }
                 }
             }

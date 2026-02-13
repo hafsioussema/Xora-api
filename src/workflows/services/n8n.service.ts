@@ -276,6 +276,7 @@ export class N8nService {
                 .replace(/"/g, '\\"'),
             TELEGRAM_CREDENTIAL_ID: telegramCredId,
             GROQ_CREDENTIAL_ID: groqCredId,
+            GOOGLE_SHEETS_CREDENTIAL_ID: metadata.googleSheetsCredId || '',
             AI_MODEL: 'llama-3.3-70b-versatile',
             WEBHOOK_ID: randomUUID(),
             // Serialize commands and escape for JSON string injection

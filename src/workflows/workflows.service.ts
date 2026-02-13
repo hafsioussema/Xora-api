@@ -2,6 +2,7 @@ import { Injectable, Logger, HttpException, HttpStatus } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model } from 'mongoose';
 import { Workflow, WorkflowDocument } from './schemas/workflow.schema';
+import { User, UserDocument } from '../users/schemas/user.schema';
 import { CreateWorkflowDto } from './dto/create-workflow.dto';
 import { TelegramAdapter } from './adapters/platforms/telegram.adapter';
 import { N8nService } from './services/n8n.service';
@@ -12,12 +13,21 @@ export class WorkflowsService {
 
     constructor(
         @InjectModel(Workflow.name) private workflowModel: Model<WorkflowDocument>,
+        @InjectModel(User.name) private userModel: Model<UserDocument>,
         private telegramAdapter: TelegramAdapter,
         private n8nService: N8nService,
     ) { }
 
     async create(createWorkflowDto: CreateWorkflowDto, userId: string): Promise<Workflow> {
         this.logger.log('Creating new workflow', { userId });
+
+        // Fetch user to check for Google credentials
+        const user = await this.userModel.findById(userId);
+        const googleSheetsCredId = user?.googleTokens?.n8nCredentialId;
+
+        if (googleSheetsCredId) {
+            this.logger.log(`Using Google Sheets credential ${googleSheetsCredId} for user ${userId}`);
+        }
 
         // Validate Telegram Token if trigger type is telegram
         if (createWorkflowDto.triggerType === 'telegram') {
@@ -42,7 +52,10 @@ export class WorkflowsService {
                 prompt,
                 telegramToken,
                 createWorkflowDto.templateId,
-                createWorkflowDto.metadata,
+                {
+                    ...createWorkflowDto.metadata,
+                    googleSheetsCredId, // Pass the saved credential ID
+                },
             );
 
             n8nWorkflowId = result.n8nWorkflowId;

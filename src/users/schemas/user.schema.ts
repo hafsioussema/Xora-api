@@ -62,6 +62,14 @@ export class User extends Document {
   @Prop({ default: null })
   walletLinkVerifiedAt: Date | null;
 
+  @Prop({ type: Object, default: null })
+  googleTokens?: {
+    accessToken: string;      // Encrypted
+    refreshToken: string;     // Encrypted
+    expiryDate: number;       // Unix timestamp
+    n8nCredentialId?: string; // Reference to n8n credential
+  };
+
   // Timestamps automatiques (createdAt, updatedAt)
 }
 

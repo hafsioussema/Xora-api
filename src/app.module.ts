@@ -5,6 +5,7 @@ import { AppController } from './app.controller';
 import { AppService } from './app.service';
 import { AuthModule } from './auth/auth.module';
 import { UsersModule } from './users/users.module';
+import { NFTModule } from './nft/nft.module';
 
 /**
  * Module racine de l'application
@@ -20,6 +21,7 @@ import { UsersModule } from './users/users.module';
     ),
     AuthModule,
     UsersModule,
+    NFTModule,
   ],
   controllers: [AppController],
   providers: [AppService],

@@ -62,6 +62,9 @@ export class User extends Document {
   @Prop({ default: null })
   walletLinkVerifiedAt: Date | null;
 
+  @Prop({ default: 100 })
+  credits: number;
+
   // Timestamps automatiques (createdAt, updatedAt)
 }
 

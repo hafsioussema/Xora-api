@@ -1,0 +1,326 @@
+{
+    "name": "{{BOT_NAME}} - Appointments",
+    "nodes": [
+        {
+            "parameters": {
+                "updates": [
+                    "message"
+                ],
+                "additionalFields": {}
+            },
+            "id": "telegram-trigger",
+            "name": "Telegram Trigger",
+            "type": "n8n-nodes-base.telegramTrigger",
+            "typeVersion": 1.1,
+            "position": [
+                240,
+                400
+            ],
+            "webhookId": "{{WEBHOOK_ID}}",
+            "credentials": {
+                "telegramApi": {
+                    "id": "{{TELEGRAM_CREDENTIAL_ID}}",
+                    "name": "{{BOT_NAME}}"
+                }
+            }
+        },
+        {
+            "parameters": {
+                "jsCode": "const chatId = $input.item.json.message.chat.id;\nconst text = $input.item.json.message.text;\nconst userId = $input.item.json.message.from.id;\n\nlet state = $getWorkflowStaticData('node');\nif (!state[userId]) {\n  state[userId] = { step: 'start', booking: {} };\n}\n\nconst userState = state[userId];\nlet response = '';\nlet nextStep = userState.step;\nlet showAvailability = false;\n\nswitch(userState.step) {\n  case 'start':\n    if (text === '/book' || text.toLowerCase().includes('rendez-vous')) {\n      response = '📅 Parfait! Quel est votre nom?';\n      nextStep = 'ask_name';\n    } else if (text === '/cancel') {\n      response = 'Pour annuler, envoyez votre code de réservation.';\n      nextStep = 'cancel_booking';\n    } else {\n      response = 'Tapez /book pour prendre rendez-vous';\n    }\n    break;\n  case 'ask_name':\n    userState.booking.name = text;\n    response = `Merci ${text}! Votre email?`;\n    nextStep = 'ask_email';\n    break;\n  case 'ask_email':\n    if (text.includes('@')) {\n      userState.booking.email = text;\n      response = 'Votre numéro de téléphone?';\n      nextStep = 'ask_phone';\n    } else {\n      response = 'Email invalide. Réessayez:';\n    }\n    break;\n  case 'ask_phone':\n    userState.booking.phone = text;\n    showAvailability = true;\n    nextStep = 'show_dates';\n    break;\n  case 'show_dates':\n    userState.booking.selectedDate = text;\n    nextStep = 'show_times';\n    break;\n  case 'show_times':\n    userState.booking.selectedTime = text;\n    response = `✅ Récapitulatif:\\n\\n👤 ${userState.booking.name}\\n📧 ${userState.booking.email}\\n📱 ${userState.booking.phone}\\n📅 ${userState.booking.selectedDate}\\n🕐 ${userState.booking.selectedTime}\\n\\nConfirmer? (Oui/Non)`;\n    nextStep = 'confirm';\n    break;\n  case 'confirm':\n    if (text.toLowerCase() === 'oui' || text.toLowerCase() === 'yes') {\n      const code = Date.now().toString(36).toUpperCase();\n      userState.booking.confirmationCode = code;\n      response = `🎉 RDV confirmé!\\n\\nCode: #${code}\\n\\nRappel 24h avant.`;\n      nextStep = 'complete';\n    } else {\n      response = 'Annulé. Tapez /book pour recommencer.';\n      nextStep = 'start';\n      userState.booking = {};\n    }\n    break;\n  case 'complete':\n    response = 'Vous avez déjà un RDV. Code: #' + userState.booking.confirmationCode;\n    break;\n}\n\nuserState.step = nextStep;\nstate[userId] = userState;\n\nreturn {\n  json: {\n    chatId: chatId,\n    response: response,\n    step: nextStep,\n    booking: userState.booking,\n    showAvailability: showAvailability,\n    isComplete: nextStep === 'complete'\n  }\n};"
+            },
+            "id": "booking-state",
+            "name": "Booking State Machine",
+            "type": "n8n-nodes-base.code",
+            "typeVersion": 2,
+            "position": [
+                460,
+                400
+            ]
+        },
+        {
+            "parameters": {
+                "conditions": {
+                    "boolean": [
+                        {
+                            "value1": "={{$json.showAvailability}}",
+                            "value2": true
+                        }
+                    ]
+                }
+            },
+            "id": "should-show-availability",
+            "name": "Show Availability?",
+            "type": "n8n-nodes-base.if",
+            "typeVersion": 1,
+            "position": [
+                680,
+                400
+            ]
+        },
+        {
+            "parameters": {
+                "authentication": "oAuth2",
+                "calendar": {
+                    "__rl": true,
+                    "value": "{{GOOGLE_CALENDAR_ID}}",
+                    "mode": "id"
+                },
+                "start": "={{DateTime.now().toISO()}}",
+                "end": "={{DateTime.now().plus({days: 14}).toISO()}}",
+                "options": {
+                    "maxResults": 50,
+                    "singleEvents": true,
+                    "orderBy": "startTime"
+                }
+            },
+            "id": "get-events",
+            "name": "Get Calendar Events",
+            "type": "n8n-nodes-base.googleCalendar",
+            "typeVersion": 1.2,
+            "position": [
+                900,
+                300
+            ],
+            "credentials": {
+                "googleCalendarOAuth2Api": {
+                    "id": "{{GOOGLE_CALENDAR_CREDENTIAL_ID}}",
+                    "name": "Google Calendar"
+                }
+            }
+        },
+        {
+            "parameters": {
+                "jsCode": "const events = $input.all();\nconst slotDuration = {{SLOT_DURATION}};\nconst workStart = {{WORK_START_HOUR}};\nconst workEnd = {{WORK_END_HOUR}};\nconst daysToShow = 7;\n\nconst availableSlots = [];\nconst now = new Date();\n\nfor (let day = 0; day < daysToShow; day++) {\n  const date = new Date(now);\n  date.setDate(date.getDate() + day);\n  \n  if (date.getDay() === 0 || date.getDay() === 6) continue;\n  \n  const dateStr = date.toISOString().split('T')[0];\n  \n  for (let hour = workStart; hour < workEnd; hour++) {\n    const slotStart = new Date(date);\n    slotStart.setHours(hour, 0, 0, 0);\n    \n    const slotEnd = new Date(slotStart);\n    slotEnd.setMinutes(slotEnd.getMinutes() + slotDuration);\n    \n    const isBooked = events.some(item => {\n      if (!item.json.start || !item.json.end) return false;\n      const eventStart = new Date(item.json.start.dateTime || item.json.start.date);\n      const eventEnd = new Date(item.json.end.dateTime || item.json.end.date);\n      return (slotStart >= eventStart && slotStart < eventEnd) || (slotEnd > eventStart && slotEnd <= eventEnd);\n    });\n    \n    if (!isBooked && slotStart > now) {\n      availableSlots.push({\n        date: dateStr,\n        time: hour + ':00',\n        datetime: slotStart.toISOString()\n      });\n    }\n  }\n}\n\nconst slotsByDate = availableSlots.reduce((acc, slot) => {\n  if (!acc[slot.date]) acc[slot.date] = [];\n  acc[slot.date].push(slot);\n  return acc;\n}, {});\n\nlet message = '📅 Disponibilités:\\n\\n';\nObject.keys(slotsByDate).slice(0, 5).forEach(date => {\n  message += `\\n${date}:\\n`;\n  message += slotsByDate[date].map(s => `  • ${s.time}`).join('\\n');\n});\nmessage += '\\n\\nChoisissez une date (YYYY-MM-DD):';\n\nreturn {\n  json: {\n    availableSlots: availableSlots,\n    message: message\n  }\n};"
+            },
+            "id": "calculate-availability",
+            "name": "Calculate Slots",
+            "type": "n8n-nodes-base.code",
+            "typeVersion": 2,
+            "position": [
+                1120,
+                300
+            ]
+        },
+        {
+            "parameters": {
+                "chatId": "={{$node['Booking State Machine'].json.chatId}}",
+                "text": "={{$json.message}}",
+                "additionalFields": {
+                    "appendAttribution": false
+                }
+            },
+            "id": "send-availability",
+            "name": "Send Availability",
+            "type": "n8n-nodes-base.telegram",
+            "typeVersion": 1.2,
+            "position": [
+                1340,
+                300
+            ],
+            "credentials": {
+                "telegramApi": {
+                    "id": "{{TELEGRAM_CREDENTIAL_ID}}",
+                    "name": "{{BOT_NAME}}"
+                }
+            }
+        },
+        {
+            "parameters": {
+                "chatId": "={{$json.chatId}}",
+                "text": "={{$json.response}}",
+                "additionalFields": {
+                    "appendAttribution": false
+                }
+            },
+            "id": "send-response",
+            "name": "Send Response",
+            "type": "n8n-nodes-base.telegram",
+            "typeVersion": 1.2,
+            "position": [
+                900,
+                500
+            ],
+            "credentials": {
+                "telegramApi": {
+                    "id": "{{TELEGRAM_CREDENTIAL_ID}}",
+                    "name": "{{BOT_NAME}}"
+                }
+            }
+        },
+        {
+            "parameters": {
+                "conditions": {
+                    "boolean": [
+                        {
+                            "value1": "={{$json.isComplete}}",
+                            "value2": true
+                        }
+                    ]
+                }
+            },
+            "id": "check-complete",
+            "name": "Booking Complete?",
+            "type": "n8n-nodes-base.if",
+            "typeVersion": 1,
+            "position": [
+                1120,
+                500
+            ]
+        },
+        {
+            "parameters": {
+                "authentication": "oAuth2",
+                "calendar": {
+                    "__rl": true,
+                    "value": "{{GOOGLE_CALENDAR_ID}}",
+                    "mode": "id"
+                },
+                "start": "={{$json.booking.selectedDate + 'T' + $json.booking.selectedTime + ':00'}}",
+                "end": "={{DateTime.fromISO($json.booking.selectedDate + 'T' + $json.booking.selectedTime).plus({minutes: {{SLOT_DURATION}}}).toISO()}}",
+                "summary": "RDV: {{$json.booking.name}}",
+                "description": "Client: {{$json.booking.name}}\\nEmail: {{$json.booking.email}}\\nTél: {{$json.booking.phone}}",
+                "attendees": "{{$json.booking.email}}",
+                "options": {
+                    "sendUpdates": "all"
+                }
+            },
+            "id": "create-event",
+            "name": "Create Event",
+            "type": "n8n-nodes-base.googleCalendar",
+            "typeVersion": 1.2,
+            "position": [
+                1340,
+                400
+            ],
+            "credentials": {
+                "googleCalendarOAuth2Api": {
+                    "id": "{{GOOGLE_CALENDAR_CREDENTIAL_ID}}",
+                    "name": "Google Calendar"
+                }
+            }
+        },
+        {
+            "parameters": {
+                "fromEmail": "{{NOTIFICATION_EMAIL}}",
+                "toEmail": "={{$node['Booking State Machine'].json.booking.email}}",
+                "subject": "✅ Confirmation RDV - {{$node['Booking State Machine'].json.booking.selectedDate}}",
+                "emailType": "html",
+                "message": "<h2>RDV confirmé!</h2><p>Bonjour <strong>{{$node['Booking State Machine'].json.booking.name}}</strong>,</p><p>Date: {{$node['Booking State Machine'].json.booking.selectedDate}}<br>Heure: {{$node['Booking State Machine'].json.booking.selectedTime}}<br>Durée: {{SLOT_DURATION}} min</p><p>Code: #{{$node['Create Event'].json.id}}</p>",
+                "options": {}
+            },
+            "id": "send-confirmation",
+            "name": "Send Confirmation",
+            "type": "n8n-nodes-base.gmail",
+            "typeVersion": 2.1,
+            "position": [
+                1340,
+                600
+            ],
+            "credentials": {
+                "gmailOAuth2": {
+                    "id": "{{GMAIL_CREDENTIAL_ID}}",
+                    "name": "Gmail"
+                }
+            }
+        }
+    ],
+    "connections": {
+        "Telegram Trigger": {
+            "main": [
+                [
+                    {
+                        "node": "Booking State Machine",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Booking State Machine": {
+            "main": [
+                [
+                    {
+                        "node": "Show Availability?",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Show Availability?": {
+            "main": [
+                [
+                    {
+                        "node": "Get Calendar Events",
+                        "type": "main",
+                        "index": 0
+                    }
+                ],
+                [
+                    {
+                        "node": "Send Response",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Get Calendar Events": {
+            "main": [
+                [
+                    {
+                        "node": "Calculate Slots",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Calculate Slots": {
+            "main": [
+                [
+                    {
+                        "node": "Send Availability",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Send Response": {
+            "main": [
+                [
+                    {
+                        "node": "Booking Complete?",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Booking Complete?": {
+            "main": [
+                [
+                    {
+                        "node": "Create Event",
+                        "type": "main",
+                        "index": 0
+                    },
+                    {
+                        "node": "Send Confirmation",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        }
+    },
+    "settings": {
+        "executionOrder": "v1"
+    },
+    "staticData": {
+        "node": {}
+    },
+    "tags": [],
+    "triggerCount": 1
+}

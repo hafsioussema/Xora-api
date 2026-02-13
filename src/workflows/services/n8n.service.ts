@@ -2,6 +2,9 @@ import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { GroqProvider } from '../adapters/ai/groq.provider';
 import axios from 'axios';
+import { readFile } from 'fs/promises';
+import { join } from 'path';
+import { randomUUID } from 'crypto';
 
 /**
  * Service responsible for interacting with the n8n REST API.
@@ -27,6 +30,75 @@ export class N8nService {
     }
 
     /**
+     * Returns available workflow templates from the templates.config.json file.
+     * Used by the frontend to display template selection UI.
+     */
+    async getAvailableTemplates(): Promise<any> {
+        try {
+            const configPath = join(__dirname, '../../n8n_templates/metadata', 'templates.config.json');
+            this.logger.debug(`Loading templates config from: ${configPath}`);
+            const content = await readFile(configPath, 'utf-8');
+            return JSON.parse(content);
+        } catch (error) {
+            this.logger.error(`Failed to load templates config: ${error.message}`);
+            throw new Error('Templates configuration not found');
+        }
+    }
+
+    /**
+     * Loads a workflow template from the disk.
+     * Looks up the file path from templates.config.json using the template ID.
+     * @param templateId The ID of the template (e.g., 'telegram-intelligent')
+     */
+    private async loadTemplateFromDisk(templateId: string): Promise<any> {
+        try {
+            // 1. Load config to find the file path
+            const config = await this.getAvailableTemplates();
+            let templateFile = '';
+
+            // Search in all categories
+            for (const category in config.templates) {
+                const found = config.templates[category].find((t: any) => t.id === templateId);
+                if (found) {
+                    templateFile = found.file;
+                    break;
+                }
+            }
+
+            if (!templateFile) {
+                // Fallback: try using ID as filename if not found in config (legacy support)
+                templateFile = `${templateId}.json`;
+                this.logger.warn(`Template ID '${templateId}' not found in config, trying fallback filename: ${templateFile}`);
+            }
+
+            const filePath = join(__dirname, '../../n8n_templates', templateFile);
+            this.logger.debug(`Loading template from: ${filePath}`);
+            const content = await readFile(filePath, 'utf-8');
+            return JSON.parse(content);
+        } catch (error) {
+            this.logger.error(`Failed to load template '${templateId}': ${error.message}`);
+            throw new Error(`Template '${templateId}' not found`);
+        }
+    }
+
+    /**
+     * Replaces {{VARIABLES}} in the template with actual values.
+     * @param template The template object
+     * @param variables Key-value map of variables
+     */
+    private replaceVariables(template: any, variables: Record<string, any>): any {
+        const json = JSON.stringify(template);
+        let replaced = json;
+
+        for (const [key, value] of Object.entries(variables)) {
+            const regex = new RegExp(`{{${key}}}`, 'g');
+            replaced = replaced.replace(regex, String(value));
+        }
+
+        return JSON.parse(replaced);
+    }
+
+    /**
      * Creates a Telegram API credential in n8n.
      * @param botToken The Telegram Bot Token from @BotFather
      * @param name Label for this credential in n8n
@@ -42,7 +114,7 @@ export class N8nService {
             const response = await axios.post(
                 `${this.n8nUrl}/credentials`,
                 {
-                    name: `Telegram - ${name}`,
+                    name: `Telegram - ${name} - ${Date.now()}`,
                     type: 'telegramApi',
                     data: {
                         accessToken: botToken,
@@ -93,162 +165,26 @@ export class N8nService {
     }
 
     /**
-     * Generates an n8n workflow JSON based on the user-provided template (LangChain Agent).
-     * Structure: Trigger -> Agent -> Response.
-     * Agent is connected to: Memory + Groq Model.
+     * Generates an n8n workflow JSON by loading a template and replacing variables.
      */
-    generateWorkflowJson(botName: string, prompt: string, telegramCredId: string, groqCredId: string): Record<string, any> {
-        this.logger.log(`Generating n8n workflow JSON (LangChain Template) for "${botName}"`);
+    async generateWorkflow(templateId: string, config: any): Promise<Record<string, any>> {
+        this.logger.log(`Generating workflow from template "${templateId}"`);
 
-        // Escape prompt for JSON safely if needed, though n8n handles expressions usually.
-        // We will pass the prompt as the "text" input to the agent or as a system message?
-        // The template has "text": "={{ $json.message.text }}" in Agent parameters.
-        // Where does the SYSTEM PROMPT go?
-        // The template provided doesn't show a specific "system message" field in the AI Agent node parameters.
-        // Standard LangChain Agent node has "System Message" or "Instructions".
-        // In the provided JSON, "parameters" for "AI Agent" has "promptType": "define".
-        // But "text" is the *Input*.
-        // If "promptType" is "define", there should be a "text" field for the system prompt?
-        // Wait, the template says: `"text": "={{ $json.message.text }}"`. This is the User Input.
-        // It seems the template provided might be missing the custom system prompt configuration or uses default.
-        // However, I will inject the `prompt` as a System Message if the node supports it.
-        // The type `@n8n/n8n-nodes-langchain.agent` usually has `options: { systemMessage: "..." }`.
-        // I'll add `systemMessage` to options.
+        // 1. Load template
+        const template = await this.loadTemplateFromDisk(templateId);
 
-        return {
-            name: botName,
-            nodes: [
-                {
-                    parameters: {
-                        updates: ['message'],
-                        additionalFields: {},
-                    },
-                    id: 'telegram-trigger', // standardized ID
-                    name: 'Telegram Trigger',
-                    type: 'n8n-nodes-base.telegramTrigger',
-                    typeVersion: 1.1,
-                    position: [-544, -32],
-                    webhookId: '92725fff-d1e5-4e11-98cf-16bfc9a4fed1', // n8n generates this on import usually
-                    credentials: {
-                        telegramApi: {
-                            id: telegramCredId,
-                            name: `Telegram - ${botName}`,
-                        },
-                    },
-                },
-                {
-                    parameters: {
-                        chatId: '={{ $("Telegram Trigger").item.json.message.chat.id }}',
-                        text: '={{ $json.output }}',
-                        additionalFields: {
-                            appendAttribution: false,
-                        },
-                    },
-                    id: 'telegram-response',
-                    name: 'Telegram Response',
-                    type: 'n8n-nodes-base.telegram',
-                    typeVersion: 1.2,
-                    position: [16, -32],
-                    credentials: {
-                        telegramApi: {
-                            id: telegramCredId,
-                            name: `Telegram - ${botName}`,
-                        },
-                    },
-                },
-                {
-                    parameters: {
-                        promptType: 'define',
-                        text: '={{ $json.message.text }}',
-                        options: {
-                            systemMessage: prompt, // Injecting the system prompt here
-                        },
-                    },
-                    type: '@n8n/n8n-nodes-langchain.agent',
-                    typeVersion: 3.1,
-                    position: [-320, -32],
-                    id: 'ai-agent',
-                    name: 'AI Agent',
-                },
-                {
-                    parameters: {
-                        sessionIdType: 'customKey',
-                        sessionKey: '={{ $json.message.from.id }}',
-                    },
-                    type: '@n8n/n8n-nodes-langchain.memoryBufferWindow',
-                    typeVersion: 1.3,
-                    position: [-320, 176],
-                    id: 'simple-memory',
-                    name: 'Simple Memory',
-                },
-                {
-                    parameters: {
-                        model: 'llama-3.3-70b-versatile', // As per template
-                        options: {},
-                    },
-                    type: '@n8n/n8n-nodes-langchain.lmChatGroq',
-                    typeVersion: 1,
-                    position: [-464, 176],
-                    id: 'groq-chat-model',
-                    name: 'Groq Chat Model',
-                    credentials: {
-                        groqApi: {
-                            id: groqCredId,
-                            name: 'Groq account',
-                        },
-                    },
-                },
-            ],
-            connections: {
-                'Telegram Trigger': {
-                    main: [
-                        [
-                            {
-                                node: 'AI Agent',
-                                type: 'main',
-                                index: 0,
-                            },
-                        ],
-                    ],
-                },
-                'AI Agent': {
-                    main: [
-                        [
-                            {
-                                node: 'Telegram Response',
-                                type: 'main',
-                                index: 0,
-                            },
-                        ],
-                    ],
-                },
-                'Simple Memory': {
-                    ai_memory: [
-                        [
-                            {
-                                node: 'AI Agent',
-                                type: 'ai_memory',
-                                index: 0,
-                            },
-                        ],
-                    ],
-                },
-                'Groq Chat Model': {
-                    ai_languageModel: [
-                        [
-                            {
-                                node: 'AI Agent',
-                                type: 'ai_languageModel',
-                                index: 0,
-                            },
-                        ],
-                    ],
-                },
-            },
-            settings: {
-                executionOrder: 'v1',
-            },
+        // 2. Build variables map
+        // We expect config to contain all necessary keys, but we can add defaults here
+        const variables = {
+            ...config,
+            // Ensure some defaults if not present
+            WEBHOOK_ID: config.WEBHOOK_ID || randomUUID(),
         };
+
+        // 3. Replace
+        const workflow = this.replaceVariables(template, variables);
+
+        return workflow;
     }
 
     /**
@@ -263,12 +199,22 @@ export class N8nService {
         }
 
         try {
-            this.logger.debug(`Deploying workflow JSON: ${JSON.stringify(workflowJson)}`);
+            this.logger.debug(`Deploying workflow JSON for "${workflowJson.name}"`);
 
             // 1. Create the workflow
+            const workflowPayload = { ...workflowJson };
+            // Remove readonly or problematic fields
+            delete (workflowPayload as any).id;
+            delete (workflowPayload as any).createdAt;
+            delete (workflowPayload as any).updatedAt;
+            delete (workflowPayload as any).triggerCount;
+            delete (workflowPayload as any).active;
+            delete (workflowPayload as any).tags;
+            delete (workflowPayload as any).staticData;
+
             const createRes = await axios.post(
                 `${this.n8nUrl}/workflows`,
-                workflowJson,
+                workflowPayload,
                 { headers: this.headers },
             );
             const workflowId = createRes.data.id;
@@ -297,18 +243,51 @@ export class N8nService {
      * @param botName Name of the bot
      * @param prompt AI system prompt
      * @param telegramToken Telegram Bot Token
+     * @param templateId Optional template ID (default: telegram/intelligent-assistant)
      */
-    async createAndDeploy(botName: string, prompt: string, telegramToken: string): Promise<{ n8nWorkflowId: string; n8nActive: boolean; n8nCredentialId: string }> {
+    async createAndDeploy(
+        botName: string,
+        prompt: string,
+        telegramToken: string,
+        templateId: string = 'telegram/intelligent-assistant',
+        metadata: Record<string, any> = {}
+    ): Promise<{ n8nWorkflowId: string; n8nActive: boolean; n8nCredentialId: string }> {
+
         // Step 1: Create Telegram credential
         const telegramCredId = await this.createTelegramCredential(telegramToken, botName);
 
         // Step 2: Create Groq credential
         const groqCredId = await this.createGroqCredential();
 
-        // Step 3: Generate the workflow JSON
-        const workflowJson = this.generateWorkflowJson(botName, prompt, telegramCredId, groqCredId);
+        // Step 3: Prepare config for template
+        const commands = metadata.commands || [
+            { command: '/ping', description: 'Test the bot', response: 'Pong!' },
+            { command: '/hello', description: 'Greeting', response: 'Hello there!' }
+        ];
 
-        // Step 4: Deploy & activate
+        const config = {
+            ...metadata,
+            BOT_NAME: botName,
+            BOT_TOKEN: telegramToken,
+            // Double escape newlines for n8n JSON parsing: \n -> \\n -> \\\\n
+            SYSTEM_PROMPT: prompt
+                .replace(/\\/g, '\\\\')
+                .replace(/\n/g, '\\\\n')
+                .replace(/"/g, '\\"'),
+            TELEGRAM_CREDENTIAL_ID: telegramCredId,
+            GROQ_CREDENTIAL_ID: groqCredId,
+            AI_MODEL: 'llama-3.3-70b-versatile',
+            WEBHOOK_ID: randomUUID(),
+            // Serialize commands and escape for JSON string injection
+            COMMANDS_JSON: JSON.stringify(commands)
+                .replace(/\\/g, '\\\\') // Escape backslashes first
+                .replace(/"/g, '\\"'),  // Escape quotes
+        };
+
+        // Step 4: Generate the workflow JSON
+        const workflowJson = await this.generateWorkflow(templateId, config);
+
+        // Step 5: Deploy & activate
         const { id, active } = await this.deployWorkflow(workflowJson);
 
         return {

@@ -13,6 +13,11 @@ export class CreateWorkflowDto {
     @IsEnum(['telegram', 'whatsapp', 'manual'])
     triggerType: string;
 
+    /** Optional template ID (e.g. 'telegram/intelligent-assistant'). Defaults to intelligent-assistant if omitted. */
+    @IsString()
+    @IsOptional()
+    templateId?: string;
+
     @IsBoolean()
     @IsOptional()
     isActive?: boolean;

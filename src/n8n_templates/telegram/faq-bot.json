@@ -1,0 +1,257 @@
+{
+    "name": "{{BOT_NAME}} - FAQ",
+    "nodes": [
+        {
+            "parameters": {
+                "updates": [
+                    "message"
+                ],
+                "additionalFields": {}
+            },
+            "id": "telegram-trigger",
+            "name": "Telegram Trigger",
+            "type": "n8n-nodes-base.telegramTrigger",
+            "typeVersion": 1.1,
+            "position": [
+                240,
+                400
+            ],
+            "webhookId": "{{WEBHOOK_ID}}",
+            "credentials": {
+                "telegramApi": {
+                    "id": "{{TELEGRAM_CREDENTIAL_ID}}",
+                    "name": "{{BOT_NAME}}"
+                }
+            }
+        },
+        {
+            "parameters": {
+                "conditions": {
+                    "string": [
+                        {
+                            "value1": "={{$json.message.text}}",
+                            "operation": "isNotEmpty"
+                        }
+                    ]
+                }
+            },
+            "id": "check-text",
+            "name": "Has Text Message",
+            "type": "n8n-nodes-base.if",
+            "typeVersion": 1,
+            "position": [
+                460,
+                400
+            ]
+        },
+        {
+            "parameters": {
+                "operation": "append",
+                "documentId": {
+                    "__rl": true,
+                    "value": "{{GOOGLE_SHEET_ID}}",
+                    "mode": "id"
+                },
+                "sheetName": {
+                    "__rl": true,
+                    "value": "{{SHEET_NAME}}",
+                    "mode": "list"
+                },
+                "columns": {
+                    "mappingMode": "defineBelow",
+                    "value": {
+                        "Question": "={{$json.message.text}}",
+                        "Timestamp": "={{new Date().toISOString()}}",
+                        "User": "={{$json.message.from.username || $json.message.from.first_name}}"
+                    }
+                },
+                "options": {}
+            },
+            "id": "log-question",
+            "name": "Log Question",
+            "type": "n8n-nodes-base.googleSheets",
+            "typeVersion": 4,
+            "position": [
+                680,
+                280
+            ],
+            "credentials": {
+                "googleSheetsOAuth2Api": {
+                    "id": "{{GOOGLE_SHEETS_CREDENTIAL_ID}}",
+                    "name": "Google Sheets"
+                }
+            }
+        },
+        {
+            "parameters": {
+                "operation": "search",
+                "documentId": {
+                    "__rl": true,
+                    "value": "{{GOOGLE_SHEET_ID}}",
+                    "mode": "id"
+                },
+                "sheetName": {
+                    "__rl": true,
+                    "value": "{{SHEET_NAME}}",
+                    "mode": "list"
+                },
+                "filtersUI": {
+                    "values": [
+                        {
+                            "lookupColumn": "Question",
+                            "lookupValue": "={{$json.message.text}}"
+                        }
+                    ]
+                },
+                "options": {
+                    "returnAllMatches": false
+                }
+            },
+            "id": "search-faq",
+            "name": "Search FAQ",
+            "type": "n8n-nodes-base.googleSheets",
+            "typeVersion": 4,
+            "position": [
+                680,
+                400
+            ],
+            "credentials": {
+                "googleSheetsOAuth2Api": {
+                    "id": "{{GOOGLE_SHEETS_CREDENTIAL_ID}}",
+                    "name": "Google Sheets"
+                }
+            }
+        },
+        {
+            "parameters": {
+                "conditions": {
+                    "string": [
+                        {
+                            "value1": "={{$json.Answer}}",
+                            "operation": "isNotEmpty"
+                        }
+                    ]
+                }
+            },
+            "id": "check-answer",
+            "name": "Answer Found?",
+            "type": "n8n-nodes-base.if",
+            "typeVersion": 1,
+            "position": [
+                900,
+                400
+            ]
+        },
+        {
+            "parameters": {
+                "chatId": "={{$node['Telegram Trigger'].item.json.message.chat.id}}",
+                "text": "={{$json.Answer}}",
+                "additionalFields": {
+                    "parse_mode": "Markdown",
+                    "appendAttribution": false
+                }
+            },
+            "id": "send-answer",
+            "name": "Send Answer",
+            "type": "n8n-nodes-base.telegram",
+            "typeVersion": 1.2,
+            "position": [
+                1120,
+                300
+            ],
+            "credentials": {
+                "telegramApi": {
+                    "id": "{{TELEGRAM_CREDENTIAL_ID}}",
+                    "name": "{{BOT_NAME}}"
+                }
+            }
+        },
+        {
+            "parameters": {
+                "chatId": "={{$node['Telegram Trigger'].item.json.message.chat.id}}",
+                "text": "={{$parameter['fallbackMessage'] || '{{FALLBACK_MESSAGE}}'}}",
+                "additionalFields": {
+                    "appendAttribution": false
+                }
+            },
+            "id": "send-fallback",
+            "name": "Send Fallback",
+            "type": "n8n-nodes-base.telegram",
+            "typeVersion": 1.2,
+            "position": [
+                1120,
+                500
+            ],
+            "credentials": {
+                "telegramApi": {
+                    "id": "{{TELEGRAM_CREDENTIAL_ID}}",
+                    "name": "{{BOT_NAME}}"
+                }
+            }
+        }
+    ],
+    "connections": {
+        "Telegram Trigger": {
+            "main": [
+                [
+                    {
+                        "node": "Has Text Message",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Has Text Message": {
+            "main": [
+                [
+                    {
+                        "node": "Log Question",
+                        "type": "main",
+                        "index": 0
+                    },
+                    {
+                        "node": "Search FAQ",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Search FAQ": {
+            "main": [
+                [
+                    {
+                        "node": "Answer Found?",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Answer Found?": {
+            "main": [
+                [
+                    {
+                        "node": "Send Answer",
+                        "type": "main",
+                        "index": 0
+                    }
+                ],
+                [
+                    {
+                        "node": "Send Fallback",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        }
+    },
+    "settings": {
+        "executionOrder": "v1"
+    },
+    "staticData": null,
+    "tags": [],
+    "triggerCount": 1
+}

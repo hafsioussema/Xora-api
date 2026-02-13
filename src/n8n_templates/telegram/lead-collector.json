@@ -1,0 +1,209 @@
+{
+    "name": "{{BOT_NAME}} - Lead Collector",
+    "nodes": [
+        {
+            "parameters": {
+                "updates": [
+                    "message"
+                ],
+                "additionalFields": {}
+            },
+            "id": "telegram-trigger",
+            "name": "Telegram Trigger",
+            "type": "n8n-nodes-base.telegramTrigger",
+            "typeVersion": 1.1,
+            "position": [
+                240,
+                400
+            ],
+            "webhookId": "{{WEBHOOK_ID}}",
+            "credentials": {
+                "telegramApi": {
+                    "id": "{{TELEGRAM_CREDENTIAL_ID}}",
+                    "name": "{{BOT_NAME}}"
+                }
+            }
+        },
+        {
+            "parameters": {
+                "jsCode": "const chatId = $input.item.json.message.chat.id;\nconst text = $input.item.json.message.text;\nconst userId = $input.item.json.message.from.id;\n\nlet state = $getWorkflowStaticData('node');\nif (!state[userId]) {\n  state[userId] = { step: 'start', data: {} };\n}\n\nconst userState = state[userId];\nlet response = '';\nlet nextStep = userState.step;\n\nswitch(userState.step) {\n  case 'start':\n    if (text === '/start' || text.toLowerCase().includes('bonjour')) {\n      response = '👋 Bonjour! Pour commencer, quel est votre nom?';\n      nextStep = 'ask_name';\n    }\n    break;\n  case 'ask_name':\n    userState.data.name = text;\n    response = `Enchanté ${text}! 😊 Quelle est votre adresse email?`;\n    nextStep = 'ask_email';\n    break;\n  case 'ask_email':\n    if (text.includes('@')) {\n      userState.data.email = text;\n      response = 'Parfait! Et votre numéro de téléphone?';\n      nextStep = 'ask_phone';\n    } else {\n      response = '⚠️ Email invalide. Veuillez entrer un email valide:';\n    }\n    break;\n  case 'ask_phone':\n    userState.data.phone = text;\n    response = '{{QUESTION_1}}';\n    nextStep = 'ask_custom_1';\n    break;\n  case 'ask_custom_1':\n    userState.data.answer1 = text;\n    response = '{{QUESTION_2}}';\n    nextStep = 'ask_custom_2';\n    break;\n  case 'ask_custom_2':\n    userState.data.answer2 = text;\n    response = '✅ Merci! Vos informations ont été enregistrées. Notre équipe vous contactera bientôt!';\n    nextStep = 'complete';\n    break;\n  case 'complete':\n    response = 'Merci! Nous avons déjà vos informations.';\n    break;\n}\n\nuserState.step = nextStep;\nstate[userId] = userState;\n\nreturn {\n  json: {\n    chatId: chatId,\n    response: response,\n    step: nextStep,\n    userData: userState.data,\n    isComplete: nextStep === 'complete'\n  }\n};"
+            },
+            "id": "conversation-state",
+            "name": "Conversation State",
+            "type": "n8n-nodes-base.code",
+            "typeVersion": 2,
+            "position": [
+                460,
+                400
+            ]
+        },
+        {
+            "parameters": {
+                "chatId": "={{$json.chatId}}",
+                "text": "={{$json.response}}",
+                "additionalFields": {
+                    "appendAttribution": false
+                }
+            },
+            "id": "send-response",
+            "name": "Send Response",
+            "type": "n8n-nodes-base.telegram",
+            "typeVersion": 1.2,
+            "position": [
+                680,
+                400
+            ],
+            "credentials": {
+                "telegramApi": {
+                    "id": "{{TELEGRAM_CREDENTIAL_ID}}",
+                    "name": "{{BOT_NAME}}"
+                }
+            }
+        },
+        {
+            "parameters": {
+                "conditions": {
+                    "boolean": [
+                        {
+                            "value1": "={{$json.isComplete}}",
+                            "value2": true
+                        }
+                    ]
+                }
+            },
+            "id": "check-complete",
+            "name": "Lead Complete?",
+            "type": "n8n-nodes-base.if",
+            "typeVersion": 1,
+            "position": [
+                900,
+                400
+            ]
+        },
+        {
+            "parameters": {
+                "operation": "append",
+                "documentId": {
+                    "__rl": true,
+                    "value": "{{GOOGLE_SHEET_ID}}",
+                    "mode": "id"
+                },
+                "sheetName": {
+                    "__rl": true,
+                    "value": "{{SHEET_NAME}}",
+                    "mode": "list"
+                },
+                "columns": {
+                    "mappingMode": "defineBelow",
+                    "value": {
+                        "Timestamp": "={{new Date().toISOString()}}",
+                        "Name": "={{$json.userData.name}}",
+                        "Email": "={{$json.userData.email}}",
+                        "Phone": "={{$json.userData.phone}}",
+                        "Answer1": "={{$json.userData.answer1}}",
+                        "Answer2": "={{$json.userData.answer2}}",
+                        "Status": "New"
+                    }
+                },
+                "options": {}
+            },
+            "id": "save-lead",
+            "name": "Save to Sheet",
+            "type": "n8n-nodes-base.googleSheets",
+            "typeVersion": 4,
+            "position": [
+                1120,
+                300
+            ],
+            "credentials": {
+                "googleSheetsOAuth2Api": {
+                    "id": "{{GOOGLE_SHEETS_CREDENTIAL_ID}}",
+                    "name": "Google Sheets"
+                }
+            }
+        },
+        {
+            "parameters": {
+                "fromEmail": "{{NOTIFICATION_EMAIL}}",
+                "toEmail": "{{ADMIN_EMAIL}}",
+                "subject": "🎯 Nouveau Lead: {{$json.userData.name}}",
+                "emailType": "html",
+                "message": "<h2>Nouveau Lead</h2><p><strong>Nom:</strong> {{$json.userData.name}}</p><p><strong>Email:</strong> {{$json.userData.email}}</p><p><strong>Téléphone:</strong> {{$json.userData.phone}}</p><h3>Réponses:</h3><p><strong>{{QUESTION_1}}</strong><br>{{$json.userData.answer1}}</p><p><strong>{{QUESTION_2}}</strong><br>{{$json.userData.answer2}}</p>",
+                "options": {}
+            },
+            "id": "send-notification",
+            "name": "Email Notification",
+            "type": "n8n-nodes-base.gmail",
+            "typeVersion": 2.1,
+            "position": [
+                1120,
+                500
+            ],
+            "credentials": {
+                "gmailOAuth2": {
+                    "id": "{{GMAIL_CREDENTIAL_ID}}",
+                    "name": "Gmail"
+                }
+            }
+        }
+    ],
+    "connections": {
+        "Telegram Trigger": {
+            "main": [
+                [
+                    {
+                        "node": "Conversation State",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Conversation State": {
+            "main": [
+                [
+                    {
+                        "node": "Send Response",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Send Response": {
+            "main": [
+                [
+                    {
+                        "node": "Lead Complete?",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Lead Complete?": {
+            "main": [
+                [
+                    {
+                        "node": "Save to Sheet",
+                        "type": "main",
+                        "index": 0
+                    },
+                    {
+                        "node": "Email Notification",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        }
+    },
+    "settings": {
+        "executionOrder": "v1"
+    },
+    "staticData": {
+        "node": {}
+    },
+    "tags": [],
+    "triggerCount": 1
+}

@@ -1,4 +1,4 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, HttpException, HttpStatus } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model } from 'mongoose';
 import { Workflow, WorkflowDocument } from './schemas/workflow.schema';
@@ -41,13 +41,18 @@ export class WorkflowsService {
                 createWorkflowDto.name,
                 prompt,
                 telegramToken,
+                createWorkflowDto.templateId,
+                createWorkflowDto.metadata,
             );
 
             n8nWorkflowId = result.n8nWorkflowId;
             n8nActive = result.n8nActive;
-        } catch (error) {
+        } catch (error: any) {
             this.logger.error('Failed to deploy n8n workflow', error?.message);
-            // Non-blocking: continue to save workflow in local DB
+            throw new HttpException(
+                error.response?.data || error.message || 'Unknown n8n error',
+                HttpStatus.INTERNAL_SERVER_ERROR,
+            );
         }
 
         const createdWorkflow = new this.workflowModel({

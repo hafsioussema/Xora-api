@@ -1,0 +1,95 @@
+{
+    "name": "{{BOT_NAME}} - Commands",
+    "nodes": [
+        {
+            "parameters": {
+                "updates": [
+                    "message"
+                ],
+                "additionalFields": {}
+            },
+            "id": "telegram-trigger",
+            "name": "Telegram Trigger",
+            "type": "n8n-nodes-base.telegramTrigger",
+            "typeVersion": 1.1,
+            "position": [
+                240,
+                400
+            ],
+            "webhookId": "{{WEBHOOK_ID}}",
+            "credentials": {
+                "telegramApi": {
+                    "id": "{{TELEGRAM_CREDENTIAL_ID}}",
+                    "name": "{{BOT_NAME}}"
+                }
+            }
+        },
+        {
+            "parameters": {
+                "jsCode": "const message = $input.item.json.message.text;\nconst chatId = $input.item.json.message.chat.id;\n\nconst commands = {{COMMANDS_JSON}};\n\nlet response = '';\nlet found = false;\n\nfor (const cmd of commands) {\n  if (message === cmd.command || message.startsWith(cmd.command + ' ')) {\n    response = cmd.response;\n    found = true;\n    break;\n  }\n}\n\nif (!found) {\n  if (message === '/start') {\n    response = 'Bienvenue! Voici mes commandes:\\n\\n';\n    commands.forEach(cmd => {\n      response += `${cmd.command} - ${cmd.description}\\n`;\n    });\n  } else if (message === '/help') {\n    response = 'Commandes disponibles:\\n\\n';\n    commands.forEach(cmd => {\n      response += `${cmd.command} - ${cmd.description}\\n`;\n    });\n  } else {\n    response = '❌ Commande inconnue. Tapez /help pour voir les commandes.';\n  }\n}\n\nreturn {\n  json: {\n    chatId: chatId,\n    response: response\n  }\n};"
+            },
+            "id": "command-router",
+            "name": "Command Router",
+            "type": "n8n-nodes-base.code",
+            "typeVersion": 2,
+            "position": [
+                460,
+                400
+            ]
+        },
+        {
+            "parameters": {
+                "chatId": "={{$json.chatId}}",
+                "text": "={{$json.response}}",
+                "additionalFields": {
+                    "parse_mode": "Markdown",
+                    "appendAttribution": false
+                }
+            },
+            "id": "send-response",
+            "name": "Send Response",
+            "type": "n8n-nodes-base.telegram",
+            "typeVersion": 1.2,
+            "position": [
+                680,
+                400
+            ],
+            "credentials": {
+                "telegramApi": {
+                    "id": "{{TELEGRAM_CREDENTIAL_ID}}",
+                    "name": "{{BOT_NAME}}"
+                }
+            }
+        }
+    ],
+    "connections": {
+        "Telegram Trigger": {
+            "main": [
+                [
+                    {
+                        "node": "Command Router",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Command Router": {
+            "main": [
+                [
+                    {
+                        "node": "Send Response",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        }
+    },
+    "settings": {
+        "executionOrder": "v1"
+    },
+    "staticData": null,
+    "tags": [],
+    "triggerCount": 1
+}

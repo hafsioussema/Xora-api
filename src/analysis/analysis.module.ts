@@ -7,5 +7,6 @@ import { AnalysisService } from './analysis.service';
     imports: [ConfigModule],
     controllers: [AnalysisController],
     providers: [AnalysisService],
+    exports: [AnalysisService],
 })
 export class AnalysisModule { }

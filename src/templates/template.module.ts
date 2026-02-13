@@ -7,4 +7,4 @@ import { TemplateController } from './template.controller';
   controllers: [TemplateController],
   exports: [TemplateService],
 })
-export class TemplateModule {}
+export class TemplateModule { }

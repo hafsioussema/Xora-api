@@ -7,6 +7,11 @@ import { AuthModule } from './auth/auth.module';
 import { UsersModule } from './users/users.module';
 import { AnalysisModule } from './analysis/analysis.module';
 import { TemplateModule } from './templates/template.module';
+import { CodegenModule } from './codegen/codegen.module';
+import { IntegrationModule } from './integration/integration.module';
+import { ContractsModule } from './contracts/contracts.module';
+import { DeploymentModule } from './deployment/deployment.module';
+import { OptimizationModule } from './optimization/optimization.module';
 
 @Module({
   imports: [
@@ -24,6 +29,11 @@ import { TemplateModule } from './templates/template.module';
     UsersModule,
     AnalysisModule,
     TemplateModule,
+    CodegenModule,
+    IntegrationModule,
+    ContractsModule,
+    DeploymentModule,
+    OptimizationModule,
   ],
   controllers: [AppController],
   providers: [AppService],

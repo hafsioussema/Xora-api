@@ -2,9 +2,9 @@
 
 pragma solidity ^0.8.20;
 
-contract DiamondCoin {
-    string public name = "DiamondCoin";
-    string public symbol = "DMD";
+contract TKNToken {
+    string public name = "TKNToken";
+    string public symbol = "TKN";
     uint8 public decimals = 18;
     uint256 public totalSupply;
     address public owner;
@@ -22,7 +22,7 @@ contract DiamondCoin {
 
     constructor() {
         owner = msg.sender;
-        totalSupply = 50000000 * 10 ** decimals;
+        totalSupply = 20 * 10 ** decimals;
         balanceOf[msg.sender] = totalSupply;
     }
 

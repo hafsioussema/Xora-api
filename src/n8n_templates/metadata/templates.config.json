@@ -165,6 +165,15 @@
                         "default": "Dans quel délai souhaitez-vous démarrer?"
                     },
                     {
+                        "key": "GMAIL_AUTH",
+                        "label": "Gmail Account",
+                        "type": "googleSheet",
+                        "required": true,
+                        "requiresOAuth": true,
+                        "oauthType": "gmail",
+                        "help": "Account used to send notification emails"
+                    },
+                    {
                         "key": "ADMIN_EMAIL",
                         "label": "Email pour notifications",
                         "type": "email",
@@ -251,6 +260,15 @@
                         "default": 18,
                         "min": 0,
                         "max": 23
+                    },
+                    {
+                        "key": "GMAIL_AUTH",
+                        "label": "Gmail Account",
+                        "type": "googleSheet",
+                        "required": true,
+                        "requiresOAuth": true,
+                        "oauthType": "gmail",
+                        "help": "Account used for email confirmations"
                     },
                     {
                         "key": "NOTIFICATION_EMAIL",

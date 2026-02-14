@@ -1,5 +1,4 @@
 {
-    "name": "{{BOT_NAME}} - Lead Collector",
     "nodes": [
         {
             "parameters": {
@@ -20,20 +19,20 @@
             "credentials": {
                 "telegramApi": {
                     "id": "{{TELEGRAM_CREDENTIAL_ID}}",
-                    "name": "{{BOT_NAME}}"
+                    "name": "Telegram Credential"
                 }
             }
         },
         {
             "parameters": {
-                "jsCode": "const chatId = $input.item.json.message.chat.id;\nconst text = $input.item.json.message.text;\nconst userId = $input.item.json.message.from.id;\n\nlet state = $getWorkflowStaticData('node');\nif (!state[userId]) {\n  state[userId] = { step: 'start', data: {} };\n}\n\nconst userState = state[userId];\nlet response = '';\nlet nextStep = userState.step;\n\nswitch(userState.step) {\n  case 'start':\n    if (text === '/start' || text.toLowerCase().includes('bonjour')) {\n      response = '👋 Bonjour! Pour commencer, quel est votre nom?';\n      nextStep = 'ask_name';\n    }\n    break;\n  case 'ask_name':\n    userState.data.name = text;\n    response = `Enchanté ${text}! 😊 Quelle est votre adresse email?`;\n    nextStep = 'ask_email';\n    break;\n  case 'ask_email':\n    if (text.includes('@')) {\n      userState.data.email = text;\n      response = 'Parfait! Et votre numéro de téléphone?';\n      nextStep = 'ask_phone';\n    } else {\n      response = '⚠️ Email invalide. Veuillez entrer un email valide:';\n    }\n    break;\n  case 'ask_phone':\n    userState.data.phone = text;\n    response = '{{QUESTION_1}}';\n    nextStep = 'ask_custom_1';\n    break;\n  case 'ask_custom_1':\n    userState.data.answer1 = text;\n    response = '{{QUESTION_2}}';\n    nextStep = 'ask_custom_2';\n    break;\n  case 'ask_custom_2':\n    userState.data.answer2 = text;\n    response = '✅ Merci! Vos informations ont été enregistrées. Notre équipe vous contactera bientôt!';\n    nextStep = 'complete';\n    break;\n  case 'complete':\n    response = 'Merci! Nous avons déjà vos informations.';\n    break;\n}\n\nuserState.step = nextStep;\nstate[userId] = userState;\n\nreturn {\n  json: {\n    chatId: chatId,\n    response: response,\n    step: nextStep,\n    userData: userState.data,\n    isComplete: nextStep === 'complete'\n  }\n};"
+                "jsCode": "const chatId = $input.item.json.message.chat.id;\nconst text = $input.item.json.message.text;\nconst userId = $input.item.json.message.from.id.toString();\n\n// Get static data (reference, not copy!)\nconst staticData = $getWorkflowStaticData('global');\n\n// Initialize users object if doesn't exist\nif (!staticData.users) {\n  staticData.users = {};\n}\n\n// Initialize this user's state if doesn't exist\nif (!staticData.users[userId]) {\n  staticData.users[userId] = {\n    step: 'start',\n    data: {}\n  };\n}\n\n// Get user state (reference!)\nconst userState = staticData.users[userId];\nlet response = '';\nlet nextStep = userState.step;\n\nswitch(userState.step) {\n  case 'start':\n    if (text === '/start' || text.toLowerCase().includes('bonjour')) {\n      response = '👋 Bonjour! Pour commencer, quel est votre nom?';\n      nextStep = 'ask_name';\n    }\n    break;\n  case 'ask_name':\n    userState.data.name = text;\n    response = `Enchanté ${text}! 😊 Quelle est votre adresse email?`;\n    nextStep = 'ask_email';\n    break;\n  case 'ask_email':\n    if (text.includes('@')) {\n      userState.data.email = text;\n      response = 'Parfait! Et votre numéro de téléphone?';\n      nextStep = 'ask_phone';\n    } else {\n      response = '⚠️ Email invalide. Veuillez entrer un email valide:';\n    }\n    break;\n  case 'ask_phone':\n    userState.data.phone = text;\n    response = 'Quel est votre budget mensuel?';\n    nextStep = 'ask_custom_1';\n    break;\n  case 'ask_custom_1':\n    userState.data.answer1 = text;\n    response = 'Dans quel délai souhaitez-vous démarrer?';\n    nextStep = 'ask_custom_2';\n    break;\n  case 'ask_custom_2':\n    userState.data.answer2 = text;\n    response = '✅ Merci! Vos informations ont été enregistrées. Notre équipe vous contactera bientôt!';\n    nextStep = 'complete';\n    break;\n  case 'complete':\n    response = 'Merci! Nous avons déjà vos informations.';\n    break;\n    \n  default:\n    response = 'Tapez /start pour commencer';\n    nextStep = 'start';\n}\n\n// Update state (automatic save because it's a reference!)\nuserState.step = nextStep;\n\nreturn {\n  json: {\n    chatId: chatId,\n    response: response,\n    step: nextStep,\n    userData: userState.data,\n    isComplete: nextStep === 'complete'\n  }\n};"
             },
             "id": "conversation-state",
             "name": "Conversation State",
             "type": "n8n-nodes-base.code",
             "typeVersion": 2,
             "position": [
-                460,
+                464,
                 400
             ]
         },
@@ -50,13 +49,14 @@
             "type": "n8n-nodes-base.telegram",
             "typeVersion": 1.2,
             "position": [
-                680,
+                688,
                 400
             ],
+            "webhookId": "{{WEBHOOK_ID}}",
             "credentials": {
                 "telegramApi": {
                     "id": "{{TELEGRAM_CREDENTIAL_ID}}",
-                    "name": "{{BOT_NAME}}"
+                    "name": "Telegram Credential"
                 }
             }
         },
@@ -65,7 +65,7 @@
                 "conditions": {
                     "boolean": [
                         {
-                            "value1": "={{$json.isComplete}}",
+                            "value1": "={{ $('Conversation State').item.json.isComplete }}",
                             "value2": true
                         }
                     ]
@@ -76,7 +76,7 @@
             "type": "n8n-nodes-base.if",
             "typeVersion": 1,
             "position": [
-                900,
+                912,
                 400
             ]
         },
@@ -90,20 +90,90 @@
                 },
                 "sheetName": {
                     "__rl": true,
-                    "value": "{{SHEET_NAME}}",
-                    "mode": "list"
+                    "value": "gid=0",
+                    "mode": "list",
+                    "cachedResultName": "{{SHEET_NAME}}",
+                    "cachedResultUrl": "https://docs.google.com/spreadsheets/d/{{GOOGLE_SHEET_ID}}/edit#gid=0"
                 },
                 "columns": {
                     "mappingMode": "defineBelow",
                     "value": {
-                        "Timestamp": "={{new Date().toISOString()}}",
-                        "Name": "={{$json.userData.name}}",
-                        "Email": "={{$json.userData.email}}",
-                        "Phone": "={{$json.userData.phone}}",
-                        "Answer1": "={{$json.userData.answer1}}",
-                        "Answer2": "={{$json.userData.answer2}}",
-                        "Status": "New"
-                    }
+                        "Timestamp": "={{ $now }}",
+                        "Name": "={{ $('Conversation State').item.json.userData.name }}",
+                        "Email": "={{ $('Conversation State').item.json.userData.email }}",
+                        "Phone": "={{ $('Conversation State').item.json.userData.phone }}",
+                        "Answer1": "={{ $('Conversation State').item.json.userData.answer1 }}",
+                        "Answer2": "={{ $('Conversation State').item.json.userData.answer2 }}",
+                        "Status": "={{ $('Conversation State').item.json.step }}"
+                    },
+                    "matchingColumns": [],
+                    "schema": [
+                        {
+                            "id": "Timestamp",
+                            "displayName": "Timestamp",
+                            "required": false,
+                            "defaultMatch": false,
+                            "display": true,
+                            "type": "string",
+                            "canBeUsedToMatch": true
+                        },
+                        {
+                            "id": "Name",
+                            "displayName": "Name",
+                            "required": false,
+                            "defaultMatch": false,
+                            "display": true,
+                            "type": "string",
+                            "canBeUsedToMatch": true
+                        },
+                        {
+                            "id": "Email",
+                            "displayName": "Email",
+                            "required": false,
+                            "defaultMatch": false,
+                            "display": true,
+                            "type": "string",
+                            "canBeUsedToMatch": true
+                        },
+                        {
+                            "id": "Phone",
+                            "displayName": "Phone",
+                            "required": false,
+                            "defaultMatch": false,
+                            "display": true,
+                            "type": "string",
+                            "canBeUsedToMatch": true
+                        },
+                        {
+                            "id": "Answer1",
+                            "displayName": "Answer1",
+                            "required": false,
+                            "defaultMatch": false,
+                            "display": true,
+                            "type": "string",
+                            "canBeUsedToMatch": true
+                        },
+                        {
+                            "id": "Answer2",
+                            "displayName": "Answer2",
+                            "required": false,
+                            "defaultMatch": false,
+                            "display": true,
+                            "type": "string",
+                            "canBeUsedToMatch": true
+                        },
+                        {
+                            "id": "Status",
+                            "displayName": "Status",
+                            "required": false,
+                            "defaultMatch": false,
+                            "display": true,
+                            "type": "string",
+                            "canBeUsedToMatch": true
+                        }
+                    ],
+                    "attemptToConvertTypes": false,
+                    "convertFieldsToString": false
                 },
                 "options": {}
             },
@@ -113,22 +183,20 @@
             "typeVersion": 4,
             "position": [
                 1120,
-                300
+                304
             ],
             "credentials": {
                 "googleSheetsOAuth2Api": {
                     "id": "{{GOOGLE_SHEETS_CREDENTIAL_ID}}",
-                    "name": "Google Sheets"
+                    "name": "Google Sheets Credential"
                 }
             }
         },
         {
             "parameters": {
-                "fromEmail": "{{NOTIFICATION_EMAIL}}",
-                "toEmail": "{{ADMIN_EMAIL}}",
-                "subject": "🎯 Nouveau Lead: {{$json.userData.name}}",
-                "emailType": "html",
-                "message": "<h2>Nouveau Lead</h2><p><strong>Nom:</strong> {{$json.userData.name}}</p><p><strong>Email:</strong> {{$json.userData.email}}</p><p><strong>Téléphone:</strong> {{$json.userData.phone}}</p><h3>Réponses:</h3><p><strong>{{QUESTION_1}}</strong><br>{{$json.userData.answer1}}</p><p><strong>{{QUESTION_2}}</strong><br>{{$json.userData.answer2}}</p>",
+                "sendTo": "{{LEAD_EMAIL_RECIPIENT}}",
+                "subject": "=🎯 Nouveau Lead: {{ $('Conversation State').item.json.userData.name }}",
+                "message": "=<h2>Nouveau Lead</h2><p><strong>Nom:</strong> {{ $('Conversation State').item.json.userData.name }}</p><p><strong>Email:</strong>{{ $('Conversation State').item.json.userData.email }}</p><p><strong>Téléphone:</strong>{{ $('Conversation State').item.json.userData.phone }}</p><h3>Réponses:</h3><p><strong>Quel est votre budget mensuel?</strong><br></p>{{ $('Conversation State').item.json.userData.answer1 }}<p><strong>Dans quel délai souhaitez-vous démarrer?</strong><br>{{ $('Conversation State').item.json.userData.answer2 }}</p>",
                 "options": {}
             },
             "id": "send-notification",
@@ -137,12 +205,13 @@
             "typeVersion": 2.1,
             "position": [
                 1120,
-                500
+                512
             ],
+            "webhookId": "1afc31bd-02b5-4b07-a4bf-689d5d1abc16",
             "credentials": {
                 "gmailOAuth2": {
                     "id": "{{GMAIL_CREDENTIAL_ID}}",
-                    "name": "Gmail"
+                    "name": "Gmail Credential"
                 }
             }
         }
@@ -198,12 +267,8 @@
             ]
         }
     },
-    "settings": {
-        "executionOrder": "v1"
-    },
-    "staticData": {
-        "node": {}
-    },
-    "tags": [],
-    "triggerCount": 1
+    "pinData": {},
+    "meta": {
+        "instanceId": "fbd83b5a7f4b3574bfabbc1e374a4877da5a3e214dc191186ec44d238c066345"
+    }
 }

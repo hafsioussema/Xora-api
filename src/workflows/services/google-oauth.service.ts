@@ -128,25 +128,44 @@ export class GoogleOAuthService {
             const encryptedAccessToken = this.encryptionService.encrypt(tokens.access_token);
             const encryptedRefreshToken = this.encryptionService.encrypt(tokens.refresh_token);
 
-            // Try to create n8n credential (non-blocking — don't fail the whole flow)
-            let n8nCredentialId: string | undefined;
+            // Create n8n credentials (Google Sheets + Gmail)
+            let sheetsCredId: string | undefined;
+            let gmailCredId: string | undefined;
+
             try {
-                n8nCredentialId = await this.createN8nCredential(tokens, userId);
-            } catch (n8nError) {
-                this.logger.warn(`n8n credential creation failed (non-blocking): ${n8nError.message}`);
+                sheetsCredId = await this.createN8nCredential(tokens, userId, 'googleSheetsOAuth2Api', 'Google Sheets');
+            } catch (e) {
+                this.logger.warn(`Sheets credential creation failed: ${e.message}`);
             }
 
-            // Save to user document (always succeeds even without n8n credential)
-            await this.userModel.findByIdAndUpdate(userId, {
+            try {
+                gmailCredId = await this.createN8nCredential(tokens, userId, 'gmailOAuth2', 'Gmail');
+            } catch (e) {
+                this.logger.warn(`Gmail credential creation failed: ${e.message}`);
+            }
+
+            // Save to user document
+            const updateData: any = {
                 googleTokens: {
                     accessToken: encryptedAccessToken,
                     refreshToken: encryptedRefreshToken,
                     expiryDate: tokens.expiry_date,
-                    ...(n8nCredentialId && { n8nCredentialId }),
+                    n8nCredentialId: sheetsCredId,
                 },
-            });
+            };
 
-            this.logger.log(`Google tokens saved for user ${userId} (n8n credential: ${n8nCredentialId || 'none'})`);
+            if (sheetsCredId) {
+                updateData.$set = updateData.$set || {};
+                updateData.$set['n8nCredentials.googleSheetsOAuth2Api'] = sheetsCredId;
+            }
+            if (gmailCredId) {
+                updateData.$set = updateData.$set || {};
+                updateData.$set['n8nCredentials.gmailOAuth2'] = gmailCredId;
+            }
+
+            await this.userModel.findByIdAndUpdate(userId, updateData);
+
+            this.logger.log(`Google tokens & credentials saved for user ${userId}`);
             return userId;
         } catch (error) {
             this.logger.error(`Failed to exchange code for tokens: ${error.message}`, error.stack);
@@ -256,18 +275,20 @@ export class GoogleOAuthService {
      * 
      * @param tokens - OAuth tokens from Google
      * @param userId - User ID for credential naming
+     * @param type - n8n credential type
+     * @param nameLabel - Label for the credential name
      * @returns n8n credential ID
      * 
      * @private
      */
-    private async createN8nCredential(tokens: any, userId: string): Promise<string> {
+    private async createN8nCredential(tokens: any, userId: string, type: string, nameLabel: string): Promise<string> {
         try {
             const clientId = this.configService.get<string>('GOOGLE_CLIENT_ID');
             const clientSecret = this.configService.get<string>('GOOGLE_CLIENT_SECRET');
 
             const credentialData = {
-                name: `Google Sheets - User ${userId.slice(-6)}`,
-                type: 'googleSheetsOAuth2Api',
+                name: `${nameLabel} - User ${userId.slice(-6)}`,
+                type: type,
                 data: {
                     clientId,
                     clientSecret,
@@ -296,15 +317,15 @@ export class GoogleOAuthService {
             );
 
             const credentialId = response.data?.id || response.data?.data?.id;
-            this.logger.log(`Created n8n credential ${credentialId} for user ${userId}`);
+            this.logger.log(`Created n8n credential ${credentialId} (type: ${type}) for user ${userId}`);
             return credentialId;
         } catch (error) {
             const responseData = error.response?.data;
             this.logger.error(
-                `Failed to create n8n credential: ${error.message} | Response: ${JSON.stringify(responseData)}`,
+                `Failed to create n8n credential (${type}): ${error.message} | Response: ${JSON.stringify(responseData)}`,
                 error.stack,
             );
-            throw new Error('Failed to create n8n credential');
+            throw new Error(`Failed to create n8n credential ${type}`);
         }
     }
 

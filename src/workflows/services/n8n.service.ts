@@ -221,7 +221,33 @@ export class N8nService {
         // 3. Replace
         const workflow = this.replaceVariables(template, variables);
 
+        // Ensure workflow has a name (append template suffix for clarity)
+        if (config.BOT_NAME) {
+            const templateSuffix = this.getTemplateSuffix(templateId);
+            workflow.name = `${config.BOT_NAME}${templateSuffix}`;
+        }
+
+        // Ensure workflow has settings
+        if (!workflow.settings) {
+            workflow.settings = { executionOrder: 'v1' };
+        }
+
         return workflow;
+    }
+
+    /**
+     * Returns a display suffix for workflow name based on the template ID.
+     * @param templateId Template identifier
+     */
+    private getTemplateSuffix(templateId: string): string {
+        const suffixMap: Record<string, string> = {
+            'telegram-lead-collector': ' - Lead Collector',
+            'telegram-faq': ' - FAQ Bot',
+            'telegram-appointment': ' - Appointment Booking',
+            'telegram-commands': ' - Command Bot',
+            'telegram-intelligent': ' - AI Assistant',
+        };
+        return suffixMap[templateId] || '';
     }
 
     /**
@@ -290,7 +316,7 @@ export class N8nService {
         telegramToken: string,
         templateId: string = 'telegram/intelligent-assistant',
         metadata: Record<string, any> = {}
-    ): Promise<{ n8nWorkflowId: string; n8nActive: boolean; n8nCredentialId: string }> {
+    ): Promise<{ n8nWorkflowId: string; n8nActive: boolean; n8nCredentialId: string; n8nWorkflowJson: any }> {
 
         // Step 1: Create Telegram credential
         const telegramCredId = await this.createTelegramCredential(telegramToken, botName);
@@ -307,6 +333,7 @@ export class N8nService {
         const config = {
             ...metadata,
             BOT_NAME: botName,
+            BOT_NAME_DISPLAY: botName,
             BOT_TOKEN: telegramToken,
             // Double escape newlines for n8n JSON parsing: \n -> \\n -> \\\\n
             SYSTEM_PROMPT: prompt
@@ -317,7 +344,7 @@ export class N8nService {
             GROQ_CREDENTIAL_ID: groqCredId,
             GOOGLE_SHEETS_CREDENTIAL_ID: metadata.googleSheetsCredId || metadata.googleSheetsCredentialsId || '',
             GOOGLE_CALENDAR_CREDENTIAL_ID: metadata.googleSheetsCredId || '', // Same OAuth cred
-            GMAIL_CREDENTIAL_ID: metadata.googleSheetsCredId || '', // Same OAuth cred
+            GMAIL_CREDENTIAL_ID: metadata.gmailCredId || metadata.googleSheetsCredId || '', // Use Gmail specific cred if available
             AI_MODEL: 'llama-3.3-70b-versatile',
             WEBHOOK_ID: randomUUID(),
             // Serialize commands and escape for JSON string injection
@@ -325,6 +352,7 @@ export class N8nService {
                 .replace(/\\/g, '\\\\') // Escape backslashes first
                 .replace(/"/g, '\\"'),  // Escape quotes
             FALLBACK_MESSAGE: metadata.fallbackMessage || metadata.FALLBACK_MESSAGE || "Désolé, je n'ai pas trouvé de réponse. Un agent va vous répondre.",
+            LEAD_EMAIL_RECIPIENT: metadata.ADMIN_EMAIL || metadata.recipient || metadata.LEAD_EMAIL_RECIPIENT || 'admin@example.com',
         };
 
         // Step 4: Generate the workflow JSON
@@ -333,10 +361,213 @@ export class N8nService {
         // Step 5: Deploy & activate
         const { id, active } = await this.deployWorkflow(workflowJson);
 
+        // Step 6: Fetch the full deployed workflow JSON for storage in DB
+        // This is crucial for bidirectional sync
+        let fullN8nJson = workflowJson;
+        try {
+            fullN8nJson = await this.getWorkflow(id);
+        } catch {
+            this.logger.warn(`Could not fetch full workflow JSON for ${id}, using generated instead`);
+        }
+
         return {
             n8nWorkflowId: id,
             n8nActive: active,
             n8nCredentialId: telegramCredId,
+            n8nWorkflowJson: fullN8nJson,
         };
+    }
+
+    /**
+     * Lists all workflows in n8n.
+     */
+    async listWorkflows(): Promise<any[]> {
+        try {
+            const res = await axios.get(`${this.n8nUrl}/workflows`, { headers: this.headers });
+            return res.data?.data || res.data || [];
+        } catch (error) {
+            this.logger.error(`Failed to list n8n workflows: ${error?.message}`);
+            return [];
+        }
+    }
+
+    /**
+     * Fetches a single workflow by its n8n ID.
+     */
+    async getWorkflow(n8nWorkflowId: string): Promise<any> {
+        try {
+            const res = await axios.get(`${this.n8nUrl}/workflows/${n8nWorkflowId}`, { headers: this.headers });
+            return res.data;
+        } catch (error) {
+            this.logger.error(`Failed to get n8n workflow ${n8nWorkflowId}: ${error?.message}`);
+            throw error;
+        }
+    }
+
+    /**
+     * Updates an existing workflow in n8n.
+     */
+    async updateWorkflow(n8nWorkflowId: string, workflowJson: any): Promise<any> {
+        try {
+            const payload = { ...workflowJson };
+            delete payload.id;
+            delete payload.createdAt;
+            delete payload.updatedAt;
+
+            const res = await axios.put(
+                `${this.n8nUrl}/workflows/${n8nWorkflowId}`,
+                payload,
+                { headers: this.headers },
+            );
+            return res.data;
+        } catch (error) {
+            this.logger.error(`Failed to update n8n workflow ${n8nWorkflowId}: ${error?.message}`);
+            throw error;
+        }
+    }
+
+    /**
+     * Deletes a workflow from n8n.
+     */
+    async deleteWorkflow(n8nWorkflowId: string): Promise<void> {
+        try {
+            await axios.delete(`${this.n8nUrl}/workflows/${n8nWorkflowId}`, { headers: this.headers });
+            this.logger.log(`Workflow ${n8nWorkflowId} deleted from n8n`);
+        } catch (error) {
+            this.logger.error(`Failed to delete n8n workflow ${n8nWorkflowId}: ${error?.message}`);
+            // Don't throw if it's already 404
+            if (error?.response?.status !== 404) throw error;
+        }
+    }
+
+    /**
+     * Activates a workflow in n8n.
+     */
+    async activateWorkflow(n8nWorkflowId: string): Promise<any> {
+        try {
+            const res = await axios.post(
+                `${this.n8nUrl}/workflows/${n8nWorkflowId}/activate`,
+                {},
+                { headers: this.headers },
+            );
+            this.logger.log(`Workflow ${n8nWorkflowId} activated`);
+            return res.data;
+        } catch (error) {
+            this.logger.error(`Failed to activate workflow ${n8nWorkflowId}: ${error?.message}`);
+            throw error;
+        }
+    }
+
+    /**
+     * Deactivates a workflow in n8n.
+     */
+    async deactivateWorkflow(n8nWorkflowId: string): Promise<any> {
+        try {
+            const res = await axios.post(
+                `${this.n8nUrl}/workflows/${n8nWorkflowId}/deactivate`,
+                {},
+                { headers: this.headers },
+            );
+            this.logger.log(`Workflow ${n8nWorkflowId} deactivated`);
+            return res.data;
+        } catch (error) {
+            this.logger.error(`Failed to deactivate workflow ${n8nWorkflowId}: ${error?.message}`);
+            throw error;
+        }
+    }
+
+    /**
+     * Gets execution history for a workflow from n8n.
+     */
+    async getExecutions(n8nWorkflowId: string, limit = 20): Promise<any> {
+        try {
+            const res = await axios.get(`${this.n8nUrl}/executions`, {
+                headers: this.headers,
+                params: {
+                    workflowId: n8nWorkflowId,
+                    limit,
+                    includeData: false,
+                },
+            });
+            const executions = res.data?.data || res.data || [];
+
+            // Compute summary stats
+            const total = executions.length;
+            const success = executions.filter((e: any) => e.status === 'success' || e.finished === true).length;
+            const failed = executions.filter((e: any) => e.status === 'error' || e.status === 'failed').length;
+            const running = executions.filter((e: any) => e.status === 'running' || e.status === 'waiting' || e.status === 'new').length;
+
+            return {
+                executions,
+                stats: { total, success, failed, running },
+            };
+        } catch (error) {
+            this.logger.error(`Failed to get executions for ${n8nWorkflowId}: ${error?.message}`);
+            return { executions: [], stats: { total: 0, success: 0, failed: 0, running: 0 } };
+        }
+    }
+
+    /**
+     * Lists specific credentials by their IDs.
+     * Since global GET /credentials is not supported in n8n v1 API (405).
+     */
+    async listCredentialsByIds(ids: string[]): Promise<any[]> {
+        const results = [];
+        for (const id of ids) {
+            try {
+                if (!id) continue;
+                const cred = await this.getCredential(id);
+                results.push(cred);
+            } catch (error) {
+                this.logger.warn(`Failed to fetch credential ${id}: ${error.message}`);
+                // Don't add to results but continue
+            }
+        }
+        return results;
+    }
+
+    /**
+     * Fetches a single credential by its n8n ID.
+     */
+    async getCredential(credentialId: string): Promise<any> {
+        try {
+            const res = await axios.get(`${this.n8nUrl}/credentials/${credentialId}`, { headers: this.headers });
+            return res.data;
+        } catch (error) {
+            this.logger.error(`Failed to get n8n credential ${credentialId}: ${error?.message}`);
+            throw error;
+        }
+    }
+
+    /**
+     * Lists all credentials stored in n8n.
+     * @deprecated n8n v1 REST API (public) does not support global GET /credentials (returns 405).
+     * Used only as fallback or if specifically enabled in n8n settings.
+     */
+    async listCredentials(): Promise<any[]> {
+        try {
+            const res = await axios.get(`${this.n8nUrl}/credentials`, {
+                headers: this.headers,
+                params: { limit: 100 }
+            });
+            return res.data?.data || res.data || [];
+        } catch (error) {
+            this.logger.error(`Failed to list n8n credentials: ${error?.message}`);
+            // Return empty instead of throwing to avoid crashing UI
+            return [];
+        }
+    }
+
+    /**
+     * Deletes a credential from n8n.
+     */
+    async deleteCredential(credentialId: string): Promise<void> {
+        try {
+            await axios.delete(`${this.n8nUrl}/credentials/${credentialId}`, { headers: this.headers });
+            this.logger.log(`Credential ${credentialId} deleted from n8n`);
+        } catch (error) {
+            this.logger.error(`Failed to delete n8n credential ${credentialId}: ${error?.message}`);
+            if (error?.response?.status !== 404) throw error;
+        }
     }
 }

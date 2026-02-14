@@ -20,7 +20,7 @@ import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 @ApiTags('Users')
 @Controller('users')
 export class UsersController {
-  constructor(private usersService: UsersService) {}
+  constructor(private usersService: UsersService) { }
 
   /**
    * GET /users/me
@@ -61,11 +61,12 @@ export class UsersController {
   })
   async getProfile(@Req() req: any) {
     try {
-      const user = await this.usersService.findById(req.user.sub);
+      const user = await this.usersService.findById(req.user.userId);
       if (!user) {
         throw new HttpException('Utilisateur non trouvé', HttpStatus.NOT_FOUND);
       }
-      return user.toJSON();
+      const userJson = user.toJSON();
+      return userJson;
     } catch (error) {
       throw new HttpException(
         error.message || 'Erreur lors de la récupération du profil',

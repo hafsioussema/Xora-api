@@ -20,8 +20,14 @@ export class Workflow {
   @Prop({ default: false })
   n8nActive: boolean;
 
-  @Prop({ required: true, enum: ['telegram', 'whatsapp', 'manual'] })
+  @Prop({ required: true, enum: ['telegram', 'whatsapp', 'manual', 'n8n-import'] })
   triggerType: string;
+
+  @Prop()
+  templateId: string; // The ID of the template used (or 'custom')
+
+  @Prop({ type: Object })
+  n8nWorkflowJson: Record<string, any>; // Store full n8n JSON for sync
 
   @Prop({ default: true })
   isActive: boolean;

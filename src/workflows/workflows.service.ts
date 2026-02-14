@@ -23,44 +23,33 @@ export class WorkflowsService {
     async create(createWorkflowDto: CreateWorkflowDto, userId: string): Promise<Workflow> {
         this.logger.log('Creating new workflow', { userId });
 
-        // Fetch user to check for Google credentials
         const user = await this.userModel.findById(userId);
-        const googleSheetsCredId = user?.googleTokens?.n8nCredentialId;
+        const googleSheetsCredId = user?.n8nCredentials?.googleSheetsOAuth2Api || user?.googleTokens?.n8nCredentialId;
+        const gmailCredId = user?.n8nCredentials?.gmailOAuth2;
 
-        if (googleSheetsCredId) {
-            this.logger.log(`Using Google Sheets credential ${googleSheetsCredId} for user ${userId}`);
-        }
-
-        // Automatic Google Sheet Creation if needed
         let metadata = { ...createWorkflowDto.metadata };
         let googleSheetId = metadata.googleSheetId || metadata.GOOGLE_SHEET_ID;
-        let sheetName = metadata.SHEET_NAME || metadata.sheetName || 'Sheet1'; // Default to Sheet1 if not provided or created
+        let sheetName = metadata.SHEET_NAME || metadata.sheetName || 'Sheet1';
 
         if (googleSheetsCredId && !googleSheetId) {
             const templateId = createWorkflowDto.templateId;
             let headers: string[] = [];
             let sheetTitle = `${createWorkflowDto.name} Data`;
 
-            this.logger.log(`Checking automated sheet creation for template: ${templateId}`);
-
             if (templateId === 'telegram-faq') {
                 headers = ['Question', 'Answer', 'Timestamp', 'User'];
             } else if (templateId === 'telegram-lead-collector') {
                 headers = ['Timestamp', 'Name', 'Email', 'Phone', 'Answer1', 'Answer2', 'Status'];
             } else if (templateId === 'telegram-appointment') {
-                // For appointments, ensure calendar ID is set
                 metadata.GOOGLE_CALENDAR_ID = metadata.GOOGLE_CALENDAR_ID || metadata.googleCalendarId || 'primary';
-                metadata.GOOGLE_CALENDAR_CREDENTIAL_ID = googleSheetsCredId; // n8n uses same cred for calendar
+                metadata.GOOGLE_CALENDAR_CREDENTIAL_ID = googleSheetsCredId;
             }
 
             if (headers.length > 0) {
                 try {
-                    this.logger.log(`Creating automated Google Sheet for template ${templateId}`);
                     const sheetResult = await this.googleOAuthService.createSpreadsheet(userId, sheetTitle, headers);
-
                     googleSheetId = sheetResult.spreadsheetId;
-                    sheetName = sheetResult.sheetName; // Use the actual sheet name from Google
-
+                    sheetName = sheetResult.sheetName;
                     metadata.googleSheetId = googleSheetId;
                     metadata.GOOGLE_SHEET_ID = googleSheetId;
                     metadata.SHEET_NAME = sheetName;
@@ -70,24 +59,14 @@ export class WorkflowsService {
             }
         }
 
-        // Ensure variables are available even if manually provided
         if (metadata.googleSheetId && !metadata.GOOGLE_SHEET_ID) metadata.GOOGLE_SHEET_ID = metadata.googleSheetId;
-        // Ensure SHEET_NAME is set in metadata
         if (!metadata.SHEET_NAME) metadata.SHEET_NAME = sheetName;
 
-        // Validate Telegram Token if trigger type is telegram
         if (createWorkflowDto.triggerType === 'telegram') {
             const token = metadata?.telegramBotToken;
-            if (!token) {
-                throw new Error('Telegram Bot Token is required for Telegram workflows');
-            }
-            // Validate token with Telegram API
+            if (!token) throw new Error('Telegram Bot Token is required for Telegram workflows');
             await this.telegramAdapter.getMe(token);
         }
-
-        // Generate and deploy n8n workflow
-        let n8nWorkflowId = '';
-        let n8nActive = false;
 
         try {
             const prompt = metadata?.prompt || 'A helpful assistant';
@@ -98,14 +77,18 @@ export class WorkflowsService {
                 prompt,
                 telegramToken,
                 createWorkflowDto.templateId,
-                {
-                    ...metadata,
-                    googleSheetsCredId,
-                },
+                { ...metadata, googleSheetsCredId, gmailCredId },
             );
 
-            n8nWorkflowId = result.n8nWorkflowId;
-            n8nActive = result.n8nActive;
+            const createdWorkflow = new this.workflowModel({
+                ...createWorkflowDto,
+                userId,
+                n8nWorkflowId: result.n8nWorkflowId,
+                n8nActive: result.n8nActive,
+                n8nWorkflowJson: result.n8nWorkflowJson,
+                templateId: createWorkflowDto.templateId,
+            });
+            return createdWorkflow.save();
         } catch (error: any) {
             this.logger.error('Failed to deploy n8n workflow', error?.message);
             throw new HttpException(
@@ -113,14 +96,6 @@ export class WorkflowsService {
                 HttpStatus.INTERNAL_SERVER_ERROR,
             );
         }
-
-        const createdWorkflow = new this.workflowModel({
-            ...createWorkflowDto,
-            userId,
-            n8nWorkflowId,
-            n8nActive,
-        });
-        return createdWorkflow.save();
     }
 
     async findAll(userId: string): Promise<Workflow[]> {
@@ -129,5 +104,113 @@ export class WorkflowsService {
 
     async findOne(id: string, userId: string): Promise<Workflow> {
         return this.workflowModel.findOne({ _id: id, userId }).exec();
+    }
+
+    async remove(id: string, userId: string): Promise<any> {
+        const workflow = await this.findOne(id, userId);
+        if (!workflow) throw new HttpException('Workflow not found', HttpStatus.NOT_FOUND);
+
+        if (workflow.n8nWorkflowId) {
+            try {
+                await this.n8nService.deleteWorkflow(workflow.n8nWorkflowId);
+            } catch (error) {
+                this.logger.warn(`Failed to delete n8n workflow ${workflow.n8nWorkflowId}: ${error.message}`);
+            }
+        }
+
+        return this.workflowModel.deleteOne({ _id: id, userId });
+    }
+
+    async syncWithN8n(userId?: string): Promise<{ imported: number; redeployed: number; updated: number; errors: string[] }> {
+        const n8nWorkflows = await this.n8nService.listWorkflows();
+        const localWorkflows = await this.workflowModel.find(userId ? { userId } : {}).exec();
+
+        const n8nIds = new Set(n8nWorkflows.map(w => w.id.toString()));
+        const stats = { imported: 0, redeployed: 0, updated: 0, errors: [] };
+
+        // 1. n8n -> DB: Import
+        for (const n8nWf of n8nWorkflows) {
+            const existing = localWorkflows.find(lw => lw.n8nWorkflowId === n8nWf.id.toString());
+            if (!existing) {
+                // SKIP IMPORT: As per requirement, we do NOT want to import new workflows from n8n to DB.
+                // We only sync status for existing linked workflows.
+                continue;
+            } else {
+                // Update local state if needed
+                if (existing.n8nActive !== n8nWf.active) {
+                    await this.workflowModel.updateOne({ _id: existing._id }, { n8nActive: n8nWf.active, isActive: n8nWf.active });
+                    stats.updated++;
+                }
+            }
+        }
+
+        // 2. DB -> n8n: Redeploy
+        for (const local of localWorkflows) {
+            if (local.n8nWorkflowId && !n8nIds.has(local.n8nWorkflowId) && local.n8nWorkflowJson) {
+                try {
+                    const result = await this.n8nService.deployWorkflow(local.n8nWorkflowJson);
+                    await this.workflowModel.updateOne({ _id: local._id }, { n8nWorkflowId: result.id, n8nActive: true });
+                    stats.redeployed++;
+                } catch (e) {
+                    stats.errors.push(`Redeploy failed for ${local._id}: ${e.message}`);
+                }
+            }
+        }
+
+        return stats;
+    }
+
+    async getExecutions(id: string, userId: string, limit = 20): Promise<any> {
+        const workflow = await this.findOne(id, userId);
+        if (!workflow?.n8nWorkflowId) throw new HttpException('Workflow missing n8n connection', HttpStatus.BAD_REQUEST);
+        return this.n8nService.getExecutions(workflow.n8nWorkflowId, limit);
+    }
+
+    async toggleActive(id: string, userId: string, active: boolean): Promise<Workflow> {
+        const workflow = await this.findOne(id, userId);
+        if (!workflow?.n8nWorkflowId) throw new HttpException('Workflow not found', HttpStatus.NOT_FOUND);
+
+        if (active) await this.n8nService.activateWorkflow(workflow.n8nWorkflowId);
+        else await this.n8nService.deactivateWorkflow(workflow.n8nWorkflowId);
+
+        await this.workflowModel.updateOne({ _id: id }, { n8nActive: active, isActive: active });
+        return this.findOne(id, userId);
+    }
+
+    async getWorkflowStats(id: string, userId: string): Promise<any> {
+        const executionData = await this.getExecutions(id, userId, 50);
+        const workflow = await this.findOne(id, userId);
+
+        const lastExecution = executionData.executions[0];
+        const successRate = executionData.stats.total > 0
+            ? Math.round((executionData.stats.success / executionData.stats.total) * 100)
+            : 0;
+
+        return {
+            ...executionData.stats,
+            successRate,
+            lastRun: lastExecution ? lastExecution.startedAt : null,
+            status: workflow.n8nActive ? 'active' : 'inactive',
+        };
+    }
+
+    async getUserCredentials(userId: string): Promise<any[]> {
+        const user = await this.userModel.findById(userId);
+        if (!user) return [];
+
+        const credentialIds = new Set<string>();
+
+        // 1. From n8nCredentials map
+        if (user.n8nCredentials) {
+            Object.values(user.n8nCredentials).forEach(id => credentialIds.add(id));
+        }
+
+        // 2. From googleTokens
+        if (user.googleTokens?.n8nCredentialId) {
+            credentialIds.add(user.googleTokens.n8nCredentialId);
+        }
+
+        // 3. Fetch details for each
+        return this.n8nService.listCredentialsByIds(Array.from(credentialIds));
     }
 }

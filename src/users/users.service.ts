@@ -11,7 +11,7 @@ import { CreateUserDto, UpdateUserDto } from './dto/user.dto';
  */
 @Injectable()
 export class UsersService {
-  constructor(@InjectModel(User.name) private userModel: Model<UserDocument>) {}
+  constructor(@InjectModel(User.name) private userModel: Model<UserDocument>) { }
 
   /**
    * Créer un nouvel utilisateur
@@ -20,11 +20,11 @@ export class UsersService {
     // Hasher le mot de passe avant de le stocker (si fourni)
     const userWithHashedPassword = createUserDto.password
       ? {
-          ...createUserDto,
-          password: await bcrypt.hash(createUserDto.password, 10),
-        }
+        ...createUserDto,
+        password: await bcrypt.hash(createUserDto.password, 10),
+      }
       : createUserDto;
-    
+
     const newUser = new this.userModel(userWithHashedPassword);
     return newUser.save();
   }
@@ -40,7 +40,10 @@ export class UsersService {
    * Trouver un utilisateur par ID
    */
   async findById(id: string): Promise<UserDocument | null> {
-    return this.userModel.findById(id);
+    const user = await this.userModel.findById(id);
+    if (user) {
+    }
+    return user;
   }
 
   /**
@@ -110,8 +113,8 @@ export class UsersService {
    * Trouver un utilisateur par adresse wallet
    */
   async findByWalletAddress(walletAddress: string): Promise<UserDocument | null> {
-    return this.userModel.findOne({ 
-      walletAddress: walletAddress.toLowerCase() 
+    return this.userModel.findOne({
+      walletAddress: walletAddress.toLowerCase()
     });
   }
 
@@ -202,7 +205,7 @@ export class UsersService {
     walletAddress: string,
   ): Promise<UserDocument> {
     const normalizedWallet = walletAddress.toLowerCase();
-    
+
     // Start atomic transaction to prevent race condition
     const session = await this.userModel.startSession();
     session.startTransaction();
@@ -210,7 +213,7 @@ export class UsersService {
     try {
       // Step 1: Atomic check - verify wallet is not linked to another user
       const conflictingUser = await this.userModel.findOne(
-        { 
+        {
           walletAddress: normalizedWallet,
           _id: { $ne: userId } // Exclude current user
         },
@@ -226,7 +229,7 @@ export class UsersService {
       // Use findOneAndUpdate with _id filter to ensure we're updating the right user
       const updatedUser = await this.userModel.findOneAndUpdate(
         { _id: userId },
-        { 
+        {
           walletAddress: normalizedWallet,
           walletLinkVerifiedAt: new Date(),
           isVerified: true,
@@ -256,7 +259,7 @@ export class UsersService {
   async unlinkWallet(userId: string): Promise<UserDocument> {
     return this.userModel.findByIdAndUpdate(
       userId,
-      { 
+      {
         walletAddress: null,
         walletLinkVerifiedAt: null,
         nonce: null,

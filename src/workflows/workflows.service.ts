@@ -99,8 +99,28 @@ export class WorkflowsService {
         }
     }
 
-    async findAll(userId: string): Promise<Workflow[]> {
-        return this.workflowModel.find({ userId }).exec();
+    async findAll(userId: string, withStats = false): Promise<any[]> {
+        const workflows = await this.workflowModel.find({ userId }).exec();
+
+        if (!withStats) {
+            return workflows;
+        }
+
+        // Enrich with stats if requested
+        return Promise.all(workflows.map(async (wf) => {
+            let stats = { total: 0, success: 0, successRate: 0 };
+            try {
+                const s = await this.getWorkflowStats(wf._id.toString(), userId);
+                stats = { total: s.total, success: s.success, successRate: s.successRate };
+            } catch (e) {
+                // ignore stats error
+            }
+
+            return {
+                ...wf.toObject(),
+                stats
+            };
+        }));
     }
 
     async findOne(id: string, userId: string): Promise<Workflow> {
@@ -191,7 +211,38 @@ export class WorkflowsService {
             ...executionData.stats,
             successRate,
             lastRun: lastExecution ? lastExecution.startedAt : null,
-            status: workflow.n8nActive ? 'active' : 'inactive',
+            status: workflow?.n8nActive ? 'active' : 'inactive',
+        };
+    }
+
+    async getSummaryStats(userId: string): Promise<any> {
+        const workflows = await this.workflowModel.find({ userId }).exec();
+
+        let totalRuns = 0;
+        let totalSuccess = 0;
+        const activeAgents = workflows.filter(wf => wf.isActive || wf.n8nActive).length;
+
+        // Fetch stats for all workflows concurrently
+        const statsPromises = workflows.map(wf =>
+            this.getWorkflowStats(wf._id.toString(), userId).catch(() => ({ total: 0, success: 0 }))
+        );
+        const statsResults = await Promise.all(statsPromises);
+
+        statsResults.forEach(s => {
+            totalRuns += s.total || 0;
+            totalSuccess += s.success || 0;
+        });
+
+        const avgSuccessRate = totalRuns > 0
+            ? Math.round((totalSuccess / totalRuns) * 100)
+            : 100;
+
+        return {
+            activeAgents,
+            totalRuns,
+            uptime: avgSuccessRate, // The user said "uptime should be success rate"
+            contractsGenerated: 0, // Placeholder
+            apiCallsToday: 0 // Placeholder
         };
     }
 
@@ -199,19 +250,44 @@ export class WorkflowsService {
         const user = await this.userModel.findById(userId);
         if (!user) return [];
 
-        const credentialIds = new Set<string>();
+        const credentialArray: { id: string; name: string; type: string }[] = [];
 
         // 1. From n8nCredentials map
         if (user.n8nCredentials) {
-            Object.values(user.n8nCredentials).forEach(id => credentialIds.add(id));
+            Object.entries(user.n8nCredentials).forEach(([key, value]) => {
+                credentialArray.push({ id: value as string, name: key, type: key });
+            });
         }
 
         // 2. From googleTokens
         if (user.googleTokens?.n8nCredentialId) {
-            credentialIds.add(user.googleTokens.n8nCredentialId);
+            credentialArray.push({ id: user.googleTokens.n8nCredentialId, name: 'Google OAuth', type: 'googleSheetsOAuth2Api' });
         }
 
-        // 3. Fetch details for each
-        return this.n8nService.listCredentialsByIds(Array.from(credentialIds));
+        // 3. Try enriching with real data, but keep fallback
+        const results = [];
+        for (const cred of credentialArray) {
+            let details = null;
+            try {
+                details = await this.n8nService.getCredential(cred.id);
+            } catch (e) {
+                // Ignore failure
+            }
+
+            if (details) {
+                results.push(details);
+            } else {
+                // Fallback: Use local info
+                results.push({
+                    id: cred.id,
+                    name: `Linked ${cred.name} Credential`,
+                    type: cred.type,
+                    isPlaceholder: true // flag for frontend if needed
+                });
+            }
+        }
+
+        // return unique by ID
+        return results.filter((v, i, a) => a.findIndex(t => t.id === v.id) === i);
     }
 }

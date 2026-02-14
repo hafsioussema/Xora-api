@@ -86,16 +86,53 @@ export class N8nService {
      * @param template The template object
      * @param variables Key-value map of variables
      */
+    /**
+     * Replaces {{VARIABLES}} in the template with actual values.
+     * @param template The template object
+     * @param variables Key-value map of variables
+     */
     private replaceVariables(template: any, variables: Record<string, any>): any {
-        const json = JSON.stringify(template);
-        let replaced = json;
+        let json = JSON.stringify(template);
 
-        for (const [key, value] of Object.entries(variables)) {
-            const regex = new RegExp(`{{${key}}}`, 'g');
-            replaced = replaced.replace(regex, String(value));
+        // Pre-process variables: if GOOGLE_SHEET_ID is an object with sheetName, sync it to SHEET_NAME
+        // This handles cases where WorkflowsService might pass the full result object
+        if (variables.GOOGLE_SHEET_ID && typeof variables.GOOGLE_SHEET_ID === 'object' && 'sheetName' in variables.GOOGLE_SHEET_ID) {
+            const resultObj = variables.GOOGLE_SHEET_ID as any;
+            if (resultObj.sheetName) {
+                this.logger.log(`Syncing SHEET_NAME from GOOGLE_SHEET_ID object: ${resultObj.sheetName}`);
+                variables.SHEET_NAME = resultObj.sheetName;
+            }
         }
 
-        return JSON.parse(replaced);
+        for (const [key, value] of Object.entries(variables)) {
+            // Ensure value is a string or primitive we can safely inject
+            let stringValue = String(value);
+
+            // If the value is an object (and not null)
+            if (typeof value === 'object' && value !== null) {
+                // Check if it's the specific sheet result object (defensive programming)
+                if ('spreadsheetId' in value) {
+                    stringValue = String((value as any).spreadsheetId);
+                } else {
+                    // Otherwise stringify it completely to avoid [object Object]
+                    stringValue = JSON.stringify(value);
+                }
+            }
+
+            // Special handling for IDs that might be objects like { id: '...' } by mistake, though unlikely here.
+
+            const regex = new RegExp(`{{${key}}}`, 'g');
+            json = json.replace(regex, stringValue);
+        }
+
+        try {
+            return JSON.parse(json);
+        } catch (e) {
+            this.logger.error(`Failed to parse workflow JSON after variable replacement: ${e.message}`);
+            // Fallback: detailed logging to debug
+            this.logger.debug(`Broken JSON snippet: ${json.substring(0, 500)}...`);
+            throw new Error('Failed to generate valid workflow JSON');
+        }
     }
 
     /**
@@ -203,7 +240,7 @@ export class N8nService {
 
             // 1. Create the workflow
             const workflowPayload = { ...workflowJson };
-            // Remove readonly or problematic fields
+            // Remove readonly or problematic fields not accepted by n8n create API
             delete (workflowPayload as any).id;
             delete (workflowPayload as any).createdAt;
             delete (workflowPayload as any).updatedAt;
@@ -211,6 +248,8 @@ export class N8nService {
             delete (workflowPayload as any).active;
             delete (workflowPayload as any).tags;
             delete (workflowPayload as any).staticData;
+            delete (workflowPayload as any).pinData;
+            delete (workflowPayload as any).meta;
 
             const createRes = await axios.post(
                 `${this.n8nUrl}/workflows`,
@@ -276,13 +315,16 @@ export class N8nService {
                 .replace(/"/g, '\\"'),
             TELEGRAM_CREDENTIAL_ID: telegramCredId,
             GROQ_CREDENTIAL_ID: groqCredId,
-            GOOGLE_SHEETS_CREDENTIAL_ID: metadata.googleSheetsCredId || '',
+            GOOGLE_SHEETS_CREDENTIAL_ID: metadata.googleSheetsCredId || metadata.googleSheetsCredentialsId || '',
+            GOOGLE_CALENDAR_CREDENTIAL_ID: metadata.googleSheetsCredId || '', // Same OAuth cred
+            GMAIL_CREDENTIAL_ID: metadata.googleSheetsCredId || '', // Same OAuth cred
             AI_MODEL: 'llama-3.3-70b-versatile',
             WEBHOOK_ID: randomUUID(),
             // Serialize commands and escape for JSON string injection
             COMMANDS_JSON: JSON.stringify(commands)
                 .replace(/\\/g, '\\\\') // Escape backslashes first
                 .replace(/"/g, '\\"'),  // Escape quotes
+            FALLBACK_MESSAGE: metadata.fallbackMessage || metadata.FALLBACK_MESSAGE || "Désolé, je n'ai pas trouvé de réponse. Un agent va vous répondre.",
         };
 
         // Step 4: Generate the workflow JSON

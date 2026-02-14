@@ -321,6 +321,63 @@ export class GoogleOAuthService {
     }
 
     /**
+     * Create a new Google Spreadsheet and initialize with headers
+     * 
+     * @param userId - User ID
+     * @param title - Title of the new spreadsheet
+     * @param headers - Array of header names for the first row
+     * @returns ID of the created spreadsheet
+     */
+    async createSpreadsheet(userId: string, title: string, headers: string[]): Promise<{ spreadsheetId: string; sheetName: string }> {
+        const accessToken = await this.getValidAccessToken(userId);
+        this.oauth2Client.setCredentials({ access_token: accessToken });
+
+        try {
+            const sheets = google.sheets({ version: 'v4', auth: this.oauth2Client });
+
+            // 1. Create the spreadsheet
+            const resource = {
+                properties: {
+                    title,
+                },
+            };
+
+            const spreadsheet = await sheets.spreadsheets.create({
+                requestBody: resource,
+                fields: 'spreadsheetId,sheets.properties.title',
+            });
+
+            const spreadsheetId = spreadsheet.data.spreadsheetId;
+            const sheetName = spreadsheet.data.sheets?.[0]?.properties?.title || 'Sheet1';
+
+            this.logger.log(`Created new spreadsheet "${title}" (ID: ${spreadsheetId}, Sheet: ${sheetName}) for user ${userId}`);
+
+            // 2. Initialize headers in the first row
+            if (headers && headers.length > 0) {
+                // Determine range using the actual sheet name. 
+                // We wrap the sheet name in quotes if it contains spaces or special characters, but the API handles loose names mostly.
+                // A safe way is to just use the name as returned.
+                const range = `'${sheetName}'!A1`;
+
+                await sheets.spreadsheets.values.update({
+                    spreadsheetId,
+                    range,
+                    valueInputOption: 'RAW',
+                    requestBody: {
+                        values: [headers],
+                    },
+                });
+                this.logger.log(`Initialized headers for spreadsheet ${spreadsheetId} on '${sheetName}': ${headers.join(', ')}`);
+            }
+
+            return { spreadsheetId, sheetName };
+        } catch (error) {
+            this.logger.error(`Failed to create spreadsheet for user ${userId}: ${error.message}`, error.stack);
+            throw new Error('Failed to create Google Spreadsheet');
+        }
+    }
+
+    /**
      * Cleanup expired state tokens
      * 
      * @private

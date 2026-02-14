@@ -343,7 +343,7 @@ export class N8nService {
             TELEGRAM_CREDENTIAL_ID: telegramCredId,
             GROQ_CREDENTIAL_ID: groqCredId,
             GOOGLE_SHEETS_CREDENTIAL_ID: metadata.googleSheetsCredId || metadata.googleSheetsCredentialsId || '',
-            GOOGLE_CALENDAR_CREDENTIAL_ID: metadata.googleSheetsCredId || '', // Same OAuth cred
+            GOOGLE_CALENDAR_CREDENTIAL_ID: metadata.GOOGLE_CALENDAR_CREDENTIAL_ID || metadata.googleCalendarCredId || metadata.googleSheetsCredId || '',
             GMAIL_CREDENTIAL_ID: metadata.gmailCredId || metadata.googleSheetsCredId || '', // Use Gmail specific cred if available
             AI_MODEL: 'llama-3.3-70b-versatile',
             WEBHOOK_ID: randomUUID(),
@@ -353,6 +353,11 @@ export class N8nService {
                 .replace(/"/g, '\\"'),  // Escape quotes
             FALLBACK_MESSAGE: metadata.fallbackMessage || metadata.FALLBACK_MESSAGE || "Désolé, je n'ai pas trouvé de réponse. Un agent va vous répondre.",
             LEAD_EMAIL_RECIPIENT: metadata.ADMIN_EMAIL || metadata.recipient || metadata.LEAD_EMAIL_RECIPIENT || 'admin@example.com',
+            SLOT_DURATION: metadata.SLOT_DURATION || metadata.slotDuration || 60,
+            WORK_START_HOUR: metadata.WORK_START_HOUR || metadata.workStartHour || 9,
+            WORK_END_HOUR: metadata.WORK_END_HOUR || metadata.workEndHour || 18,
+            NOTIFICATION_EMAIL: metadata.NOTIFICATION_EMAIL || metadata.notificationEmail || metadata.ADMIN_EMAIL || 'admin@example.com',
+            GOOGLE_CALENDAR_ID: metadata.GOOGLE_CALENDAR_ID || metadata.googleCalendarId || 'primary',
         };
 
         // Step 4: Generate the workflow JSON

@@ -13,8 +13,8 @@
             "type": "n8n-nodes-base.telegramTrigger",
             "typeVersion": 1.1,
             "position": [
-                240,
-                400
+                -688,
+                1632
             ],
             "webhookId": "{{WEBHOOK_ID}}",
             "credentials": {
@@ -26,51 +26,111 @@
         },
         {
             "parameters": {
-                "jsCode": "const chatId = $input.item.json.message.chat.id;\nconst text = $input.item.json.message.text;\nconst userId = $input.item.json.message.from.id;\n\nlet state = $getWorkflowStaticData('node');\nif (!state[userId]) {\n  state[userId] = { step: 'start', booking: {} };\n}\n\nconst userState = state[userId];\nlet response = '';\nlet nextStep = userState.step;\nlet showAvailability = false;\n\nswitch(userState.step) {\n  case 'start':\n    if (text === '/book' || text.toLowerCase().includes('rendez-vous')) {\n      response = '📅 Parfait! Quel est votre nom?';\n      nextStep = 'ask_name';\n    } else if (text === '/cancel') {\n      response = 'Pour annuler, envoyez votre code de réservation.';\n      nextStep = 'cancel_booking';\n    } else {\n      response = 'Tapez /book pour prendre rendez-vous';\n    }\n    break;\n  case 'ask_name':\n    userState.booking.name = text;\n    response = `Merci ${text}! Votre email?`;\n    nextStep = 'ask_email';\n    break;\n  case 'ask_email':\n    if (text.includes('@')) {\n      userState.booking.email = text;\n      response = 'Votre numéro de téléphone?';\n      nextStep = 'ask_phone';\n    } else {\n      response = 'Email invalide. Réessayez:';\n    }\n    break;\n  case 'ask_phone':\n    userState.booking.phone = text;\n    showAvailability = true;\n    nextStep = 'show_dates';\n    break;\n  case 'show_dates':\n    userState.booking.selectedDate = text;\n    nextStep = 'show_times';\n    break;\n  case 'show_times':\n    userState.booking.selectedTime = text;\n    response = `✅ Récapitulatif:\\n\\n👤 ${userState.booking.name}\\n📧 ${userState.booking.email}\\n📱 ${userState.booking.phone}\\n📅 ${userState.booking.selectedDate}\\n🕐 ${userState.booking.selectedTime}\\n\\nConfirmer? (Oui/Non)`;\n    nextStep = 'confirm';\n    break;\n  case 'confirm':\n    if (text.toLowerCase() === 'oui' || text.toLowerCase() === 'yes') {\n      const code = Date.now().toString(36).toUpperCase();\n      userState.booking.confirmationCode = code;\n      response = `🎉 RDV confirmé!\\n\\nCode: #${code}\\n\\nRappel 24h avant.`;\n      nextStep = 'complete';\n    } else {\n      response = 'Annulé. Tapez /book pour recommencer.';\n      nextStep = 'start';\n      userState.booking = {};\n    }\n    break;\n  case 'complete':\n    response = 'Vous avez déjà un RDV. Code: #' + userState.booking.confirmationCode;\n    break;\n}\n\nuserState.step = nextStep;\nstate[userId] = userState;\n\nreturn {\n  json: {\n    chatId: chatId,\n    response: response,\n    step: nextStep,\n    booking: userState.booking,\n    showAvailability: showAvailability,\n    isComplete: nextStep === 'complete'\n  }\n};"
+                "jsCode": "const chatId = $input.item.json.message.chat.id;\nconst text = $input.item.json.message.text;\nconst userId = $input.item.json.message.from.id.toString();\n\nconst staticData = $getWorkflowStaticData('global');\n\nif (!staticData.config) {\n  staticData.config = {\n    slotDuration: {{SLOT_DURATION}},\n    workStart: {{WORK_START_HOUR}},\n    workEnd: {{WORK_END_HOUR}}\n  };\n}\n\nif (!staticData.bookings) {\n  staticData.bookings = {};\n}\n\nif (!staticData.bookings[userId]) {\n  staticData.bookings[userId] = {\n    step: 'start',\n    booking: {},\n    availableSlots: []\n  };\n}\n\nconst userState = staticData.bookings[userId];\nlet response = '';\nlet nextStep = userState.step;\nlet showAvailability = false;\nlet showTimesForDate = false;\n\nswitch(userState.step) {\n  case 'start':\n    if (text === '/book' || text.toLowerCase().includes('rendez-vous') || text.toLowerCase().includes('rdv')) {\n      response = '📅 Parfait! Quel est votre nom?';\n      nextStep = 'ask_name';\n    } else if (text === '/cancel') {\n      response = 'Pour annuler, envoyez votre code de réservation.';\n      nextStep = 'cancel_booking';\n    } else {\n      response = 'Tapez /book pour prendre rendez-vous';\n      nextStep = 'start';\n    }\n    break;\n    \n  case 'ask_name':\n    userState.booking.name = text;\n    response = `Merci ${text}! Votre email?`;\n    nextStep = 'ask_email';\n    break;\n    \n  case 'ask_email':\n    if (text.includes('@')) {\n      userState.booking.email = text;\n      response = 'Votre numéro de téléphone?';\n      nextStep = 'ask_phone';\n    } else {\n      response = '⚠️ Email invalide. Réessayez:';\n      nextStep = 'ask_email';\n    }\n    break;\n    \n  case 'ask_phone':\n    userState.booking.phone = text;\n    showAvailability = true;\n    nextStep = 'wait_date_selection';\n    break;\n    \n  case 'wait_date_selection':\n    userState.booking.selectedDate = text;\n    showTimesForDate = true;\n    nextStep = 'wait_time_selection';\n    break;\n    \n  case 'wait_time_selection':\n    userState.booking.selectedTime = text;\n    response = `✅ Récapitulatif:\\n\\n👤 ${userState.booking.name}\\n📧 ${userState.booking.email}\\n📱 ${userState.booking.phone}\\n📅 ${userState.booking.selectedDate}\\n🕐 ${userState.booking.selectedTime}\\n\\nConfirmer? (Oui/Non)`;\n    nextStep = 'confirm';\n    break;\n    \n  case 'confirm':\n    if (text.toLowerCase() === 'oui' || text.toLowerCase() === 'yes') {\n      const code = Date.now().toString(36).toUpperCase();\n      userState.booking.confirmationCode = code;\n      response = `🎉 RDV confirmé!\\n\\nCode: #${code}\\n\\nVous recevrez un email de confirmation.\\n\\n✨ Tapez /book pour un nouveau rendez-vous`;\n      nextStep = 'complete';\n    } else {\n      response = 'Annulé. Tapez /book pour recommencer.';\n      nextStep = 'start';\n      userState.booking = {};\n    }\n    break;\n    \n  case 'complete':\n    if (text === '/book' || text.toLowerCase().includes('rendez-vous') || text.toLowerCase().includes('rdv')) {\n      userState.booking = {};\n      response = '📅 Nouveau rendez-vous! Quel est votre nom?';\n      nextStep = 'ask_name';\n    } else if (text === '/cancel') {\n      response = 'Pour annuler votre RDV, envoyez votre code: #' + userState.booking.confirmationCode;\n      nextStep = 'cancel_booking';\n    } else {\n      response = 'Vous avez déjà un RDV. Code: #' + userState.booking.confirmationCode + '\\n\\n📝 Tapez /book pour un nouveau RDV\\n❌ Tapez /cancel pour annuler ce RDV';\n      nextStep = 'complete';\n    }\n    break;\n    \n  case 'cancel_booking':\n    response = 'Entrez votre code de réservation pour annuler (format: #ABC123 ou ABC123):';\n    nextStep = 'process_cancel';\n    break;\n    \n  case 'process_cancel':\n    if (userState.booking.confirmationCode && \n        (text === ('#' + userState.booking.confirmationCode) || \n         text === userState.booking.confirmationCode)) {\n      response = '✅ Réservation #' + userState.booking.confirmationCode + ' annulée.\\n\\n📅 Tapez /book pour prendre un nouveau rendez-vous.';\n      userState.booking = {};\n      nextStep = 'start';\n    } else {\n      response = '❌ Code invalide.\\n\\nVotre code est: #' + userState.booking.confirmationCode + '\\n\\nTapez /book pour un nouveau RDV ou réessayez.';\n      nextStep = 'start';\n    }\n    break;\n    \n  default:\n    response = 'Tapez /book pour prendre rendez-vous';\n    nextStep = 'start';\n}\n\nuserState.step = nextStep;\n\nreturn {\n  json: {\n    chatId: chatId,\n    response: response,\n    step: nextStep,\n    booking: userState.booking,\n    showAvailability: showAvailability,\n    showTimesForDate: showTimesForDate,\n    selectedDate: userState.booking.selectedDate,\n    isComplete: nextStep === 'complete'\n  }\n};"
             },
             "id": "booking-state",
             "name": "Booking State Machine",
             "type": "n8n-nodes-base.code",
             "typeVersion": 2,
             "position": [
-                460,
-                400
+                -480,
+                1632
             ]
         },
         {
             "parameters": {
-                "conditions": {
-                    "boolean": [
+                "rules": {
+                    "values": [
                         {
-                            "value1": "={{$json.showAvailability}}",
-                            "value2": true
+                            "conditions": {
+                                "options": {
+                                    "caseSensitive": true,
+                                    "leftValue": "",
+                                    "typeValidation": "strict",
+                                    "version": 3
+                                },
+                                "conditions": [
+                                    {
+                                        "leftValue": "={{ $json.showAvailability }}",
+                                        "rightValue": true,
+                                        "operator": {
+                                            "type": "boolean",
+                                            "operation": "equals"
+                                        },
+                                        "id": "cond-show-availability"
+                                    }
+                                ],
+                                "combinator": "and"
+                            }
+                        },
+                        {
+                            "conditions": {
+                                "options": {
+                                    "caseSensitive": true,
+                                    "leftValue": "",
+                                    "typeValidation": "strict",
+                                    "version": 3
+                                },
+                                "conditions": [
+                                    {
+                                        "id": "cond-show-times",
+                                        "leftValue": "={{ $json.showTimesForDate }}",
+                                        "rightValue": true,
+                                        "operator": {
+                                            "type": "boolean",
+                                            "operation": "equals"
+                                        }
+                                    }
+                                ],
+                                "combinator": "and"
+                            }
+                        },
+                        {
+                            "conditions": {
+                                "options": {
+                                    "caseSensitive": true,
+                                    "leftValue": "",
+                                    "typeValidation": "strict",
+                                    "version": 3
+                                },
+                                "conditions": [
+                                    {
+                                        "id": "cond-default",
+                                        "leftValue": "={{ $json.showTimesForDate }}",
+                                        "rightValue": false,
+                                        "operator": {
+                                            "type": "boolean",
+                                            "operation": "equals"
+                                        }
+                                    }
+                                ],
+                                "combinator": "and"
+                            }
                         }
                     ]
-                }
+                },
+                "options": {}
             },
-            "id": "should-show-availability",
-            "name": "Show Availability?",
-            "type": "n8n-nodes-base.if",
-            "typeVersion": 1,
+            "type": "n8n-nodes-base.switch",
+            "typeVersion": 3.4,
             "position": [
-                680,
-                400
-            ]
+                -272,
+                1616
+            ],
+            "id": "switch-router",
+            "name": "Switch"
         },
         {
             "parameters": {
-                "authentication": "oAuth2",
+                "operation": "getAll",
                 "calendar": {
                     "__rl": true,
                     "value": "{{GOOGLE_CALENDAR_ID}}",
-                    "mode": "id"
+                    "mode": "list",
+                    "cachedResultName": "{{GOOGLE_CALENDAR_ID}}"
                 },
-                "start": "={{DateTime.now().toISO()}}",
-                "end": "={{DateTime.now().plus({days: 14}).toISO()}}",
                 "options": {
-                    "maxResults": 50,
-                    "singleEvents": true,
-                    "orderBy": "startTime"
+                    "timeMin": "={{ $now }}"
                 }
             },
             "id": "get-events",
@@ -78,8 +138,8 @@
             "type": "n8n-nodes-base.googleCalendar",
             "typeVersion": 1.2,
             "position": [
-                900,
-                300
+                32,
+                1504
             ],
             "credentials": {
                 "googleCalendarOAuth2Api": {
@@ -90,20 +150,33 @@
         },
         {
             "parameters": {
-                "jsCode": "const events = $input.all();\nconst slotDuration = {{SLOT_DURATION}};\nconst workStart = {{WORK_START_HOUR}};\nconst workEnd = {{WORK_END_HOUR}};\nconst daysToShow = 7;\n\nconst availableSlots = [];\nconst now = new Date();\n\nfor (let day = 0; day < daysToShow; day++) {\n  const date = new Date(now);\n  date.setDate(date.getDate() + day);\n  \n  if (date.getDay() === 0 || date.getDay() === 6) continue;\n  \n  const dateStr = date.toISOString().split('T')[0];\n  \n  for (let hour = workStart; hour < workEnd; hour++) {\n    const slotStart = new Date(date);\n    slotStart.setHours(hour, 0, 0, 0);\n    \n    const slotEnd = new Date(slotStart);\n    slotEnd.setMinutes(slotEnd.getMinutes() + slotDuration);\n    \n    const isBooked = events.some(item => {\n      if (!item.json.start || !item.json.end) return false;\n      const eventStart = new Date(item.json.start.dateTime || item.json.start.date);\n      const eventEnd = new Date(item.json.end.dateTime || item.json.end.date);\n      return (slotStart >= eventStart && slotStart < eventEnd) || (slotEnd > eventStart && slotEnd <= eventEnd);\n    });\n    \n    if (!isBooked && slotStart > now) {\n      availableSlots.push({\n        date: dateStr,\n        time: hour + ':00',\n        datetime: slotStart.toISOString()\n      });\n    }\n  }\n}\n\nconst slotsByDate = availableSlots.reduce((acc, slot) => {\n  if (!acc[slot.date]) acc[slot.date] = [];\n  acc[slot.date].push(slot);\n  return acc;\n}, {});\n\nlet message = '📅 Disponibilités:\\n\\n';\nObject.keys(slotsByDate).slice(0, 5).forEach(date => {\n  message += `\\n${date}:\\n`;\n  message += slotsByDate[date].map(s => `  • ${s.time}`).join('\\n');\n});\nmessage += '\\n\\nChoisissez une date (YYYY-MM-DD):';\n\nreturn {\n  json: {\n    availableSlots: availableSlots,\n    message: message\n  }\n};"
+                "jsCode": "const staticData = $getWorkflowStaticData('global');\nconst slotDuration = staticData.config && staticData.config.slotDuration ? staticData.config.slotDuration : {{SLOT_DURATION}};\nconst workStart = staticData.config && staticData.config.workStart ? staticData.config.workStart : {{WORK_START_HOUR}};\nconst workEnd = staticData.config && staticData.config.workEnd ? staticData.config.workEnd : {{WORK_END_HOUR}};\n\nconst events = $input.all();\nconst daysToShow = 14;\nconst availableSlots = [];\nconst now = new Date();\n\nfor (let day = 0; day < daysToShow; day++) {\n  const date = new Date(now);\n  date.setDate(date.getDate() + day);\n  \n  if (date.getDay() === 0 || date.getDay() === 6) continue;\n  \n  const dateStr = date.toISOString().split('T')[0];\n  \n  for (let hour = workStart; hour < workEnd; hour++) {\n    const slotStart = new Date(date);\n    slotStart.setHours(hour, 0, 0, 0);\n    \n    const slotEnd = new Date(slotStart);\n    slotEnd.setMinutes(slotEnd.getMinutes() + slotDuration);\n    \n    const isBooked = events.some(item => {\n      if (!item.json.start || !item.json.end) return false;\n      const eventStart = new Date(item.json.start.dateTime || item.json.start.date);\n      const eventEnd = new Date(item.json.end.dateTime || item.json.end.date);\n      return (slotStart >= eventStart && slotStart < eventEnd) || \n             (slotEnd > eventStart && slotEnd <= eventEnd);\n    });\n    \n    if (!isBooked && slotStart > now) {\n      availableSlots.push({\n        date: dateStr,\n        time: hour + ':00',\n        datetime: slotStart.toISOString()\n      });\n    }\n  }\n}\n\nconst userId = $('Telegram Trigger').item.json.message.from.id.toString();\nconst userStaticData = $getWorkflowStaticData('global');\n\nif (userStaticData.bookings && userStaticData.bookings[userId]) {\n  userStaticData.bookings[userId].availableSlots = availableSlots;\n}\n\nconst slotsByDate = availableSlots.reduce((acc, slot) => {\n  if (!acc[slot.date]) acc[slot.date] = [];\n  acc[slot.date].push(slot);\n  return acc;\n}, {});\n\nlet message = '📅 Dates disponibles:\\n\\n';\nObject.keys(slotsByDate).slice(0, 10).forEach(date => {\n  const daySlots = slotsByDate[date];\n  message += '📍 ' + date + ' (' + daySlots.length + ' créneaux)\\n';\n});\nmessage += '\\nChoisissez une date (format: YYYY-MM-DD):';\n\nreturn {\n  json: {\n    availableSlots: availableSlots,\n    message: message,\n    chatId: $('Switch').first().json.chatId\n  }\n};"
             },
             "id": "calculate-availability",
-            "name": "Calculate Slots",
+            "name": "Calculate Availability",
             "type": "n8n-nodes-base.code",
             "typeVersion": 2,
             "position": [
-                1120,
-                300
+                256,
+                1504
             ]
         },
         {
             "parameters": {
-                "chatId": "={{$node['Booking State Machine'].json.chatId}}",
+                "jsCode": "// Get data from previous node\nconst bookingData = $('Booking State Machine').first().json;\nconst selectedDate = bookingData.selectedDate;\nconst chatId = bookingData.chatId;\n\nconst userId = $('Telegram Trigger').first().json.message.from.id.toString();\nconst staticData = $getWorkflowStaticData('global');\n\n// Get available slots for this user\nconst allSlots = staticData.bookings && staticData.bookings[userId] && staticData.bookings[userId].availableSlots\n  ? staticData.bookings[userId].availableSlots \n  : [];\n\n// Filter slots for selected date\nconst slotsForDate = allSlots.filter(slot => slot.date === selectedDate);\n\n// If no slots found\nif (slotsForDate.length === 0) {\n  const availableDates = [...new Set(allSlots.map(s => s.date))];\n  \n  return {\n    json: {\n      chatId: chatId,\n      response: `❌ Aucun créneau pour ${selectedDate}\\n\\nDates disponibles:\\n${availableDates.slice(0, 5).join('\\n')}\\n\\nChoisissez une date ci-dessus:`,\n      hasSlots: false\n    }\n  };\n}\n\n// Build message with available times\nlet message = `🕐 Créneaux disponibles le ${selectedDate}:\\n\\n`;\nslotsForDate.forEach((slot, index) => {\n  message += `${index + 1}. ${slot.time}\\n`;\n});\nmessage += '\\nEntrez l\\'heure choisie (format: HH:00):';\n\nreturn {\n  json: {\n    chatId: chatId,\n    response: message,\n    hasSlots: true\n  }\n};"
+            },
+            "id": "show-times",
+            "name": "Show Times For Date",
+            "type": "n8n-nodes-base.code",
+            "typeVersion": 2,
+            "position": [
+                32,
+                1680
+            ]
+        },
+        {
+            "parameters": {
+                "chatId": "={{ $json.chatId }}",
                 "text": "={{$json.message}}",
                 "additionalFields": {
                     "appendAttribution": false
@@ -114,8 +187,8 @@
             "type": "n8n-nodes-base.telegram",
             "typeVersion": 1.2,
             "position": [
-                1340,
-                300
+                480,
+                1504
             ],
             "credentials": {
                 "telegramApi": {
@@ -126,7 +199,30 @@
         },
         {
             "parameters": {
-                "chatId": "={{$json.chatId}}",
+                "chatId": "={{ $('Telegram Trigger').item.json.message.chat.id }}",
+                "text": "={{$json.response}}",
+                "additionalFields": {
+                    "appendAttribution": false
+                }
+            },
+            "id": "send-times",
+            "name": "Send Times",
+            "type": "n8n-nodes-base.telegram",
+            "typeVersion": 1.2,
+            "position": [
+                256,
+                1680
+            ],
+            "credentials": {
+                "telegramApi": {
+                    "id": "{{TELEGRAM_CREDENTIAL_ID}}",
+                    "name": "{{BOT_NAME}}"
+                }
+            }
+        },
+        {
+            "parameters": {
+                "chatId": "={{ $('Telegram Trigger').item.json.message.chat.id }}",
                 "text": "={{$json.response}}",
                 "additionalFields": {
                     "appendAttribution": false
@@ -137,8 +233,8 @@
             "type": "n8n-nodes-base.telegram",
             "typeVersion": 1.2,
             "position": [
-                900,
-                500
+                32,
+                1888
             ],
             "credentials": {
                 "telegramApi": {
@@ -152,7 +248,7 @@
                 "conditions": {
                     "boolean": [
                         {
-                            "value1": "={{$json.isComplete}}",
+                            "value1": "={{ $('Booking State Machine').item.json.isComplete }}",
                             "value2": true
                         }
                     ]
@@ -163,34 +259,29 @@
             "type": "n8n-nodes-base.if",
             "typeVersion": 1,
             "position": [
-                1120,
-                500
+                208,
+                1888
             ]
         },
         {
             "parameters": {
-                "authentication": "oAuth2",
                 "calendar": {
                     "__rl": true,
                     "value": "{{GOOGLE_CALENDAR_ID}}",
-                    "mode": "id"
+                    "mode": "list",
+                    "cachedResultName": "{{GOOGLE_CALENDAR_ID}}"
                 },
-                "start": "={{$json.booking.selectedDate + 'T' + $json.booking.selectedTime + ':00'}}",
-                "end": "={{DateTime.fromISO($json.booking.selectedDate + 'T' + $json.booking.selectedTime).plus({minutes: {{SLOT_DURATION}}}).toISO()}}",
-                "summary": "RDV: {{$json.booking.name}}",
-                "description": "Client: {{$json.booking.name}}\\nEmail: {{$json.booking.email}}\\nTél: {{$json.booking.phone}}",
-                "attendees": "{{$json.booking.email}}",
-                "options": {
-                    "sendUpdates": "all"
-                }
+                "start": "={{$('Booking State Machine').item.json.booking.selectedDate + 'T' + $('Booking State Machine').item.json.booking.selectedTime + ':00'}}",
+                "end": "={{DateTime.fromISO($('Booking State Machine').item.json.booking.selectedDate + 'T' + $('Booking State Machine').item.json.booking.selectedTime).plus({minutes: {{SLOT_DURATION}}}).toISO()}}",
+                "additionalFields": {}
             },
             "id": "create-event",
             "name": "Create Event",
             "type": "n8n-nodes-base.googleCalendar",
             "typeVersion": 1.2,
             "position": [
-                1340,
-                400
+                480,
+                1808
             ],
             "credentials": {
                 "googleCalendarOAuth2Api": {
@@ -201,20 +292,20 @@
         },
         {
             "parameters": {
-                "fromEmail": "{{NOTIFICATION_EMAIL}}",
-                "toEmail": "={{$node['Booking State Machine'].json.booking.email}}",
-                "subject": "✅ Confirmation RDV - {{$node['Booking State Machine'].json.booking.selectedDate}}",
-                "emailType": "html",
-                "message": "<h2>RDV confirmé!</h2><p>Bonjour <strong>{{$node['Booking State Machine'].json.booking.name}}</strong>,</p><p>Date: {{$node['Booking State Machine'].json.booking.selectedDate}}<br>Heure: {{$node['Booking State Machine'].json.booking.selectedTime}}<br>Durée: {{SLOT_DURATION}} min</p><p>Code: #{{$node['Create Event'].json.id}}</p>",
-                "options": {}
+                "sendTo": "={{ $('Booking State Machine').item.json.booking.email }}",
+                "subject": "=✅ Confirmation RDV - {{$('Booking State Machine').item.json.booking.selectedDate}}",
+                "message": "=<h2>RDV confirmé!</h2><p>Bonjour <strong>{{$('Booking State Machine').item.json.booking.name}}</strong>,</p><p>📅 Date: {{$('Booking State Machine').item.json.booking.selectedDate}}<br>🕐 Heure: {{$('Booking State Machine').item.json.booking.selectedTime}}<br>⏱️ Durée: {{SLOT_DURATION}} min</p><p>Code de réservation: <strong>#{{$('Booking State Machine').item.json.booking.confirmationCode}}</strong></p><p>Pour annuler, envoyez /cancel suivi de votre code au bot.</p>",
+                "options": {
+                    "appendAttribution": false
+                }
             },
             "id": "send-confirmation",
             "name": "Send Confirmation",
             "type": "n8n-nodes-base.gmail",
             "typeVersion": 2.1,
             "position": [
-                1340,
-                600
+                480,
+                1984
             ],
             "credentials": {
                 "gmailOAuth2": {
@@ -240,18 +331,25 @@
             "main": [
                 [
                     {
-                        "node": "Show Availability?",
+                        "node": "Switch",
                         "type": "main",
                         "index": 0
                     }
                 ]
             ]
         },
-        "Show Availability?": {
+        "Switch": {
             "main": [
                 [
                     {
                         "node": "Get Calendar Events",
+                        "type": "main",
+                        "index": 0
+                    }
+                ],
+                [
+                    {
+                        "node": "Show Times For Date",
                         "type": "main",
                         "index": 0
                     }
@@ -269,18 +367,29 @@
             "main": [
                 [
                     {
-                        "node": "Calculate Slots",
+                        "node": "Calculate Availability",
                         "type": "main",
                         "index": 0
                     }
                 ]
             ]
         },
-        "Calculate Slots": {
+        "Calculate Availability": {
             "main": [
                 [
                     {
                         "node": "Send Availability",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Show Times For Date": {
+            "main": [
+                [
+                    {
+                        "node": "Send Times",
                         "type": "main",
                         "index": 0
                     }
@@ -313,6 +422,11 @@
                     }
                 ]
             ]
+        },
+        "Create Event": {
+            "main": [
+                []
+            ]
         }
     },
     "settings": {
@@ -322,5 +436,8 @@
         "node": {}
     },
     "tags": [],
-    "triggerCount": 1
+    "triggerCount": 1,
+    "meta": {
+        "templateCredsSetupCompleted": true
+    }
 }

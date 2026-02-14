@@ -128,9 +128,10 @@ export class GoogleOAuthService {
             const encryptedAccessToken = this.encryptionService.encrypt(tokens.access_token);
             const encryptedRefreshToken = this.encryptionService.encrypt(tokens.refresh_token);
 
-            // Create n8n credentials (Google Sheets + Gmail)
+            // Create n8n credentials (Google Sheets + Gmail + Calendar)
             let sheetsCredId: string | undefined;
             let gmailCredId: string | undefined;
+            let calendarCredId: string | undefined;
 
             try {
                 sheetsCredId = await this.createN8nCredential(tokens, userId, 'googleSheetsOAuth2Api', 'Google Sheets');
@@ -142,6 +143,12 @@ export class GoogleOAuthService {
                 gmailCredId = await this.createN8nCredential(tokens, userId, 'gmailOAuth2', 'Gmail');
             } catch (e) {
                 this.logger.warn(`Gmail credential creation failed: ${e.message}`);
+            }
+
+            try {
+                calendarCredId = await this.createN8nCredential(tokens, userId, 'googleCalendarOAuth2Api', 'Google Calendar');
+            } catch (e) {
+                this.logger.warn(`Calendar credential creation failed: ${e.message}`);
             }
 
             // Save to user document
@@ -161,6 +168,10 @@ export class GoogleOAuthService {
             if (gmailCredId) {
                 updateData.$set = updateData.$set || {};
                 updateData.$set['n8nCredentials.gmailOAuth2'] = gmailCredId;
+            }
+            if (calendarCredId) {
+                updateData.$set = updateData.$set || {};
+                updateData.$set['n8nCredentials.googleCalendarOAuth2Api'] = calendarCredId;
             }
 
             await this.userModel.findByIdAndUpdate(userId, updateData);

@@ -26,6 +26,7 @@ export class WorkflowsService {
         const user = await this.userModel.findById(userId);
         const googleSheetsCredId = user?.n8nCredentials?.googleSheetsOAuth2Api || user?.googleTokens?.n8nCredentialId;
         const gmailCredId = user?.n8nCredentials?.gmailOAuth2;
+        const googleCalendarCredId = user?.n8nCredentials?.googleCalendarOAuth2Api || googleSheetsCredId;
 
         let metadata = { ...createWorkflowDto.metadata };
         let googleSheetId = metadata.googleSheetId || metadata.GOOGLE_SHEET_ID;
@@ -42,7 +43,7 @@ export class WorkflowsService {
                 headers = ['Timestamp', 'Name', 'Email', 'Phone', 'Answer1', 'Answer2', 'Status'];
             } else if (templateId === 'telegram-appointment') {
                 metadata.GOOGLE_CALENDAR_ID = metadata.GOOGLE_CALENDAR_ID || metadata.googleCalendarId || 'primary';
-                metadata.GOOGLE_CALENDAR_CREDENTIAL_ID = googleSheetsCredId;
+                metadata.GOOGLE_CALENDAR_CREDENTIAL_ID = googleCalendarCredId;
             }
 
             if (headers.length > 0) {
@@ -77,7 +78,7 @@ export class WorkflowsService {
                 prompt,
                 telegramToken,
                 createWorkflowDto.templateId,
-                { ...metadata, googleSheetsCredId, gmailCredId },
+                { ...metadata, googleSheetsCredId, gmailCredId, googleCalendarCredId },
             );
 
             const createdWorkflow = new this.workflowModel({

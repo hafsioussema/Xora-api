@@ -1,0 +1,183 @@
+{
+  "id": "erc20-snapshot",
+  "name": "ERC20 Token (Snapshot)",
+  "category": "token",
+  "version": "1.0.0",
+  "description": "ERC20 token with snapshot capability for recording balances at specific points in time",
+  "tags": [
+    "token",
+    "erc20",
+    "snapshot",
+    "history",
+    "voting"
+  ],
+  "baseCode": "// SPDX-License-Identifier: MIT\npragma solidity ^0.8.20;\n\nimport \"@openzeppelin/contracts/token/ERC20/ERC20.sol\";\nimport \"@openzeppelin/contracts/token/ERC20/extensions/ERC20Permit.sol\";\nimport \"@openzeppelin/contracts/token/ERC20/extensions/ERC20Votes.sol\";\nimport \"@openzeppelin/contracts/access/Ownable.sol\";\nimport \"@openzeppelin/contracts/utils/Nonces.sol\";\n\ncontract {{tokenName}} is ERC20, ERC20Permit, ERC20Votes, Ownable {\n    constructor(uint256 initialSupply) \n        ERC20(\"{{tokenFullName}}\", \"{{tokenSymbol}}\") \n        ERC20Permit(\"{{tokenFullName}}\")\n        Ownable(msg.sender) \n    {\n        _mint(msg.sender, initialSupply * 10 ** decimals());\n    }\n\n    function mint(address to, uint256 amount) public onlyOwner {\n        _mint(to, amount);\n    }\n\n    function _update(address from, address to, uint256 value) internal override(ERC20, ERC20Votes) {\n        super._update(from, to, value);\n    }\n\n    function nonces(address owner) public view override(ERC20Permit, Nonces) returns (uint256) {\n        return super.nonces(owner);\n    }\n}",
+  "imports": [
+    "@openzeppelin/contracts/token/ERC20/ERC20.sol",
+    "@openzeppelin/contracts/token/ERC20/extensions/ERC20Permit.sol",
+    "@openzeppelin/contracts/token/ERC20/extensions/ERC20Votes.sol",
+    "@openzeppelin/contracts/access/Ownable.sol"
+  ],
+  "parameters": [
+    {
+      "key": "tokenName",
+      "label": "Contract Name",
+      "type": "string",
+      "description": "Name of the contract (no spaces)",
+      "required": true,
+      "pattern": "^[A-Za-z0-9]+$"
+    },
+    {
+      "key": "tokenFullName",
+      "label": "Token Full Name",
+      "type": "string",
+      "description": "Human-readable token name",
+      "required": true
+    },
+    {
+      "key": "tokenSymbol",
+      "label": "Token Symbol",
+      "type": "string",
+      "description": "Token ticker (max 5 chars)",
+      "required": true,
+      "pattern": "^[A-Z0-9]{1,5}$"
+    },
+    {
+      "key": "initialSupply",
+      "label": "Initial Supply",
+      "type": "number",
+      "description": "Total supply of tokens to mint initially",
+      "required": true,
+      "min": 1
+    }
+  ],
+  "complexity": "intermediate",
+  "estimatedGasUsage": "2.5M",
+  "auditStatus": "reviewed",
+  "lastUpdated": "2026-02-13",
+  "matchKeywords": [
+    "token",
+    "erc20",
+    "snapshot",
+    "votes",
+    "voting",
+    "history",
+    "permit"
+  ],
+  "relatedFeatures": [
+    "snapshot",
+    "voting",
+    "permit",
+    "delegate"
+  ],
+  "features": [
+    {
+      "id": "pausable",
+      "name": "Pausable",
+      "description": "Allow contract owner to pause/unpause all transfers in case of emergency",
+      "category": "security",
+      "incompatibleWith": [],
+      "requires": [],
+      "imports": [
+        "@openzeppelin/contracts/security/Pausable.sol"
+      ],
+      "inheritances": [
+        "Pausable"
+      ],
+      "constructorCode": "",
+      "bodyCode": "    function pause() public onlyOwner {\n        _pause();\n    }\n\n    function unpause() public onlyOwner {\n        _unpause();\n    }",
+      "gasImpact": "low",
+      "securityNotes": "Only the owner can pause/unpause. Useful for emergency situations."
+    },
+    {
+      "id": "reentrancy-guard",
+      "name": "Reentrancy Guard",
+      "description": "Protect functions from reentrancy attacks using OpenZeppelin ReentrancyGuard",
+      "category": "security",
+      "incompatibleWith": [],
+      "requires": [],
+      "imports": [
+        "@openzeppelin/contracts/security/ReentrancyGuard.sol"
+      ],
+      "inheritances": [
+        "ReentrancyGuard"
+      ],
+      "constructorCode": "",
+      "bodyCode": "    // Add nonReentrant modifier to external functions that transfer funds",
+      "gasImpact": "low",
+      "securityNotes": "Prevents reentrancy attacks. Add nonReentrant modifier to vulnerable functions."
+    },
+    {
+      "id": "access-roles",
+      "name": "Role-Based Access Control",
+      "description": "Replace simple Ownable with granular role-based permissions (MINTER_ROLE, PAUSER_ROLE, etc.)",
+      "category": "access",
+      "incompatibleWith": [
+        "access-ownable2step"
+      ],
+      "requires": [],
+      "imports": [
+        "@openzeppelin/contracts/access/AccessControl.sol"
+      ],
+      "inheritances": [
+        "AccessControl"
+      ],
+      "constructorCode": "        _grantRole(DEFAULT_ADMIN_ROLE, msg.sender);",
+      "bodyCode": "    bytes32 public constant MINTER_ROLE = keccak256(\"MINTER_ROLE\");\n    bytes32 public constant PAUSER_ROLE = keccak256(\"PAUSER_ROLE\");\n    bytes32 public constant ADMIN_ROLE = keccak256(\"ADMIN_ROLE\");",
+      "gasImpact": "medium",
+      "securityNotes": "More flexible than Ownable. Each role can be granted/revoked independently."
+    },
+    {
+      "id": "access-ownable2step",
+      "name": "Two-Step Ownership Transfer",
+      "description": "Require new owner to accept ownership transfer, preventing accidental transfers to wrong address",
+      "category": "access",
+      "incompatibleWith": [
+        "access-roles"
+      ],
+      "requires": [],
+      "imports": [
+        "@openzeppelin/contracts/access/Ownable2Step.sol"
+      ],
+      "inheritances": [
+        "Ownable2Step"
+      ],
+      "constructorCode": "",
+      "bodyCode": "    // Ownership transfer is two-step: transferOwnership() then acceptOwnership()",
+      "gasImpact": "none",
+      "securityNotes": "Prevents accidental ownership loss. New owner must call acceptOwnership()."
+    },
+    {
+      "id": "permit",
+      "name": "Gasless Approvals (EIP-2612)",
+      "description": "Allow token approvals via off-chain signatures, enabling gasless transactions",
+      "category": "gas",
+      "incompatibleWith": [],
+      "requires": [],
+      "imports": [
+        "@openzeppelin/contracts/token/ERC20/extensions/ERC20Permit.sol"
+      ],
+      "inheritances": [
+        "ERC20Permit"
+      ],
+      "constructorCode": "",
+      "bodyCode": "    // Users can approve via signed messages instead of on-chain transactions",
+      "gasImpact": "low",
+      "securityNotes": "Enables meta-transactions. Verify signature validity and deadline."
+    },
+    {
+      "id": "blacklist",
+      "name": "Address Blacklist",
+      "description": "Block specific addresses from sending or receiving tokens (compliance/security)",
+      "category": "compliance",
+      "incompatibleWith": [],
+      "requires": [],
+      "imports": [],
+      "inheritances": [],
+      "constructorCode": "",
+      "bodyCode": "    mapping(address => bool) private _blacklisted;\n\n    event AddressBlacklisted(address indexed account);\n    event AddressUnblacklisted(address indexed account);\n\n    modifier notBlacklisted(address account) {\n        require(!_blacklisted[account], \"Address is blacklisted\");\n        _;\n    }\n\n    function blacklist(address account) external onlyOwner {\n        _blacklisted[account] = true;\n        emit AddressBlacklisted(account);\n    }\n\n    function unblacklist(address account) external onlyOwner {\n        _blacklisted[account] = false;\n        emit AddressUnblacklisted(account);\n    }\n\n    function isBlacklisted(address account) public view returns (bool) {\n        return _blacklisted[account];\n    }",
+      "gasImpact": "medium",
+      "securityNotes": "Required for compliance in some jurisdictions."
+    }
+  ]
+}

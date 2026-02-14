@@ -62,4 +62,34 @@ export class TemplateController {
   ): { template: SmartContractTemplate; filledCode: string } {
     return this.templateService.getTemplateWithCode(body.templateId, body.parameters);
   }
+
+  @Post('fill-advanced')
+  @ApiOperation({ summary: 'Generate contract with advanced customization (features, events, options)' })
+  @ApiResponse({
+    status: 200,
+    description: 'Generated code with applied features and warnings',
+  })
+  fillTemplateAdvanced(
+    @Body()
+    body: {
+      templateId: string;
+      parameters: Record<string, any>;
+      enabledFeatures?: string[];
+      customEvents?: string[];
+      options?: {
+        license?: string;
+        solcVersion?: string;
+        optimizerRuns?: number;
+        natspec?: boolean;
+      };
+    },
+  ): { code: string; imports: string[]; warnings: string[] } {
+    return this.templateService.fillTemplateAdvanced(
+      body.templateId,
+      body.parameters,
+      body.enabledFeatures || [],
+      body.customEvents || [],
+      body.options || {},
+    );
+  }
 }

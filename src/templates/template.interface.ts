@@ -16,6 +16,49 @@ export interface TemplateParameter {
   max?: number;
 }
 
+/**
+ * Feature Extension — toggleable feature that injects code into the contract
+ */
+export interface FeatureExtension {
+  id: string;
+  name: string;
+  description: string;
+  category: 'security' | 'access' | 'utility' | 'compliance' | 'gas' | 'upgrade';
+  incompatibleWith?: string[]; // IDs of mutually exclusive features
+  requires?: string[]; // IDs of features this depends on
+  imports: string[]; // Solidity imports added
+  inheritances: string[]; // Contract inheritances added (e.g., "ERC20Pausable")
+  constructorCode?: string; // Code inserted in constructor
+  bodyCode: string; // Functions/modifiers inserted in contract body
+  overrides?: string[]; // Function names that need override adjustment
+  parameters?: TemplateParameter[]; // Extra parameters when feature is enabled
+  gasImpact: 'none' | 'low' | 'medium' | 'high';
+  securityNotes?: string;
+}
+
+/**
+ * Custom event definition for event customization
+ */
+export interface CustomEventDef {
+  id: string;
+  name: string;
+  description: string;
+  parameters: { name: string; type: string; indexed: boolean }[];
+  emitLocations: string[]; // function names where emit is suggested
+}
+
+/**
+ * Network-specific configuration
+ */
+export interface NetworkConfig {
+  chainId: number;
+  name: string;
+  rpcUrl: string;
+  explorerUrl: string;
+  nativeCurrency: string;
+  recommended: boolean;
+}
+
 export interface SmartContractTemplate {
   // Metadata
   id: string;
@@ -31,6 +74,11 @@ export interface SmartContractTemplate {
   
   // Parameter schema for dynamic form generation
   parameters: TemplateParameter[];
+
+  // Advanced customization
+  features?: FeatureExtension[]; // Toggleable features
+  customEvents?: CustomEventDef[]; // Custom events user can add
+  supportedNetworks?: NetworkConfig[]; // Target networks
   
   // Metadata for selection
   complexity: 'beginner' | 'intermediate' | 'advanced';

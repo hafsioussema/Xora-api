@@ -85,10 +85,39 @@ export class HardhatCompilerService {
   async compileCode(solidityCode: string, contractName: string): Promise<CompilationResult> {
     this.logger.log(`🔨 Compiling ${contractName} with Hardhat...`);
     const startTime = Date.now();
-    const contractPath = path.join(this.workDir, 'contracts', `${contractName}.sol`);
+    const contractsDir = path.join(this.workDir, 'contracts');
+    const contractPath = path.join(contractsDir, `${contractName}.sol`);
     try {
       // Initialize project if needed
       await this.initializeHardhatProject();
+
+      // CRITICAL: Clean contracts dir — remove ALL other .sol files to prevent
+      // old broken contracts from poisoning the compilation.
+      if (fs.existsSync(contractsDir)) {
+        const existingFiles = fs.readdirSync(contractsDir).filter(f => f.endsWith('.sol'));
+        for (const file of existingFiles) {
+          const filePath = path.join(contractsDir, file);
+          try {
+            fs.unlinkSync(filePath);
+          } catch (e) {
+            this.logger.warn(`⚠️ Failed to remove old contract: ${file}`);
+          }
+        }
+        // Also clean artifacts & cache to force fresh compilation
+        const artifactsDir = path.join(this.workDir, 'artifacts');
+        const cacheDir = path.join(this.workDir, 'cache');
+        for (const dir of [artifactsDir, cacheDir]) {
+          if (fs.existsSync(dir)) {
+            try {
+              fs.rmSync(dir, { recursive: true, force: true });
+            } catch (e) {
+              this.logger.warn(`⚠️ Failed to clean dir: ${dir}`);
+            }
+          }
+        }
+        this.logger.log(`🧹 Cleaned contracts directory for fresh compilation`);
+      }
+
       // Write contract file
       fs.writeFileSync(contractPath, solidityCode);
       this.logger.log(`📝 Wrote contract to ${contractPath}`);
@@ -104,9 +133,15 @@ export class HardhatCompilerService {
           stdio: 'pipe',
         });
       } catch (error) {
-        compileError = error.stdout || error.stderr || error.message;
+        // IMPORTANT: Hardhat outputs errors to stderr, check it first.
+        // error.stdout may be an empty string (falsy) while stderr has the actual errors.
+        const errStderr = (error.stderr || '').toString().trim();
+        const errStdout = (error.stdout || '').toString().trim();
+        compileError = errStderr || errStdout || error.message || 'Unknown compilation error';
+        this.logger.warn(`⚠️ Hardhat initial compile failed: ${compileError.substring(0, 200)}`);
+
         // Single retry: sometimes Hardhat fails due to transient install/lock issues.
-        this.logger.warn('⚠️ Hardhat initial compile failed, retrying once before falling back');
+        this.logger.warn('⚠️ Retrying once before falling back');
         try {
           // Retry with verbose stack traces to help debug intermittent failures
           compileOutput = execSync('CI=true npx hardhat compile --show-stack-traces', {
@@ -118,7 +153,9 @@ export class HardhatCompilerService {
           compileError = '';
         } catch (err2) {
           // preserve original error plus retry output for debugging
-          const retryOut = err2.stdout || err2.stderr || err2.message;
+          const retryStderr = (err2.stderr || '').toString().trim();
+          const retryStdout = (err2.stdout || '').toString().trim();
+          const retryOut = retryStderr || retryStdout || err2.message || '';
           compileError = `${compileError}\n[retry] ${retryOut}`;
         }
       }

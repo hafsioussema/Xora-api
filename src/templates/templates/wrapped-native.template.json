@@ -1,0 +1,99 @@
+{
+  "id": "wrapped-native",
+  "name": "Wrapped Native Token (WETH style)",
+  "category": "token",
+  "version": "1.0.0",
+  "description": "Wrapped native token contract (like WETH) that wraps ETH into an ERC20 token",
+  "tags": [
+    "weth",
+    "wrapped",
+    "native",
+    "erc20",
+    "wrap"
+  ],
+  "baseCode": "// SPDX-License-Identifier: MIT\npragma solidity ^0.8.20;\n\nimport \"@openzeppelin/contracts/token/ERC20/ERC20.sol\";\n\ncontract {{contractName}} is ERC20 {\n    event Deposit(address indexed account, uint256 amount);\n    event Withdrawal(address indexed account, uint256 amount);\n\n    constructor() ERC20(\"{{tokenName}}\", \"{{tokenSymbol}}\") {}\n\n    receive() external payable {\n        deposit();\n    }\n\n    function deposit() public payable {\n        require(msg.value > 0, \"Must send ETH\");\n        _mint(msg.sender, msg.value);\n        emit Deposit(msg.sender, msg.value);\n    }\n\n    function withdraw(uint256 amount) external {\n        require(balanceOf(msg.sender) >= amount, \"Insufficient balance\");\n        _burn(msg.sender, amount);\n        (bool success, ) = payable(msg.sender).call{value: amount}(\"\");\n        require(success, \"ETH transfer failed\");\n        emit Withdrawal(msg.sender, amount);\n    }\n\n    function totalETH() external view returns (uint256) {\n        return address(this).balance;\n    }\n}",
+  "imports": [
+    "@openzeppelin/contracts/token/ERC20/ERC20.sol"
+  ],
+  "parameters": [
+    {
+      "key": "contractName",
+      "label": "Contract Name",
+      "type": "string",
+      "description": "Name of the contract (e.g., WETH)",
+      "required": true,
+      "pattern": "^[A-Za-z0-9]+$"
+    },
+    {
+      "key": "tokenName",
+      "label": "Token Name",
+      "type": "string",
+      "description": "Human-readable name (e.g., Wrapped Ether)",
+      "required": true
+    },
+    {
+      "key": "tokenSymbol",
+      "label": "Token Symbol",
+      "type": "string",
+      "description": "Token symbol (e.g., WETH)",
+      "required": true,
+      "pattern": "^[A-Z0-9]{1,5}$"
+    }
+  ],
+  "complexity": "beginner",
+  "estimatedGasUsage": "1.0M",
+  "auditStatus": "reviewed",
+  "lastUpdated": "2026-02-13",
+  "matchKeywords": [
+    "weth",
+    "wrapped",
+    "wrap",
+    "native",
+    "deposit",
+    "withdraw"
+  ],
+  "relatedFeatures": [
+    "wrap",
+    "unwrap",
+    "deposit",
+    "withdraw"
+  ],
+  "features": [
+    {
+      "id": "pausable",
+      "name": "Pausable",
+      "description": "Allow contract owner to pause/unpause all transfers in case of emergency",
+      "category": "security",
+      "incompatibleWith": [],
+      "requires": [],
+      "imports": [
+        "@openzeppelin/contracts/security/Pausable.sol"
+      ],
+      "inheritances": [
+        "Pausable"
+      ],
+      "constructorCode": "",
+      "bodyCode": "    function pause() public onlyOwner {\n        _pause();\n    }\n\n    function unpause() public onlyOwner {\n        _unpause();\n    }",
+      "gasImpact": "low",
+      "securityNotes": "Only the owner can pause/unpause. Useful for emergency situations."
+    },
+    {
+      "id": "reentrancy-guard",
+      "name": "Reentrancy Guard",
+      "description": "Protect functions from reentrancy attacks using OpenZeppelin ReentrancyGuard",
+      "category": "security",
+      "incompatibleWith": [],
+      "requires": [],
+      "imports": [
+        "@openzeppelin/contracts/security/ReentrancyGuard.sol"
+      ],
+      "inheritances": [
+        "ReentrancyGuard"
+      ],
+      "constructorCode": "",
+      "bodyCode": "    // Add nonReentrant modifier to external functions that transfer funds",
+      "gasImpact": "low",
+      "securityNotes": "Prevents reentrancy attacks. Add nonReentrant modifier to vulnerable functions."
+    }
+  ]
+}

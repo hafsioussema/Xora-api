@@ -1,0 +1,167 @@
+{
+  "id": "lending-pool",
+  "name": "Lending & Borrowing Pool",
+  "category": "defi",
+  "version": "1.0.0",
+  "description": "Collateralized lending pool where users deposit collateral and borrow assets",
+  "tags": [
+    "lending",
+    "borrowing",
+    "defi",
+    "collateral",
+    "loan",
+    "interest"
+  ],
+  "baseCode": "// SPDX-License-Identifier: MIT\npragma solidity ^0.8.20;\n\nimport \"@openzeppelin/contracts/token/ERC20/IERC20.sol\";\nimport \"@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol\";\nimport \"@openzeppelin/contracts/access/Ownable.sol\";\nimport \"@openzeppelin/contracts/utils/ReentrancyGuard.sol\";\n\ncontract {{contractName}} is Ownable, ReentrancyGuard {\n    using SafeERC20 for IERC20;\n\n    IERC20 public immutable collateralToken;\n    IERC20 public immutable borrowToken;\n\n    uint256 public collateralFactor = {{collateralFactor}}; // e.g., 150 = 150%\n    uint256 public interestRateBps = {{interestRateBps}}; // annual rate in bps\n    uint256 public constant BPS = 10000;\n\n    struct Position {\n        uint256 collateral;\n        uint256 borrowed;\n        uint256 lastAccrual;\n    }\n\n    mapping(address => Position) public positions;\n    uint256 public totalDeposited;\n    uint256 public totalBorrowed;\n    mapping(address => uint256) public lenderBalances;\n\n    event Deposited(address indexed lender, uint256 amount);\n    event Withdrawn(address indexed lender, uint256 amount);\n    event CollateralAdded(address indexed borrower, uint256 amount);\n    event Borrowed(address indexed borrower, uint256 amount);\n    event Repaid(address indexed borrower, uint256 amount);\n    event Liquidated(address indexed borrower, address indexed liquidator, uint256 collateralSeized);\n\n    constructor(address _collateral, address _borrow) Ownable(msg.sender) {\n        collateralToken = IERC20(_collateral);\n        borrowToken = IERC20(_borrow);\n    }\n\n    function deposit(uint256 amount) external nonReentrant {\n        borrowToken.safeTransferFrom(msg.sender, address(this), amount);\n        lenderBalances[msg.sender] += amount;\n        totalDeposited += amount;\n        emit Deposited(msg.sender, amount);\n    }\n\n    function withdrawDeposit(uint256 amount) external nonReentrant {\n        require(lenderBalances[msg.sender] >= amount, \"Insufficient balance\");\n        require(totalDeposited - totalBorrowed >= amount, \"Insufficient liquidity\");\n        lenderBalances[msg.sender] -= amount;\n        totalDeposited -= amount;\n        borrowToken.safeTransfer(msg.sender, amount);\n        emit Withdrawn(msg.sender, amount);\n    }\n\n    function addCollateral(uint256 amount) external nonReentrant {\n        collateralToken.safeTransferFrom(msg.sender, address(this), amount);\n        positions[msg.sender].collateral += amount;\n        emit CollateralAdded(msg.sender, amount);\n    }\n\n    function borrow(uint256 amount) external nonReentrant {\n        _accrueInterest(msg.sender);\n        Position storage pos = positions[msg.sender];\n        uint256 maxBorrow = (pos.collateral * 100) / collateralFactor;\n        require(pos.borrowed + amount <= maxBorrow, \"Exceeds borrow limit\");\n        require(totalDeposited - totalBorrowed >= amount, \"Insufficient liquidity\");\n\n        pos.borrowed += amount;\n        totalBorrowed += amount;\n        borrowToken.safeTransfer(msg.sender, amount);\n        emit Borrowed(msg.sender, amount);\n    }\n\n    function repay(uint256 amount) external nonReentrant {\n        _accrueInterest(msg.sender);\n        Position storage pos = positions[msg.sender];\n        uint256 repayAmount = amount > pos.borrowed ? pos.borrowed : amount;\n        borrowToken.safeTransferFrom(msg.sender, address(this), repayAmount);\n        pos.borrowed -= repayAmount;\n        totalBorrowed -= repayAmount;\n        emit Repaid(msg.sender, repayAmount);\n    }\n\n    function liquidate(address borrower) external nonReentrant {\n        _accrueInterest(borrower);\n        Position storage pos = positions[borrower];\n        uint256 maxBorrow = (pos.collateral * 100) / collateralFactor;\n        require(pos.borrowed > maxBorrow, \"Position healthy\");\n\n        uint256 debt = pos.borrowed;\n        borrowToken.safeTransferFrom(msg.sender, address(this), debt);\n        uint256 collateralSeized = pos.collateral;\n\n        totalBorrowed -= debt;\n        pos.borrowed = 0;\n        pos.collateral = 0;\n\n        collateralToken.safeTransfer(msg.sender, collateralSeized);\n        emit Liquidated(borrower, msg.sender, collateralSeized);\n    }\n\n    function _accrueInterest(address user) internal {\n        Position storage pos = positions[user];\n        if (pos.borrowed > 0 && pos.lastAccrual > 0) {\n            uint256 elapsed = block.timestamp - pos.lastAccrual;\n            uint256 interest = (pos.borrowed * interestRateBps * elapsed) / (BPS * 365 days);\n            pos.borrowed += interest;\n            totalBorrowed += interest;\n        }\n        pos.lastAccrual = block.timestamp;\n    }\n\n    function getHealthFactor(address user) external view returns (uint256) {\n        Position memory pos = positions[user];\n        if (pos.borrowed == 0) return type(uint256).max;\n        return (pos.collateral * 100) / (pos.borrowed * collateralFactor / 100);\n    }\n}",
+  "imports": [
+    "@openzeppelin/contracts/token/ERC20/IERC20.sol",
+    "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol",
+    "@openzeppelin/contracts/access/Ownable.sol",
+    "@openzeppelin/contracts/utils/ReentrancyGuard.sol"
+  ],
+  "parameters": [
+    {
+      "key": "contractName",
+      "label": "Contract Name",
+      "type": "string",
+      "description": "Name of the lending contract",
+      "required": true,
+      "pattern": "^[A-Za-z0-9]+$"
+    },
+    {
+      "key": "collateralFactor",
+      "label": "Collateral Factor (%)",
+      "type": "number",
+      "description": "Min collateral ratio (150 = 150% collateral required)",
+      "required": true,
+      "min": 100,
+      "max": 500,
+      "defaultValue": 150
+    },
+    {
+      "key": "interestRateBps",
+      "label": "Annual Interest (bps)",
+      "type": "number",
+      "description": "Annual interest rate in basis points (500 = 5%)",
+      "required": true,
+      "min": 1,
+      "max": 5000,
+      "defaultValue": 500
+    }
+  ],
+  "complexity": "advanced",
+  "estimatedGasUsage": "4.0M",
+  "auditStatus": "pending",
+  "lastUpdated": "2026-02-13",
+  "matchKeywords": [
+    "lending",
+    "borrowing",
+    "loan",
+    "collateral",
+    "interest",
+    "liquidation",
+    "defi",
+    "borrow"
+  ],
+  "relatedFeatures": [
+    "lend",
+    "borrow",
+    "collateral",
+    "liquidate",
+    "interest"
+  ],
+  "features": [
+    {
+      "id": "pausable",
+      "name": "Pausable",
+      "description": "Allow contract owner to pause/unpause all transfers in case of emergency",
+      "category": "security",
+      "incompatibleWith": [],
+      "requires": [],
+      "imports": [
+        "@openzeppelin/contracts/security/Pausable.sol"
+      ],
+      "inheritances": [
+        "Pausable"
+      ],
+      "constructorCode": "",
+      "bodyCode": "    function pause() public onlyOwner {\n        _pause();\n    }\n\n    function unpause() public onlyOwner {\n        _unpause();\n    }",
+      "gasImpact": "low",
+      "securityNotes": "Only the owner can pause/unpause. Useful for emergency situations."
+    },
+    {
+      "id": "reentrancy-guard",
+      "name": "Reentrancy Guard",
+      "description": "Protect functions from reentrancy attacks using OpenZeppelin ReentrancyGuard",
+      "category": "security",
+      "incompatibleWith": [],
+      "requires": [],
+      "imports": [
+        "@openzeppelin/contracts/security/ReentrancyGuard.sol"
+      ],
+      "inheritances": [
+        "ReentrancyGuard"
+      ],
+      "constructorCode": "",
+      "bodyCode": "    // Add nonReentrant modifier to external functions that transfer funds",
+      "gasImpact": "low",
+      "securityNotes": "Prevents reentrancy attacks. Add nonReentrant modifier to vulnerable functions."
+    },
+    {
+      "id": "emergency-withdraw",
+      "name": "Emergency Withdrawal",
+      "description": "Allow owner to withdraw all funds in case of emergency",
+      "category": "security",
+      "incompatibleWith": [],
+      "requires": [],
+      "imports": [],
+      "inheritances": [],
+      "constructorCode": "",
+      "bodyCode": "    event EmergencyWithdrawal(address indexed to, uint256 amount);\n\n    function emergencyWithdraw(address payable to) external onlyOwner {\n        uint256 balance = address(this).balance;\n        require(balance > 0, \"No funds to withdraw\");\n        (bool success, ) = to.call{value: balance}(\"\");\n        require(success, \"Transfer failed\");\n        emit EmergencyWithdrawal(to, balance);\n    }",
+      "gasImpact": "none",
+      "securityNotes": "Use with caution. Consider adding a timelock to prevent abuse."
+    },
+    {
+      "id": "flash-loan-guard",
+      "name": "Flash Loan Protection",
+      "description": "Prevent flash loan attacks by requiring a minimum holding period",
+      "category": "security",
+      "incompatibleWith": [],
+      "requires": [],
+      "imports": [],
+      "inheritances": [],
+      "constructorCode": "",
+      "bodyCode": "    mapping(address => uint256) private _lastTransferBlock;\n\n    modifier noFlashLoan() {\n        require(_lastTransferBlock[msg.sender] < block.number, \"Flash loan detected\");\n        _;\n    }",
+      "gasImpact": "low",
+      "securityNotes": "Tracks last transfer block to prevent same-block manipulation."
+    },
+    {
+      "id": "timelock-admin",
+      "name": "Timelocked Admin Actions",
+      "description": "Add a time delay to sensitive admin operations for transparency and safety",
+      "category": "security",
+      "incompatibleWith": [],
+      "requires": [],
+      "imports": [],
+      "inheritances": [],
+      "constructorCode": "",
+      "bodyCode": "    uint256 public constant TIMELOCK_DELAY = 2 days;\n    mapping(bytes32 => uint256) public timelockQueue;\n\n    event ActionQueued(bytes32 indexed actionId, uint256 executeAfter);\n    event ActionExecuted(bytes32 indexed actionId);\n\n    function queueAction(bytes32 actionId) external onlyOwner {\n        timelockQueue[actionId] = block.timestamp + TIMELOCK_DELAY;\n        emit ActionQueued(actionId, timelockQueue[actionId]);\n    }\n\n    modifier timelocked(bytes32 actionId) {\n        require(timelockQueue[actionId] != 0, \"Action not queued\");\n        require(block.timestamp >= timelockQueue[actionId], \"Timelock not expired\");\n        delete timelockQueue[actionId];\n        emit ActionExecuted(actionId);\n        _;\n    }",
+      "gasImpact": "medium",
+      "securityNotes": "Provides users time to react to admin actions."
+    },
+    {
+      "id": "blacklist",
+      "name": "Address Blacklist",
+      "description": "Block specific addresses from sending or receiving tokens (compliance/security)",
+      "category": "compliance",
+      "incompatibleWith": [],
+      "requires": [],
+      "imports": [],
+      "inheritances": [],
+      "constructorCode": "",
+      "bodyCode": "    mapping(address => bool) private _blacklisted;\n\n    event AddressBlacklisted(address indexed account);\n    event AddressUnblacklisted(address indexed account);\n\n    modifier notBlacklisted(address account) {\n        require(!_blacklisted[account], \"Address is blacklisted\");\n        _;\n    }\n\n    function blacklist(address account) external onlyOwner {\n        _blacklisted[account] = true;\n        emit AddressBlacklisted(account);\n    }\n\n    function unblacklist(address account) external onlyOwner {\n        _blacklisted[account] = false;\n        emit AddressUnblacklisted(account);\n    }\n\n    function isBlacklisted(address account) public view returns (bool) {\n        return _blacklisted[account];\n    }",
+      "gasImpact": "medium",
+      "securityNotes": "Required for compliance in some jurisdictions."
+    }
+  ]
+}

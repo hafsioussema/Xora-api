@@ -34,7 +34,7 @@ export class BlueprintGeneratorService {
     this.logger.log(`🤖 Generating blueprint from prompt: "${prompt.substring(0, 60)}..."`);
 
     const systemPrompt = this.getSystemPrompt();
-
+    
     try {
       let blueprintJson: ContractBlueprint;
 
@@ -65,7 +65,7 @@ export class BlueprintGeneratorService {
     errorContext: string,
   ): Promise<ContractBlueprint> {
     this.logger.log(`🔄 Regenerating blueprint with error feedback...`);
-
+    
     const feedbackPrompt = `
 Previous blueprint for "${originalBlueprint.contractName}":
 ${JSON.stringify(originalBlueprint, null, 2)}
@@ -79,7 +79,6 @@ ${errorContext}
 IMPORTANT: Fix the errors above and generate a corrected blueprint. 
 Keep the original intent but fix syntax and logic issues.
 Make sure all Solidity syntax is correct and compatible with version ${originalBlueprint.solidityVersion}.
-If the error involves missing functions, ensure you are importing and inheriting from OpenZeppelin correctly.
 `;
 
     try {
@@ -160,15 +159,11 @@ The blueprint must be valid JSON following this exact structure:
 }
 
 Guidelines:
-1. Use best practices from OpenZeppelin and modern Solidity patterns.
-2. SYSTEM CRITICAL: ALWAYS USE OpenZeppelin contracts for standard functionality (ERC20, ERC721, Ownable, etc.).
-   - Example: For ERC20, inherit from '@openzeppelin/contracts/token/ERC20/ERC20.sol'
-   - Example: For Access Control, inherit from '@openzeppelin/contracts/access/Ownable.sol'
-   - DO NOT re-implement standard logic. Import it.
-3. Include necessary security checks and state validations
-4. Generate realistic, compilable contracts
-5. Ensure proper event emissions for important state changes
-6. Include proper access control (Ownable, roles, etc.)
+1. Use best practices from OpenZeppelin and modern Solidity patterns
+2. Include necessary security checks and state validations
+3. Generate realistic, compilable contracts
+4. Ensure proper event emissions for important state changes
+5. Include proper access control (Ownable, roles, etc.)
 6. Add comprehensive documentation/descriptions
 7. Use checked math where appropriate
 8. Set confidence score based on clarity of requirements
@@ -206,7 +201,7 @@ Return ONLY valid JSON, no additional text.`;
   private async generateWithOllama(systemPrompt: string, userPrompt: string): Promise<ContractBlueprint> {
     try {
       this.logger.debug(`📡 Calling Ollama at ${this.ollamaUrl}/api/generate with model: ${this.ollamaModel}`);
-
+      
       const response = await axios.post(`${this.ollamaUrl}/api/generate`, {
         model: this.ollamaModel,
         stream: false,
@@ -225,7 +220,7 @@ Return ONLY valid JSON, no additional text.`;
     } catch (error) {
       this.logger.error(`❌ Ollama request failed: ${error.message}`);
       this.logger.warn(`⚠️ Falling back to OpenAI API...`);
-
+      
       // Fallback to OpenAI if Ollama is unavailable
       const openaiKey = this.configService.get<string>('OPENAI_API_KEY');
       if (openaiKey) {
@@ -235,7 +230,7 @@ Return ONLY valid JSON, no additional text.`;
           this.logger.error(`❌ OpenAI fallback failed: ${openaiError.message}`);
         }
       }
-
+      
       // Last resort: mock blueprint
       this.logger.warn(`⚠️ Using mock blueprint as last resort`);
       return this.generateMockBlueprint(userPrompt);

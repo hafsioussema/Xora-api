@@ -4,7 +4,13 @@
   "category": "governance",
   "version": "1.0.0",
   "description": "Decentralized Autonomous Organization with voting and treasury",
-  "tags": ["dao", "governance", "voting", "treasury", "decentralized"],
+  "tags": [
+    "dao",
+    "governance",
+    "voting",
+    "treasury",
+    "decentralized"
+  ],
   "baseCode": "// SPDX-License-Identifier: MIT\npragma solidity ^0.8.0;\n\nimport \"@openzeppelin/contracts/governance/Governor.sol\";\nimport \"@openzeppelin/contracts/governance/extensions/GovernorSettings.sol\";\nimport \"@openzeppelin/contracts/governance/extensions/GovernorCountingSimple.sol\";\nimport \"@openzeppelin/contracts/governance/extensions/GovernorVotes.sol\";\nimport \"@openzeppelin/contracts/token/ERC20/ERC20Votes.sol\";\n\ncontract {{daoName}} is Governor, GovernorSettings, GovernorCountingSimple, GovernorVotes {\n    constructor(IVotes _token) Governor(\"{{daoName}}\") GovernorSettings(1, 50400, 100e18) GovernorVotes(_token) {}\n\n    function votingDelay() public view override(Governor, GovernorSettings) returns (uint256) {\n        return super.votingDelay();\n    }\n\n    function votingPeriod() public view override(Governor, GovernorSettings) returns (uint256) {\n        return super.votingPeriod();\n    }\n\n    function quorumNumerator() public view override(GovernorVotesQuorumFraction) returns (uint256) {\n        return 4;\n    }\n}",
   "imports": [
     "@openzeppelin/contracts/governance/Governor.sol",
@@ -64,6 +70,46 @@
   "estimatedGasUsage": "3.5M",
   "auditStatus": "reviewed",
   "lastUpdated": "2026-02-12",
-  "matchKeywords": ["dao", "governance", "voting", "decentralized", "proposal"],
-  "relatedFeatures": ["voting", "governance", "proposal"]
+  "matchKeywords": [
+    "dao",
+    "governance",
+    "voting",
+    "decentralized",
+    "proposal"
+  ],
+  "relatedFeatures": [
+    "voting",
+    "governance",
+    "proposal"
+  ],
+  "features": [
+    {
+      "id": "timelock-admin",
+      "name": "Timelocked Admin Actions",
+      "description": "Add a time delay to sensitive admin operations for transparency and safety",
+      "category": "security",
+      "incompatibleWith": [],
+      "requires": [],
+      "imports": [],
+      "inheritances": [],
+      "constructorCode": "",
+      "bodyCode": "    uint256 public constant TIMELOCK_DELAY = 2 days;\n    mapping(bytes32 => uint256) public timelockQueue;\n\n    event ActionQueued(bytes32 indexed actionId, uint256 executeAfter);\n    event ActionExecuted(bytes32 indexed actionId);\n\n    function queueAction(bytes32 actionId) external onlyOwner {\n        timelockQueue[actionId] = block.timestamp + TIMELOCK_DELAY;\n        emit ActionQueued(actionId, timelockQueue[actionId]);\n    }\n\n    modifier timelocked(bytes32 actionId) {\n        require(timelockQueue[actionId] != 0, \"Action not queued\");\n        require(block.timestamp >= timelockQueue[actionId], \"Timelock not expired\");\n        delete timelockQueue[actionId];\n        emit ActionExecuted(actionId);\n        _;\n    }",
+      "gasImpact": "medium",
+      "securityNotes": "Provides users time to react to admin actions."
+    },
+    {
+      "id": "emergency-withdraw",
+      "name": "Emergency Withdrawal",
+      "description": "Allow owner to withdraw all funds in case of emergency",
+      "category": "security",
+      "incompatibleWith": [],
+      "requires": [],
+      "imports": [],
+      "inheritances": [],
+      "constructorCode": "",
+      "bodyCode": "    event EmergencyWithdrawal(address indexed to, uint256 amount);\n\n    function emergencyWithdraw(address payable to) external onlyOwner {\n        uint256 balance = address(this).balance;\n        require(balance > 0, \"No funds to withdraw\");\n        (bool success, ) = to.call{value: balance}(\"\");\n        require(success, \"Transfer failed\");\n        emit EmergencyWithdrawal(to, balance);\n    }",
+      "gasImpact": "none",
+      "securityNotes": "Use with caution. Consider adding a timelock to prevent abuse."
+    }
+  ]
 }

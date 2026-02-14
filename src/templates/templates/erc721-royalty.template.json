@@ -1,0 +1,212 @@
+{
+  "id": "erc721-royalty",
+  "name": "ERC721 NFT (Royalties EIP-2981)",
+  "category": "nft",
+  "version": "1.0.0",
+  "description": "ERC721 NFT with EIP-2981 on-chain royalty support for creator earnings on secondary sales",
+  "tags": [
+    "nft",
+    "erc721",
+    "royalty",
+    "eip2981",
+    "creator",
+    "secondary"
+  ],
+  "baseCode": "// SPDX-License-Identifier: MIT\npragma solidity ^0.8.20;\n\nimport \"@openzeppelin/contracts/token/ERC721/ERC721.sol\";\nimport \"@openzeppelin/contracts/token/ERC721/extensions/ERC721URIStorage.sol\";\nimport \"@openzeppelin/contracts/token/common/ERC2981.sol\";\nimport \"@openzeppelin/contracts/access/Ownable.sol\";\nimport \"@openzeppelin/contracts/utils/Strings.sol\";\n\ncontract {{contractName}} is ERC721, ERC721URIStorage, ERC2981, Ownable {\n    using Strings for uint256;\n\n    uint256 private _nextTokenId;\n    uint256 public constant MAX_SUPPLY = {{maxSupply}};\n    uint256 public mintPrice = {{mintPrice}} ether;\n    string private _baseURIValue;\n    bool public mintingActive;\n\n    constructor(uint96 royaltyBps) ERC721(\"{{collectionName}}\", \"{{collectionSymbol}}\") Ownable(msg.sender) {\n        _setDefaultRoyalty(msg.sender, royaltyBps);\n    }\n\n    function _baseURI() internal view override returns (string memory) {\n        return _baseURIValue;\n    }\n\n    function setBaseURI(string memory baseURI_) external onlyOwner {\n        _baseURIValue = baseURI_;\n    }\n\n    function setDefaultRoyalty(address receiver, uint96 feeNumerator) external onlyOwner {\n        _setDefaultRoyalty(receiver, feeNumerator);\n    }\n\n    function setTokenRoyalty(uint256 tokenId, address receiver, uint96 feeNumerator) external onlyOwner {\n        _setTokenRoyalty(tokenId, receiver, feeNumerator);\n    }\n\n    function toggleMinting() external onlyOwner {\n        mintingActive = !mintingActive;\n    }\n\n    function mint(uint256 quantity) external payable {\n        require(mintingActive, \"Minting inactive\");\n        require(quantity > 0 && quantity <= 20, \"Invalid quantity\");\n        require(_nextTokenId + quantity <= MAX_SUPPLY, \"Exceeds supply\");\n        require(msg.value >= mintPrice * quantity, \"Insufficient payment\");\n\n        for (uint256 i = 0; i < quantity; i++) {\n            _safeMint(msg.sender, _nextTokenId++);\n        }\n    }\n\n    function withdraw() external onlyOwner {\n        (bool success, ) = payable(owner()).call{value: address(this).balance}(\"\");\n        require(success, \"Failed\");\n    }\n\n    function tokenURI(uint256 tokenId) public view override(ERC721, ERC721URIStorage) returns (string memory) {\n        return super.tokenURI(tokenId);\n    }\n\n    function supportsInterface(bytes4 interfaceId) public view override(ERC721, ERC721URIStorage, ERC2981) returns (bool) {\n        return super.supportsInterface(interfaceId);\n    }\n}",
+  "imports": [
+    "@openzeppelin/contracts/token/ERC721/ERC721.sol",
+    "@openzeppelin/contracts/token/ERC721/extensions/ERC721URIStorage.sol",
+    "@openzeppelin/contracts/token/common/ERC2981.sol",
+    "@openzeppelin/contracts/access/Ownable.sol"
+  ],
+  "parameters": [
+    {
+      "key": "contractName",
+      "label": "Contract Name",
+      "type": "string",
+      "description": "Name of the NFT contract",
+      "required": true,
+      "pattern": "^[A-Za-z0-9]+$"
+    },
+    {
+      "key": "collectionName",
+      "label": "Collection Name",
+      "type": "string",
+      "description": "Human-readable collection name",
+      "required": true
+    },
+    {
+      "key": "collectionSymbol",
+      "label": "Collection Symbol",
+      "type": "string",
+      "description": "Collection ticker",
+      "required": true,
+      "pattern": "^[A-Z0-9]{1,5}$"
+    },
+    {
+      "key": "maxSupply",
+      "label": "Max Supply",
+      "type": "number",
+      "description": "Maximum NFTs that can exist",
+      "required": true,
+      "min": 1,
+      "defaultValue": 10000
+    },
+    {
+      "key": "mintPrice",
+      "label": "Mint Price (ETH)",
+      "type": "number",
+      "description": "Price per mint in ETH",
+      "required": true,
+      "min": 0
+    },
+    {
+      "key": "royaltyBps",
+      "label": "Royalty (%)",
+      "type": "number",
+      "description": "Royalty percentage in basis points (500 = 5%)",
+      "required": true,
+      "min": 0,
+      "max": 1000,
+      "defaultValue": 500
+    }
+  ],
+  "complexity": "intermediate",
+  "estimatedGasUsage": "3.0M",
+  "auditStatus": "reviewed",
+  "lastUpdated": "2026-02-13",
+  "matchKeywords": [
+    "nft",
+    "erc721",
+    "royalty",
+    "royalties",
+    "creator",
+    "eip2981",
+    "secondary",
+    "commission"
+  ],
+  "relatedFeatures": [
+    "royalty",
+    "mint",
+    "creator earnings",
+    "secondary sales"
+  ],
+  "features": [
+    {
+      "id": "pausable",
+      "name": "Pausable",
+      "description": "Allow contract owner to pause/unpause all transfers in case of emergency",
+      "category": "security",
+      "incompatibleWith": [],
+      "requires": [],
+      "imports": [
+        "@openzeppelin/contracts/security/Pausable.sol"
+      ],
+      "inheritances": [
+        "Pausable"
+      ],
+      "constructorCode": "",
+      "bodyCode": "    function pause() public onlyOwner {\n        _pause();\n    }\n\n    function unpause() public onlyOwner {\n        _unpause();\n    }",
+      "gasImpact": "low",
+      "securityNotes": "Only the owner can pause/unpause. Useful for emergency situations."
+    },
+    {
+      "id": "reentrancy-guard",
+      "name": "Reentrancy Guard",
+      "description": "Protect functions from reentrancy attacks using OpenZeppelin ReentrancyGuard",
+      "category": "security",
+      "incompatibleWith": [],
+      "requires": [],
+      "imports": [
+        "@openzeppelin/contracts/security/ReentrancyGuard.sol"
+      ],
+      "inheritances": [
+        "ReentrancyGuard"
+      ],
+      "constructorCode": "",
+      "bodyCode": "    // Add nonReentrant modifier to external functions that transfer funds",
+      "gasImpact": "low",
+      "securityNotes": "Prevents reentrancy attacks. Add nonReentrant modifier to vulnerable functions."
+    },
+    {
+      "id": "access-roles",
+      "name": "Role-Based Access Control",
+      "description": "Replace simple Ownable with granular role-based permissions (MINTER_ROLE, PAUSER_ROLE, etc.)",
+      "category": "access",
+      "incompatibleWith": [
+        "access-ownable2step"
+      ],
+      "requires": [],
+      "imports": [
+        "@openzeppelin/contracts/access/AccessControl.sol"
+      ],
+      "inheritances": [
+        "AccessControl"
+      ],
+      "constructorCode": "        _grantRole(DEFAULT_ADMIN_ROLE, msg.sender);",
+      "bodyCode": "    bytes32 public constant MINTER_ROLE = keccak256(\"MINTER_ROLE\");\n    bytes32 public constant PAUSER_ROLE = keccak256(\"PAUSER_ROLE\");\n    bytes32 public constant ADMIN_ROLE = keccak256(\"ADMIN_ROLE\");",
+      "gasImpact": "medium",
+      "securityNotes": "More flexible than Ownable. Each role can be granted/revoked independently."
+    },
+    {
+      "id": "enumerable",
+      "name": "Enumerable",
+      "description": "Track all tokens on-chain, enabling iteration over all minted tokens",
+      "category": "utility",
+      "incompatibleWith": [],
+      "requires": [],
+      "imports": [
+        "@openzeppelin/contracts/token/ERC721/extensions/ERC721Enumerable.sol"
+      ],
+      "inheritances": [
+        "ERC721Enumerable"
+      ],
+      "constructorCode": "",
+      "bodyCode": "    // Use tokenOfOwnerByIndex(owner, index) and tokenByIndex(index)",
+      "gasImpact": "high",
+      "securityNotes": "Increases gas cost per transfer. Use only when on-chain enumeration is needed."
+    },
+    {
+      "id": "uri-storage",
+      "name": "Per-Token URI Storage",
+      "description": "Store unique metadata URIs per token instead of using a shared base URI",
+      "category": "utility",
+      "incompatibleWith": [],
+      "requires": [],
+      "imports": [
+        "@openzeppelin/contracts/token/ERC721/extensions/ERC721URIStorage.sol"
+      ],
+      "inheritances": [
+        "ERC721URIStorage"
+      ],
+      "constructorCode": "",
+      "bodyCode": "    // Use _setTokenURI(tokenId, uri) when minting to set per-token metadata",
+      "gasImpact": "medium",
+      "securityNotes": "Higher storage cost per token."
+    },
+    {
+      "id": "nft-max-supply",
+      "name": "Max Supply Cap",
+      "description": "Limit the total number of NFTs that can ever be minted",
+      "category": "security",
+      "incompatibleWith": [],
+      "requires": [],
+      "imports": [],
+      "inheritances": [],
+      "constructorCode": "",
+      "bodyCode": "    uint256 public constant MAX_SUPPLY = 10000;\n\n    modifier supplyCheck() {\n        require(totalSupply() < MAX_SUPPLY, \"Max supply reached\");\n        _;\n    }",
+      "parameters": [
+        {
+          "key": "maxSupply",
+          "label": "Maximum NFT Supply",
+          "type": "number",
+          "description": "Maximum number of NFTs that can be minted",
+          "required": true,
+          "min": 1
+        }
+      ],
+      "gasImpact": "low",
+      "securityNotes": "Guarantees collection scarcity."
+    }
+  ]
+}

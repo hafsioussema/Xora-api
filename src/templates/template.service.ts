@@ -1,14 +1,47 @@
 import { Injectable, Logger } from '@nestjs/common';
-import { SmartContractTemplate, TemplateSelectionResult } from './template.interface';
+import {
+  SmartContractTemplate,
+  TemplateSelectionResult,
+  FeatureExtension,
+  CustomEventDef,
+} from './template.interface';
 import { AnalysisResponse } from '../analysis/analysis.service';
 
 // Import templates directly
 import * as erc20BasicTemplate from './templates/erc20-basic.template.json';
 import * as erc20BurnableTemplate from './templates/erc20-burnable.template.json';
+import * as erc20PausableTemplate from './templates/erc20-pausable.template.json';
+import * as erc20CappedTemplate from './templates/erc20-capped.template.json';
+import * as erc20SnapshotTemplate from './templates/erc20-snapshot.template.json';
+import * as erc20TaxableTemplate from './templates/erc20-taxable.template.json';
+import * as erc20VestingTemplate from './templates/erc20-vesting.template.json';
+import * as erc20PermitTemplate from './templates/erc20-permit.template.json';
+import * as wrappedNativeTemplate from './templates/wrapped-native.template.json';
+import * as airdropTemplate from './templates/airdrop.template.json';
 import * as erc721NftTemplate from './templates/erc721-nft.template.json';
+import * as erc721EnumerableTemplate from './templates/erc721-enumerable.template.json';
+import * as erc721RoyaltyTemplate from './templates/erc721-royalty.template.json';
+import * as erc1155MultiTemplate from './templates/erc1155-multi.template.json';
+import * as soulboundTokenTemplate from './templates/soulbound-token.template.json';
+import * as nftMarketplaceTemplate from './templates/nft-marketplace.template.json';
+import * as stakingPoolTemplate from './templates/staking-pool.template.json';
+import * as liquidityPoolTemplate from './templates/liquidity-pool.template.json';
+import * as yieldVaultTemplate from './templates/yield-vault.template.json';
+import * as flashLoanTemplate from './templates/flash-loan.template.json';
+import * as lendingPoolTemplate from './templates/lending-pool.template.json';
+import * as tokenSaleTemplate from './templates/token-sale.template.json';
 import * as daoGovernanceTemplate from './templates/dao-governance.template.json';
 import * as votingSimpleTemplate from './templates/voting-simple.template.json';
+import * as timelockControllerTemplate from './templates/timelock-controller.template.json';
+import * as daoTreasuryTemplate from './templates/dao-treasury.template.json';
 import * as multiSigWalletTemplate from './templates/multi-sig-wallet.template.json';
+import * as accessControlTemplate from './templates/access-control.template.json';
+import * as paymentSplitterTemplate from './templates/payment-splitter.template.json';
+import * as escrowTemplate from './templates/escrow.template.json';
+import * as crowdfundingTemplate from './templates/crowdfunding.template.json';
+import * as lotteryTemplate from './templates/lottery.template.json';
+import * as proxyUpgradeableTemplate from './templates/proxy-upgradeable.template.json';
+import * as subscriptionTemplate from './templates/subscription.template.json';
 
 @Injectable()
 export class TemplateService {
@@ -26,12 +59,45 @@ export class TemplateService {
     try {
       // Load all templates
       const allTemplates = [
+        // Tokens (ERC20)
         erc20BasicTemplate as SmartContractTemplate,
         erc20BurnableTemplate as SmartContractTemplate,
+        erc20PausableTemplate as SmartContractTemplate,
+        erc20CappedTemplate as SmartContractTemplate,
+        erc20SnapshotTemplate as SmartContractTemplate,
+        erc20TaxableTemplate as SmartContractTemplate,
+        erc20VestingTemplate as SmartContractTemplate,
+        erc20PermitTemplate as SmartContractTemplate,
+        wrappedNativeTemplate as SmartContractTemplate,
+        airdropTemplate as SmartContractTemplate,
+        // NFTs
         erc721NftTemplate as SmartContractTemplate,
+        erc721EnumerableTemplate as SmartContractTemplate,
+        erc721RoyaltyTemplate as SmartContractTemplate,
+        erc1155MultiTemplate as SmartContractTemplate,
+        soulboundTokenTemplate as SmartContractTemplate,
+        nftMarketplaceTemplate as SmartContractTemplate,
+        // DeFi
+        stakingPoolTemplate as SmartContractTemplate,
+        liquidityPoolTemplate as SmartContractTemplate,
+        yieldVaultTemplate as SmartContractTemplate,
+        flashLoanTemplate as SmartContractTemplate,
+        lendingPoolTemplate as SmartContractTemplate,
+        tokenSaleTemplate as SmartContractTemplate,
+        // Governance
         daoGovernanceTemplate as SmartContractTemplate,
         votingSimpleTemplate as SmartContractTemplate,
+        timelockControllerTemplate as SmartContractTemplate,
+        daoTreasuryTemplate as SmartContractTemplate,
+        // Security & Utility
         multiSigWalletTemplate as SmartContractTemplate,
+        accessControlTemplate as SmartContractTemplate,
+        paymentSplitterTemplate as SmartContractTemplate,
+        escrowTemplate as SmartContractTemplate,
+        crowdfundingTemplate as SmartContractTemplate,
+        lotteryTemplate as SmartContractTemplate,
+        proxyUpgradeableTemplate as SmartContractTemplate,
+        subscriptionTemplate as SmartContractTemplate,
       ];
 
       this.templates = allTemplates.filter((t) => t && t.id);
@@ -79,16 +145,19 @@ export class TemplateService {
       );
     }
 
+    // Build search text from ORIGINAL prompt context only (not AI hallucinations)
+    const detectedType = (analysis.detectedType || '').toLowerCase().trim();
     const searchText = `${analysis.detectedType} ${analysis.summary} ${analysis.features.join(' ')}`.toLowerCase();
 
     this.logger.debug(
       `🔍 Selecting template from ${this.templates.length} templates`,
     );
+    this.logger.debug(`Detected type: "${detectedType}"`);
     this.logger.debug(`Search text: "${searchText}"`);
 
     // Score each template
     const scores = this.templates.map((template) => {
-      const score = this.calculateMatchScore(template, searchText, analysis);
+      const score = this.calculateMatchScore(template, searchText, analysis, detectedType);
       this.logger.debug(
         `  ${template.id}: score ${score}/100 (keywords: ${template.matchKeywords.join(', ')})`,
       );
@@ -132,31 +201,69 @@ export class TemplateService {
   }
 
   /**
-   * Calculate match score between template and analysis
+   * Calculate match score between template and analysis.
+   *
+   * Scoring weights:
+   *   - detectedType match (40%): strongest signal — if the AI says "ERC20",
+   *     templates whose ID/category/tags match "erc20" get a massive boost.
+   *   - Keyword matching (35%): keywords from the full search text.
+   *   - Feature matching (15%): features detected by AI.
+   *   - Complexity bonus (10%): prefer matching complexity level.
    */
   private calculateMatchScore(
     template: SmartContractTemplate,
     searchText: string,
     analysis: AnalysisResponse,
+    detectedType: string,
   ): number {
     let score = 0;
 
-    // Keyword matching (60%)
+    // ── 1. detectedType direct match (40 pts) ──────────────
+    // This is the strongest signal: the AI explicitly said what the user wants.
+    // We match detectedType against template id, category, tags and keywords.
+    if (detectedType) {
+      const typeNorm = detectedType.replace(/[^a-z0-9]/g, '');  // "erc20" "erc721" "nft" "dao" etc.
+      const templateId = template.id.toLowerCase().replace(/[^a-z0-9]/g, '');
+      const templateTags = template.tags.map((t) => t.toLowerCase());
+      const templateCategory = template.category.toLowerCase();
+
+      // Exact or partial match on template ID (e.g., "erc20" matches "erc20basic")
+      if (templateId.includes(typeNorm)) {
+        score += 40;
+      }
+      // Or match on category (e.g., detectedType "token" matches category "token")
+      else if (templateCategory === typeNorm || templateCategory.includes(typeNorm) || typeNorm.includes(templateCategory)) {
+        score += 30;
+      }
+      // Or match on tags
+      else if (templateTags.some((tag) => tag.includes(typeNorm) || typeNorm.includes(tag))) {
+        score += 25;
+      }
+      // Or match on matchKeywords (e.g., detectedType "wallet" matches keyword "wallet")
+      else if (template.matchKeywords.some((kw) => {
+        const kwNorm = kw.toLowerCase().replace(/[^a-z0-9]/g, '');
+        return kwNorm.includes(typeNorm) || typeNorm.includes(kwNorm);
+      })) {
+        score += 20;
+      }
+    }
+
+    // ── 2. Keyword matching (35 pts) ────────────────────────
     const matchedKeywords = template.matchKeywords.filter((kw) =>
       searchText.includes(kw.toLowerCase()),
     );
-    score += (matchedKeywords.length / Math.max(template.matchKeywords.length, 1)) * 60;
+    score += (matchedKeywords.length / Math.max(template.matchKeywords.length, 1)) * 35;
 
-    // Feature matching (30%)
+    // ── 3. Feature matching (15 pts) ────────────────────────
     const matchedFeatures = template.relatedFeatures.filter((feature) =>
       analysis.features.some((f) => f.toLowerCase().includes(feature.toLowerCase())),
     );
-    score += (matchedFeatures.length / Math.max(template.relatedFeatures.length, 1)) * 30;
+    score += (matchedFeatures.length / Math.max(template.relatedFeatures.length, 1)) * 15;
 
-    // Complexity bonus (10%)
-    // Prefer templates matching the complexity level
+    // ── 4. Complexity bonus (10 pts) ────────────────────────
     if (analysis.confidenceScore > 80) {
-      if (template.complexity === 'advanced') score += 10;
+      if (template.complexity === 'beginner') score += 10;
+      else if (template.complexity === 'intermediate') score += 5;
     } else if (analysis.confidenceScore > 60) {
       if (template.complexity === 'intermediate') score += 10;
       else if (template.complexity === 'beginner') score += 5;
@@ -185,6 +292,251 @@ export class TemplateService {
     }
 
     return code;
+  }
+
+  /**
+   * Advanced fill — applies enabled features, custom events, and license/compiler options
+   */
+  fillTemplateAdvanced(
+    templateId: string,
+    parameters: Record<string, any>,
+    enabledFeatures: string[] = [],
+    customEvents: string[] = [],
+    options: {
+      license?: string;
+      solcVersion?: string;
+      optimizerRuns?: number;
+      natspec?: boolean;
+    } = {},
+  ): { code: string; imports: string[]; warnings: string[] } {
+    const template = this.getTemplateById(templateId);
+    if (!template) {
+      throw new Error(`Template ${templateId} not found`);
+    }
+
+    const warnings: string[] = [];
+    const features = template.features || [];
+    const selectedFeatures = features.filter((f) => enabledFeatures.includes(f.id));
+
+    // Validate feature compatibility
+    for (const feat of selectedFeatures) {
+      if (feat.incompatibleWith) {
+        for (const incomp of feat.incompatibleWith) {
+          if (enabledFeatures.includes(incomp)) {
+            const other = features.find((f) => f.id === incomp);
+            warnings.push(
+              `⚠️ "${feat.name}" is incompatible with "${other?.name || incomp}". Skipping "${feat.name}".`,
+            );
+          }
+        }
+      }
+      if (feat.requires) {
+        for (const req of feat.requires) {
+          if (!enabledFeatures.includes(req)) {
+            const reqFeat = features.find((f) => f.id === req);
+            warnings.push(
+              `⚠️ "${feat.name}" requires "${reqFeat?.name || req}" — auto-enabling.`,
+            );
+            if (!enabledFeatures.includes(req)) {
+              enabledFeatures.push(req);
+            }
+          }
+        }
+      }
+    }
+
+    // Re-resolve after auto-enabling
+    const finalFeatures = features.filter((f) => enabledFeatures.includes(f.id));
+
+    // Collect all imports
+    const allImports = [...template.imports];
+    for (const feat of finalFeatures) {
+      for (const imp of feat.imports) {
+        if (!allImports.includes(imp)) {
+          allImports.push(imp);
+        }
+      }
+    }
+
+    // Build import block
+    let importBlock = allImports
+      .map((imp) => `import "${imp}";`)
+      .join('\n');
+
+    // Build inheritance list
+    const baseInheritances = this.extractInheritances(template.baseCode);
+    const extraInheritances: string[] = [];
+    for (const feat of finalFeatures) {
+      for (const inh of feat.inheritances) {
+        if (!baseInheritances.includes(inh) && !extraInheritances.includes(inh)) {
+          extraInheritances.push(inh);
+        }
+      }
+    }
+
+    // Build constructor insertions
+    const constructorInserts = finalFeatures
+      .filter((f) => f.constructorCode)
+      .map((f) => `        ${f.constructorCode}`)
+      .join('\n');
+
+    // Build body insertions
+    const bodyInserts = finalFeatures
+      .map((f) => {
+        const lines = [
+          `\n    // ── ${f.name} ──`,
+          f.bodyCode,
+        ];
+        if (f.securityNotes) {
+          lines.splice(1, 0, `    // Security: ${f.securityNotes}`);
+        }
+        return lines.join('\n');
+      })
+      .join('\n');
+
+    // Build custom events
+    const selectedEvents = (template.customEvents || []).filter((e) =>
+      customEvents.includes(e.id),
+    );
+    const eventDecls = selectedEvents
+      .map((e) => {
+        const params = e.parameters
+          .map((p) => `${p.type}${p.indexed ? ' indexed' : ''} ${p.name}`)
+          .join(', ');
+        return `    event ${e.name}(${params});`;
+      })
+      .join('\n');
+
+    // License & pragma
+    const license = options.license || 'MIT';
+    const solcVersion = options.solcVersion || '^0.8.20';
+    const natspec = options.natspec !== false;
+
+    // Build the final code
+    let code = template.baseCode;
+
+    // Replace parameters
+    for (const [key, value] of Object.entries(parameters)) {
+      const regex = new RegExp(`{{${key}}}`, 'g');
+      code = code.replace(regex, String(value));
+    }
+
+    // Also fill feature parameters
+    for (const feat of finalFeatures) {
+      if (feat.parameters) {
+        for (const param of feat.parameters) {
+          const val = parameters[param.key];
+          if (val !== undefined) {
+            const regex = new RegExp(`{{${param.key}}}`, 'g');
+            code = code.replace(regex, String(val));
+          }
+        }
+      }
+    }
+
+    // Inject extra inheritances into contract declaration
+    if (extraInheritances.length > 0) {
+      const isPattern = /\bcontract\s+\w+\s+is\s+([^{]+)\{/;
+      const match = code.match(isPattern);
+      if (match) {
+        const newIs = `${match[1].trim()}, ${extraInheritances.join(', ')} {`;
+        code = code.replace(isPattern, `contract ${this.extractContractName(code)} is ${newIs}`);
+      }
+    }
+
+    // Inject constructor code before closing brace of constructor
+    if (constructorInserts) {
+      const constructorEnd = this.findConstructorEnd(code);
+      if (constructorEnd >= 0) {
+        code =
+          code.slice(0, constructorEnd) +
+          '\n' + constructorInserts + '\n    ' +
+          code.slice(constructorEnd);
+      }
+    }
+
+    // Inject body code before the last closing brace
+    const lastBrace = code.lastIndexOf('}');
+    if (lastBrace >= 0) {
+      let injection = '';
+      if (eventDecls) injection += '\n' + eventDecls + '\n';
+      if (bodyInserts) injection += bodyInserts + '\n';
+      code = code.slice(0, lastBrace) + injection + code.slice(lastBrace);
+    }
+
+    // Replace the import section in code
+    const importRegex = /import\s+"[^"]+";(\n)?/g;
+    const firstImport = code.indexOf('import ');
+    let lastImportEnd = 0;
+    let m: RegExpExecArray | null;
+    while ((m = importRegex.exec(code)) !== null) {
+      lastImportEnd = m.index + m[0].length;
+    }
+    if (firstImport >= 0 && lastImportEnd > 0) {
+      code = code.slice(0, firstImport) + importBlock + '\n' + code.slice(lastImportEnd);
+    }
+
+    // Replace license & pragma
+    code = code.replace(
+      /\/\/ SPDX-License-Identifier: \w+/,
+      `// SPDX-License-Identifier: ${license}`,
+    );
+    code = code.replace(
+      /pragma solidity [^;]+;/,
+      `pragma solidity ${solcVersion};`,
+    );
+
+    // Add NatSpec if enabled
+    if (natspec) {
+      const contractMatch = code.match(/contract\s+(\w+)/);
+      if (contractMatch) {
+        const natspecBlock = `/// @title ${contractMatch[1]}\n/// @notice Auto-generated by PromptChain\n/// @dev Generated with features: ${finalFeatures.map((f) => f.name).join(', ') || 'none'}\n`;
+        code = code.replace(
+          /contract\s+/,
+          natspecBlock + 'contract ',
+        );
+      }
+    }
+
+    // Add optimizer comment
+    if (options.optimizerRuns) {
+      const pragmaEnd = code.indexOf(';') + 1;
+      code =
+        code.slice(0, pragmaEnd) +
+        `\n// Optimizer: ${options.optimizerRuns} runs` +
+        code.slice(pragmaEnd);
+    }
+
+    return { code, imports: allImports, warnings };
+  }
+
+  private extractInheritances(code: string): string[] {
+    const match = code.match(/\bcontract\s+\w+\s+is\s+([^{]+)\{/);
+    if (!match) return [];
+    return match[1].split(',').map((s) => s.trim());
+  }
+
+  private extractContractName(code: string): string {
+    const match = code.match(/\bcontract\s+(\w+)/);
+    return match ? match[1] : 'Contract';
+  }
+
+  private findConstructorEnd(code: string): number {
+    const constructorStart = code.indexOf('constructor(');
+    if (constructorStart < 0) return -1;
+    let depth = 0;
+    let inBody = false;
+    for (let i = constructorStart; i < code.length; i++) {
+      if (code[i] === '{') {
+        depth++;
+        inBody = true;
+      }
+      if (code[i] === '}') {
+        depth--;
+        if (inBody && depth === 0) return i;
+      }
+    }
+    return -1;
   }
 
   /**

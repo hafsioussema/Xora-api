@@ -25,6 +25,15 @@ export class AICodeGenerationOrchestratorService {
    */
   async generateSmartContract(
     request: CodeGenerationRequest,
+    onProgress?: (event: {
+      step: 'iteration' | 'compilation';
+      status: 'start' | 'progress' | 'complete' | 'error';
+      message: string;
+      iteration?: number;
+      totalIterations?: number;
+      success?: boolean;
+      timestamp: number;
+    }) => void,
   ): Promise<CodeGenerationResponse> {
     const startTime = Date.now();
     const maxIterations = request.maxIterations || 3;
@@ -37,6 +46,20 @@ export class AICodeGenerationOrchestratorService {
 
     let blueprint: ContractBlueprint;
     let finalResponse: CodeGenerationResponse;
+
+    const emitProgress = (event: {
+      step: 'iteration' | 'compilation';
+      status: 'start' | 'progress' | 'complete' | 'error';
+      message: string;
+      iteration?: number;
+      totalIterations?: number;
+      success?: boolean;
+      timestamp: number;
+    }) => {
+      if (onProgress) {
+        onProgress(event);
+      }
+    };
 
     try {
       // Step 1: Generate initial blueprint
@@ -53,6 +76,15 @@ export class AICodeGenerationOrchestratorService {
       for (let i = 1; i <= maxIterations; i++) {
         this.logger.log(`\n━━━ Iteration ${i}/${maxIterations} ━━━`);
 
+        emitProgress({
+          step: 'iteration',
+          status: 'start',
+          message: `Iteration ${i} started`,
+          iteration: i,
+          totalIterations: maxIterations,
+          timestamp: Date.now(),
+        });
+
         // Generate Solidity code from blueprint
         const code = this.solidityGenerator.generateCode(blueprint);
         this.logger.log(`✅ Generated Solidity code (${code.length} chars)`);
@@ -68,6 +100,18 @@ export class AICodeGenerationOrchestratorService {
             ? `✅ Compilation successful`
             : `❌ Compilation failed`,
         );
+
+        emitProgress({
+          step: 'compilation',
+          status: 'complete',
+          message: compilation.success
+            ? `Compilation successful (iteration ${i})`
+            : `Compilation failed (iteration ${i})`,
+          iteration: i,
+          totalIterations: maxIterations,
+          success: compilation.success,
+          timestamp: Date.now(),
+        });
 
         // Record iteration
         const iteration: CodeGenerationIteration = {
@@ -92,6 +136,16 @@ export class AICodeGenerationOrchestratorService {
             totalIterations: i,
             generationTime: Date.now() - startTime,
           };
+
+          emitProgress({
+            step: 'iteration',
+            status: 'complete',
+            message: `Iteration ${i} complete`,
+            iteration: i,
+            totalIterations: maxIterations,
+            success: true,
+            timestamp: Date.now(),
+          });
 
           this.logger.log(`🎉 SUCCESS! Contract generated in ${i} iteration(s)`);
           return finalResponse;
@@ -131,6 +185,16 @@ export class AICodeGenerationOrchestratorService {
             this.logger.error(
               `❌ Failed to regenerate blueprint: ${error.message}`,
             );
+
+            emitProgress({
+              step: 'iteration',
+              status: 'error',
+              message: `Iteration ${i} failed to regenerate blueprint`,
+              iteration: i,
+              totalIterations: maxIterations,
+              success: false,
+              timestamp: Date.now(),
+            });
             break;
           }
         }
@@ -156,9 +220,26 @@ export class AICodeGenerationOrchestratorService {
       this.logger.warn(
         `⚠️ Failed to generate valid contract after ${iterations.length} iterations`,
       );
+
+      emitProgress({
+        step: 'iteration',
+        status: 'complete',
+        message: `Generation completed with failures after ${iterations.length} iterations`,
+        iteration: iterations.length,
+        totalIterations: maxIterations,
+        success: false,
+        timestamp: Date.now(),
+      });
       return finalResponse;
     } catch (error) {
       this.logger.error(`❌ Critical error in orchestration: ${error.message}`);
+
+      emitProgress({
+        step: 'iteration',
+        status: 'error',
+        message: `Orchestration error: ${error.message}`,
+        timestamp: Date.now(),
+      });
 
       return {
         success: false,

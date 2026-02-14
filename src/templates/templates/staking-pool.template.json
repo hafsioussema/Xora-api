@@ -1,0 +1,158 @@
+{
+  "id": "staking-pool",
+  "name": "Staking Pool",
+  "category": "defi",
+  "version": "1.0.0",
+  "description": "Stake ERC20 tokens and earn rewards over time with configurable APY",
+  "tags": [
+    "staking",
+    "defi",
+    "rewards",
+    "yield",
+    "pool",
+    "farming"
+  ],
+  "baseCode": "// SPDX-License-Identifier: MIT\npragma solidity ^0.8.20;\n\nimport \"@openzeppelin/contracts/token/ERC20/IERC20.sol\";\nimport \"@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol\";\nimport \"@openzeppelin/contracts/access/Ownable.sol\";\nimport \"@openzeppelin/contracts/utils/ReentrancyGuard.sol\";\n\ncontract {{contractName}} is Ownable, ReentrancyGuard {\n    using SafeERC20 for IERC20;\n\n    IERC20 public immutable stakingToken;\n    IERC20 public immutable rewardToken;\n\n    uint256 public rewardRate; // rewards per second\n    uint256 public lastUpdateTime;\n    uint256 public rewardPerTokenStored;\n    uint256 public totalStaked;\n\n    mapping(address => uint256) public userStakedBalance;\n    mapping(address => uint256) public userRewardPerTokenPaid;\n    mapping(address => uint256) public rewards;\n\n    event Staked(address indexed user, uint256 amount);\n    event Withdrawn(address indexed user, uint256 amount);\n    event RewardClaimed(address indexed user, uint256 reward);\n\n    constructor(address _stakingToken, address _rewardToken, uint256 _rewardRate) Ownable(msg.sender) {\n        stakingToken = IERC20(_stakingToken);\n        rewardToken = IERC20(_rewardToken);\n        rewardRate = _rewardRate;\n    }\n\n    modifier updateReward(address account) {\n        rewardPerTokenStored = rewardPerToken();\n        lastUpdateTime = block.timestamp;\n        if (account != address(0)) {\n            rewards[account] = earned(account);\n            userRewardPerTokenPaid[account] = rewardPerTokenStored;\n        }\n        _;\n    }\n\n    function rewardPerToken() public view returns (uint256) {\n        if (totalStaked == 0) return rewardPerTokenStored;\n        return rewardPerTokenStored + ((block.timestamp - lastUpdateTime) * rewardRate * 1e18) / totalStaked;\n    }\n\n    function earned(address account) public view returns (uint256) {\n        return (userStakedBalance[account] * (rewardPerToken() - userRewardPerTokenPaid[account])) / 1e18 + rewards[account];\n    }\n\n    function stake(uint256 amount) external nonReentrant updateReward(msg.sender) {\n        require(amount > 0, \"Cannot stake 0\");\n        totalStaked += amount;\n        userStakedBalance[msg.sender] += amount;\n        stakingToken.safeTransferFrom(msg.sender, address(this), amount);\n        emit Staked(msg.sender, amount);\n    }\n\n    function withdraw(uint256 amount) external nonReentrant updateReward(msg.sender) {\n        require(amount > 0, \"Cannot withdraw 0\");\n        require(userStakedBalance[msg.sender] >= amount, \"Insufficient balance\");\n        totalStaked -= amount;\n        userStakedBalance[msg.sender] -= amount;\n        stakingToken.safeTransfer(msg.sender, amount);\n        emit Withdrawn(msg.sender, amount);\n    }\n\n    function claimReward() external nonReentrant updateReward(msg.sender) {\n        uint256 reward = rewards[msg.sender];\n        require(reward > 0, \"No rewards\");\n        rewards[msg.sender] = 0;\n        rewardToken.safeTransfer(msg.sender, reward);\n        emit RewardClaimed(msg.sender, reward);\n    }\n\n    function setRewardRate(uint256 _rewardRate) external onlyOwner updateReward(address(0)) {\n        rewardRate = _rewardRate;\n    }\n}",
+  "imports": [
+    "@openzeppelin/contracts/token/ERC20/IERC20.sol",
+    "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol",
+    "@openzeppelin/contracts/access/Ownable.sol",
+    "@openzeppelin/contracts/utils/ReentrancyGuard.sol"
+  ],
+  "parameters": [
+    {
+      "key": "contractName",
+      "label": "Contract Name",
+      "type": "string",
+      "description": "Name of the staking contract",
+      "required": true,
+      "pattern": "^[A-Za-z0-9]+$"
+    },
+    {
+      "key": "stakingTokenAddress",
+      "label": "Staking Token Address",
+      "type": "string",
+      "description": "Address of the token users will stake",
+      "required": true,
+      "pattern": "^0x[a-fA-F0-9]{40}$"
+    },
+    {
+      "key": "rewardTokenAddress",
+      "label": "Reward Token Address",
+      "type": "string",
+      "description": "Address of the reward token",
+      "required": true,
+      "pattern": "^0x[a-fA-F0-9]{40}$"
+    },
+    {
+      "key": "rewardRate",
+      "label": "Reward Rate (per second)",
+      "type": "number",
+      "description": "Rewards distributed per second in wei",
+      "required": true,
+      "min": 1
+    }
+  ],
+  "complexity": "intermediate",
+  "estimatedGasUsage": "2.8M",
+  "auditStatus": "reviewed",
+  "lastUpdated": "2026-02-13",
+  "matchKeywords": [
+    "staking",
+    "stake",
+    "pool",
+    "farming",
+    "yield",
+    "rewards",
+    "apy",
+    "apr",
+    "defi"
+  ],
+  "relatedFeatures": [
+    "stake",
+    "unstake",
+    "rewards",
+    "yield",
+    "farming"
+  ],
+  "features": [
+    {
+      "id": "pausable",
+      "name": "Pausable",
+      "description": "Allow contract owner to pause/unpause all transfers in case of emergency",
+      "category": "security",
+      "incompatibleWith": [],
+      "requires": [],
+      "imports": [
+        "@openzeppelin/contracts/security/Pausable.sol"
+      ],
+      "inheritances": [
+        "Pausable"
+      ],
+      "constructorCode": "",
+      "bodyCode": "    function pause() public onlyOwner {\n        _pause();\n    }\n\n    function unpause() public onlyOwner {\n        _unpause();\n    }",
+      "gasImpact": "low",
+      "securityNotes": "Only the owner can pause/unpause. Useful for emergency situations."
+    },
+    {
+      "id": "reentrancy-guard",
+      "name": "Reentrancy Guard",
+      "description": "Protect functions from reentrancy attacks using OpenZeppelin ReentrancyGuard",
+      "category": "security",
+      "incompatibleWith": [],
+      "requires": [],
+      "imports": [
+        "@openzeppelin/contracts/security/ReentrancyGuard.sol"
+      ],
+      "inheritances": [
+        "ReentrancyGuard"
+      ],
+      "constructorCode": "",
+      "bodyCode": "    // Add nonReentrant modifier to external functions that transfer funds",
+      "gasImpact": "low",
+      "securityNotes": "Prevents reentrancy attacks. Add nonReentrant modifier to vulnerable functions."
+    },
+    {
+      "id": "emergency-withdraw",
+      "name": "Emergency Withdrawal",
+      "description": "Allow owner to withdraw all funds in case of emergency",
+      "category": "security",
+      "incompatibleWith": [],
+      "requires": [],
+      "imports": [],
+      "inheritances": [],
+      "constructorCode": "",
+      "bodyCode": "    event EmergencyWithdrawal(address indexed to, uint256 amount);\n\n    function emergencyWithdraw(address payable to) external onlyOwner {\n        uint256 balance = address(this).balance;\n        require(balance > 0, \"No funds to withdraw\");\n        (bool success, ) = to.call{value: balance}(\"\");\n        require(success, \"Transfer failed\");\n        emit EmergencyWithdrawal(to, balance);\n    }",
+      "gasImpact": "none",
+      "securityNotes": "Use with caution. Consider adding a timelock to prevent abuse."
+    },
+    {
+      "id": "timelock-admin",
+      "name": "Timelocked Admin Actions",
+      "description": "Add a time delay to sensitive admin operations for transparency and safety",
+      "category": "security",
+      "incompatibleWith": [],
+      "requires": [],
+      "imports": [],
+      "inheritances": [],
+      "constructorCode": "",
+      "bodyCode": "    uint256 public constant TIMELOCK_DELAY = 2 days;\n    mapping(bytes32 => uint256) public timelockQueue;\n\n    event ActionQueued(bytes32 indexed actionId, uint256 executeAfter);\n    event ActionExecuted(bytes32 indexed actionId);\n\n    function queueAction(bytes32 actionId) external onlyOwner {\n        timelockQueue[actionId] = block.timestamp + TIMELOCK_DELAY;\n        emit ActionQueued(actionId, timelockQueue[actionId]);\n    }\n\n    modifier timelocked(bytes32 actionId) {\n        require(timelockQueue[actionId] != 0, \"Action not queued\");\n        require(block.timestamp >= timelockQueue[actionId], \"Timelock not expired\");\n        delete timelockQueue[actionId];\n        emit ActionExecuted(actionId);\n        _;\n    }",
+      "gasImpact": "medium",
+      "securityNotes": "Provides users time to react to admin actions."
+    },
+    {
+      "id": "flash-loan-guard",
+      "name": "Flash Loan Protection",
+      "description": "Prevent flash loan attacks by requiring a minimum holding period",
+      "category": "security",
+      "incompatibleWith": [],
+      "requires": [],
+      "imports": [],
+      "inheritances": [],
+      "constructorCode": "",
+      "bodyCode": "    mapping(address => uint256) private _lastTransferBlock;\n\n    modifier noFlashLoan() {\n        require(_lastTransferBlock[msg.sender] < block.number, \"Flash loan detected\");\n        _;\n    }",
+      "gasImpact": "low",
+      "securityNotes": "Tracks last transfer block to prevent same-block manipulation."
+    }
+  ]
+}

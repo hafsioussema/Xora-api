@@ -4,7 +4,12 @@
   "category": "nft",
   "version": "1.0.0",
   "description": "Standard ERC721 NFT contract with minting and burning",
-  "tags": ["nft", "erc721", "collection", "digital-art"],
+  "tags": [
+    "nft",
+    "erc721",
+    "collection",
+    "digital-art"
+  ],
   "baseCode": "// SPDX-License-Identifier: MIT\npragma solidity ^0.8.0;\n\nimport \"@openzeppelin/contracts/token/ERC721/ERC721.sol\";\nimport \"@openzeppelin/contracts/token/ERC721/extensions/ERC721Burnable.sol\";\nimport \"@openzeppelin/contracts/access/Ownable.sol\";\nimport \"@openzeppelin/contracts/utils/Counters.sol\";\n\ncontract {{contractName}} is ERC721, ERC721Burnable, Ownable {\n    using Counters for Counters.Counter;\n    Counters.Counter private _tokenIdCounter;\n    string private _baseTokenURI;\n\n    constructor(string memory baseURI) ERC721(\"{{nftName}}\", \"{{nftSymbol}}\") {\n        _baseTokenURI = baseURI;\n    }\n\n    function mint(address to) public onlyOwner {\n        uint256 tokenId = _tokenIdCounter.current();\n        _tokenIdCounter.increment();\n        _safeMint(to, tokenId);\n    }\n\n    function _baseURI() internal view override returns (string memory) {\n        return _baseTokenURI;\n    }\n}",
   "imports": [
     "@openzeppelin/contracts/token/ERC721/ERC721.sol",
@@ -49,6 +54,183 @@
   "estimatedGasUsage": "2.1M",
   "auditStatus": "reviewed",
   "lastUpdated": "2026-02-12",
-  "matchKeywords": ["nft", "erc721", "collection", "digital", "art"],
-  "relatedFeatures": ["mint", "burn", "metadata"]
+  "matchKeywords": [
+    "nft",
+    "erc721",
+    "collection",
+    "digital",
+    "art"
+  ],
+  "relatedFeatures": [
+    "mint",
+    "burn",
+    "metadata"
+  ],
+  "features": [
+    {
+      "id": "pausable",
+      "name": "Pausable",
+      "description": "Allow contract owner to pause/unpause all transfers in case of emergency",
+      "category": "security",
+      "incompatibleWith": [],
+      "requires": [],
+      "imports": [
+        "@openzeppelin/contracts/security/Pausable.sol"
+      ],
+      "inheritances": [
+        "Pausable"
+      ],
+      "constructorCode": "",
+      "bodyCode": "    function pause() public onlyOwner {\n        _pause();\n    }\n\n    function unpause() public onlyOwner {\n        _unpause();\n    }",
+      "gasImpact": "low",
+      "securityNotes": "Only the owner can pause/unpause. Useful for emergency situations."
+    },
+    {
+      "id": "reentrancy-guard",
+      "name": "Reentrancy Guard",
+      "description": "Protect functions from reentrancy attacks using OpenZeppelin ReentrancyGuard",
+      "category": "security",
+      "incompatibleWith": [],
+      "requires": [],
+      "imports": [
+        "@openzeppelin/contracts/security/ReentrancyGuard.sol"
+      ],
+      "inheritances": [
+        "ReentrancyGuard"
+      ],
+      "constructorCode": "",
+      "bodyCode": "    // Add nonReentrant modifier to external functions that transfer funds",
+      "gasImpact": "low",
+      "securityNotes": "Prevents reentrancy attacks. Add nonReentrant modifier to vulnerable functions."
+    },
+    {
+      "id": "access-roles",
+      "name": "Role-Based Access Control",
+      "description": "Replace simple Ownable with granular role-based permissions (MINTER_ROLE, PAUSER_ROLE, etc.)",
+      "category": "access",
+      "incompatibleWith": [
+        "access-ownable2step"
+      ],
+      "requires": [],
+      "imports": [
+        "@openzeppelin/contracts/access/AccessControl.sol"
+      ],
+      "inheritances": [
+        "AccessControl"
+      ],
+      "constructorCode": "        _grantRole(DEFAULT_ADMIN_ROLE, msg.sender);",
+      "bodyCode": "    bytes32 public constant MINTER_ROLE = keccak256(\"MINTER_ROLE\");\n    bytes32 public constant PAUSER_ROLE = keccak256(\"PAUSER_ROLE\");\n    bytes32 public constant ADMIN_ROLE = keccak256(\"ADMIN_ROLE\");",
+      "gasImpact": "medium",
+      "securityNotes": "More flexible than Ownable. Each role can be granted/revoked independently."
+    },
+    {
+      "id": "access-ownable2step",
+      "name": "Two-Step Ownership Transfer",
+      "description": "Require new owner to accept ownership transfer, preventing accidental transfers to wrong address",
+      "category": "access",
+      "incompatibleWith": [
+        "access-roles"
+      ],
+      "requires": [],
+      "imports": [
+        "@openzeppelin/contracts/access/Ownable2Step.sol"
+      ],
+      "inheritances": [
+        "Ownable2Step"
+      ],
+      "constructorCode": "",
+      "bodyCode": "    // Ownership transfer is two-step: transferOwnership() then acceptOwnership()",
+      "gasImpact": "none",
+      "securityNotes": "Prevents accidental ownership loss. New owner must call acceptOwnership()."
+    },
+    {
+      "id": "enumerable",
+      "name": "Enumerable",
+      "description": "Track all tokens on-chain, enabling iteration over all minted tokens",
+      "category": "utility",
+      "incompatibleWith": [],
+      "requires": [],
+      "imports": [
+        "@openzeppelin/contracts/token/ERC721/extensions/ERC721Enumerable.sol"
+      ],
+      "inheritances": [
+        "ERC721Enumerable"
+      ],
+      "constructorCode": "",
+      "bodyCode": "    // Use tokenOfOwnerByIndex(owner, index) and tokenByIndex(index)",
+      "gasImpact": "high",
+      "securityNotes": "Increases gas cost per transfer. Use only when on-chain enumeration is needed."
+    },
+    {
+      "id": "royalty",
+      "name": "Royalties (ERC2981)",
+      "description": "Set creator royalties that marketplaces can automatically enforce on secondary sales",
+      "category": "utility",
+      "incompatibleWith": [],
+      "requires": [],
+      "imports": [
+        "@openzeppelin/contracts/token/common/ERC2981.sol"
+      ],
+      "inheritances": [
+        "ERC2981"
+      ],
+      "constructorCode": "",
+      "bodyCode": "    function setDefaultRoyalty(address receiver, uint96 feeNumerator) public onlyOwner {\n        _setDefaultRoyalty(receiver, feeNumerator);\n    }\n\n    function setTokenRoyalty(uint256 tokenId, address receiver, uint96 feeNumerator) public onlyOwner {\n        _setTokenRoyalty(tokenId, receiver, feeNumerator);\n    }",
+      "parameters": [
+        {
+          "key": "royaltyPercentage",
+          "label": "Royalty Percentage",
+          "type": "number",
+          "description": "Default royalty percentage (e.g., 5 for 5%)",
+          "required": true,
+          "min": 0,
+          "max": 50
+        }
+      ],
+      "gasImpact": "low",
+      "securityNotes": "Marketplaces must support ERC2981 for automatic royalty enforcement."
+    },
+    {
+      "id": "uri-storage",
+      "name": "Per-Token URI Storage",
+      "description": "Store unique metadata URIs per token instead of using a shared base URI",
+      "category": "utility",
+      "incompatibleWith": [],
+      "requires": [],
+      "imports": [
+        "@openzeppelin/contracts/token/ERC721/extensions/ERC721URIStorage.sol"
+      ],
+      "inheritances": [
+        "ERC721URIStorage"
+      ],
+      "constructorCode": "",
+      "bodyCode": "    // Use _setTokenURI(tokenId, uri) when minting to set per-token metadata",
+      "gasImpact": "medium",
+      "securityNotes": "Higher storage cost per token."
+    },
+    {
+      "id": "nft-max-supply",
+      "name": "Max Supply Cap",
+      "description": "Limit the total number of NFTs that can ever be minted",
+      "category": "security",
+      "incompatibleWith": [],
+      "requires": [],
+      "imports": [],
+      "inheritances": [],
+      "constructorCode": "",
+      "bodyCode": "    uint256 public constant MAX_SUPPLY = 10000;\n\n    modifier supplyCheck() {\n        require(totalSupply() < MAX_SUPPLY, \"Max supply reached\");\n        _;\n    }",
+      "parameters": [
+        {
+          "key": "maxSupply",
+          "label": "Maximum NFT Supply",
+          "type": "number",
+          "description": "Maximum number of NFTs that can be minted",
+          "required": true,
+          "min": 1
+        }
+      ],
+      "gasImpact": "low",
+      "securityNotes": "Guarantees collection scarcity."
+    }
+  ]
 }

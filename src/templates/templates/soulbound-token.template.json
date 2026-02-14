@@ -1,0 +1,130 @@
+{
+  "id": "soulbound-token",
+  "name": "Soulbound Token (SBT)",
+  "category": "nft",
+  "version": "1.0.0",
+  "description": "Non-transferable ERC721 token for on-chain identity, credentials, and reputation",
+  "tags": [
+    "soulbound",
+    "sbt",
+    "identity",
+    "credential",
+    "non-transferable",
+    "reputation"
+  ],
+  "baseCode": "// SPDX-License-Identifier: MIT\npragma solidity ^0.8.20;\n\nimport \"@openzeppelin/contracts/token/ERC721/ERC721.sol\";\nimport \"@openzeppelin/contracts/token/ERC721/extensions/ERC721URIStorage.sol\";\nimport \"@openzeppelin/contracts/access/AccessControl.sol\";\n\ncontract {{contractName}} is ERC721, ERC721URIStorage, AccessControl {\n    bytes32 public constant ISSUER_ROLE = keccak256(\"ISSUER_ROLE\");\n    uint256 private _nextTokenId;\n\n    struct Credential {\n        string credentialType;\n        uint256 issuedAt;\n        uint256 expiresAt;\n        bool revoked;\n    }\n\n    mapping(uint256 => Credential) public credentials;\n    mapping(address => uint256[]) public holderTokens;\n\n    event CredentialIssued(address indexed to, uint256 indexed tokenId, string credentialType);\n    event CredentialRevoked(uint256 indexed tokenId);\n\n    constructor() ERC721(\"{{sbtName}}\", \"{{sbtSymbol}}\") {\n        _grantRole(DEFAULT_ADMIN_ROLE, msg.sender);\n        _grantRole(ISSUER_ROLE, msg.sender);\n    }\n\n    function issueCredential(\n        address to,\n        string memory credentialType,\n        string memory uri,\n        uint256 validityDays\n    ) external onlyRole(ISSUER_ROLE) returns (uint256) {\n        uint256 tokenId = _nextTokenId++;\n        _safeMint(to, tokenId);\n        _setTokenURI(tokenId, uri);\n\n        credentials[tokenId] = Credential({\n            credentialType: credentialType,\n            issuedAt: block.timestamp,\n            expiresAt: validityDays > 0 ? block.timestamp + (validityDays * 1 days) : 0,\n            revoked: false\n        });\n\n        holderTokens[to].push(tokenId);\n        emit CredentialIssued(to, tokenId, credentialType);\n        return tokenId;\n    }\n\n    function revokeCredential(uint256 tokenId) external onlyRole(ISSUER_ROLE) {\n        require(_ownerOf(tokenId) != address(0), \"Token doesn't exist\");\n        credentials[tokenId].revoked = true;\n        emit CredentialRevoked(tokenId);\n    }\n\n    function isValid(uint256 tokenId) public view returns (bool) {\n        if (_ownerOf(tokenId) == address(0)) return false;\n        Credential memory cred = credentials[tokenId];\n        if (cred.revoked) return false;\n        if (cred.expiresAt > 0 && block.timestamp > cred.expiresAt) return false;\n        return true;\n    }\n\n    function getHolderCredentials(address holder) external view returns (uint256[] memory) {\n        return holderTokens[holder];\n    }\n\n    // Override transfer to make it soulbound (non-transferable)\n    function _update(address to, uint256 tokenId, address auth) internal override returns (address) {\n        address from = _ownerOf(tokenId);\n        // Allow minting (from == 0) and burning (to == 0), block transfers\n        require(from == address(0) || to == address(0), \"Soulbound: non-transferable\");\n        return super._update(to, tokenId, auth);\n    }\n\n    function burn(uint256 tokenId) external {\n        require(ownerOf(tokenId) == msg.sender, \"Not token owner\");\n        _burn(tokenId);\n    }\n\n    function tokenURI(uint256 tokenId) public view override(ERC721, ERC721URIStorage) returns (string memory) {\n        return super.tokenURI(tokenId);\n    }\n\n    function supportsInterface(bytes4 interfaceId) public view override(ERC721, ERC721URIStorage, AccessControl) returns (bool) {\n        return super.supportsInterface(interfaceId);\n    }\n}",
+  "imports": [
+    "@openzeppelin/contracts/token/ERC721/ERC721.sol",
+    "@openzeppelin/contracts/token/ERC721/extensions/ERC721URIStorage.sol",
+    "@openzeppelin/contracts/access/AccessControl.sol"
+  ],
+  "parameters": [
+    {
+      "key": "contractName",
+      "label": "Contract Name",
+      "type": "string",
+      "description": "Name of the SBT contract",
+      "required": true,
+      "pattern": "^[A-Za-z0-9]+$"
+    },
+    {
+      "key": "sbtName",
+      "label": "SBT Name",
+      "type": "string",
+      "description": "Human-readable name of the soulbound token",
+      "required": true
+    },
+    {
+      "key": "sbtSymbol",
+      "label": "SBT Symbol",
+      "type": "string",
+      "description": "Symbol (max 5 chars)",
+      "required": true,
+      "pattern": "^[A-Z0-9]{1,5}$"
+    }
+  ],
+  "complexity": "intermediate",
+  "estimatedGasUsage": "2.8M",
+  "auditStatus": "reviewed",
+  "lastUpdated": "2026-02-13",
+  "matchKeywords": [
+    "soulbound",
+    "sbt",
+    "identity",
+    "credential",
+    "reputation",
+    "non-transferable",
+    "certificate",
+    "badge"
+  ],
+  "relatedFeatures": [
+    "soulbound",
+    "credential",
+    "identity",
+    "non-transferable"
+  ],
+  "features": [
+    {
+      "id": "pausable",
+      "name": "Pausable",
+      "description": "Allow contract owner to pause/unpause all transfers in case of emergency",
+      "category": "security",
+      "incompatibleWith": [],
+      "requires": [],
+      "imports": [
+        "@openzeppelin/contracts/security/Pausable.sol"
+      ],
+      "inheritances": [
+        "Pausable"
+      ],
+      "constructorCode": "",
+      "bodyCode": "    function pause() public onlyOwner {\n        _pause();\n    }\n\n    function unpause() public onlyOwner {\n        _unpause();\n    }",
+      "gasImpact": "low",
+      "securityNotes": "Only the owner can pause/unpause. Useful for emergency situations."
+    },
+    {
+      "id": "access-roles",
+      "name": "Role-Based Access Control",
+      "description": "Replace simple Ownable with granular role-based permissions (MINTER_ROLE, PAUSER_ROLE, etc.)",
+      "category": "access",
+      "incompatibleWith": [
+        "access-ownable2step"
+      ],
+      "requires": [],
+      "imports": [
+        "@openzeppelin/contracts/access/AccessControl.sol"
+      ],
+      "inheritances": [
+        "AccessControl"
+      ],
+      "constructorCode": "        _grantRole(DEFAULT_ADMIN_ROLE, msg.sender);",
+      "bodyCode": "    bytes32 public constant MINTER_ROLE = keccak256(\"MINTER_ROLE\");\n    bytes32 public constant PAUSER_ROLE = keccak256(\"PAUSER_ROLE\");\n    bytes32 public constant ADMIN_ROLE = keccak256(\"ADMIN_ROLE\");",
+      "gasImpact": "medium",
+      "securityNotes": "More flexible than Ownable. Each role can be granted/revoked independently."
+    },
+    {
+      "id": "nft-max-supply",
+      "name": "Max Supply Cap",
+      "description": "Limit the total number of NFTs that can ever be minted",
+      "category": "security",
+      "incompatibleWith": [],
+      "requires": [],
+      "imports": [],
+      "inheritances": [],
+      "constructorCode": "",
+      "bodyCode": "    uint256 public constant MAX_SUPPLY = 10000;\n\n    modifier supplyCheck() {\n        require(totalSupply() < MAX_SUPPLY, \"Max supply reached\");\n        _;\n    }",
+      "parameters": [
+        {
+          "key": "maxSupply",
+          "label": "Maximum NFT Supply",
+          "type": "number",
+          "description": "Maximum number of NFTs that can be minted",
+          "required": true,
+          "min": 1
+        }
+      ],
+      "gasImpact": "low",
+      "securityNotes": "Guarantees collection scarcity."
+    }
+  ]
+}

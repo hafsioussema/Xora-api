@@ -1,0 +1,125 @@
+{
+  "id": "escrow",
+  "name": "Escrow Contract",
+  "category": "other",
+  "version": "1.0.0",
+  "description": "Trustless escrow service with buyer/seller deposit, dispute resolution, and arbiter support",
+  "tags": [
+    "escrow",
+    "payment",
+    "trust",
+    "dispute",
+    "arbiter",
+    "safe"
+  ],
+  "baseCode": "// SPDX-License-Identifier: MIT\npragma solidity ^0.8.20;\n\nimport \"@openzeppelin/contracts/utils/ReentrancyGuard.sol\";\n\ncontract {{contractName}} is ReentrancyGuard {\n    enum EscrowState { Created, Funded, Delivered, Disputed, Resolved, Cancelled }\n\n    struct Escrow {\n        address buyer;\n        address seller;\n        uint256 amount;\n        EscrowState state;\n        uint256 createdAt;\n        uint256 deadline;\n        string description;\n    }\n\n    address public arbiter;\n    uint256 public arbiterFeeBps = {{arbiterFeeBps}};\n    uint256 public constant BPS = 10000;\n    uint256 private _nextEscrowId;\n\n    mapping(uint256 => Escrow) public escrows;\n\n    event EscrowCreated(uint256 indexed id, address buyer, address seller, uint256 amount);\n    event EscrowFunded(uint256 indexed id);\n    event DeliveryConfirmed(uint256 indexed id);\n    event DisputeRaised(uint256 indexed id);\n    event DisputeResolved(uint256 indexed id, address winner);\n    event EscrowCancelled(uint256 indexed id);\n\n    constructor(address _arbiter) {\n        arbiter = _arbiter;\n    }\n\n    function createEscrow(\n        address seller,\n        uint256 deadlineDays,\n        string calldata description\n    ) external payable nonReentrant returns (uint256) {\n        require(msg.value > 0, \"Must send ETH\");\n        require(seller != address(0) && seller != msg.sender, \"Invalid seller\");\n\n        uint256 id = _nextEscrowId++;\n        escrows[id] = Escrow({\n            buyer: msg.sender,\n            seller: seller,\n            amount: msg.value,\n            state: EscrowState.Funded,\n            createdAt: block.timestamp,\n            deadline: block.timestamp + (deadlineDays * 1 days),\n            description: description\n        });\n\n        emit EscrowCreated(id, msg.sender, seller, msg.value);\n        emit EscrowFunded(id);\n        return id;\n    }\n\n    function confirmDelivery(uint256 id) external nonReentrant {\n        Escrow storage esc = escrows[id];\n        require(msg.sender == esc.buyer, \"Not buyer\");\n        require(esc.state == EscrowState.Funded, \"Invalid state\");\n\n        esc.state = EscrowState.Delivered;\n\n        uint256 fee = (esc.amount * arbiterFeeBps) / BPS;\n        uint256 sellerAmount = esc.amount - fee;\n\n        (bool s1, ) = payable(esc.seller).call{value: sellerAmount}(\"\");\n        require(s1, \"Seller payment failed\");\n\n        if (fee > 0) {\n            (bool s2, ) = payable(arbiter).call{value: fee}(\"\");\n            require(s2, \"Arbiter payment failed\");\n        }\n\n        emit DeliveryConfirmed(id);\n    }\n\n    function raiseDispute(uint256 id) external {\n        Escrow storage esc = escrows[id];\n        require(msg.sender == esc.buyer || msg.sender == esc.seller, \"Not party\");\n        require(esc.state == EscrowState.Funded, \"Invalid state\");\n\n        esc.state = EscrowState.Disputed;\n        emit DisputeRaised(id);\n    }\n\n    function resolveDispute(uint256 id, bool favorBuyer) external nonReentrant {\n        require(msg.sender == arbiter, \"Not arbiter\");\n        Escrow storage esc = escrows[id];\n        require(esc.state == EscrowState.Disputed, \"Not disputed\");\n\n        esc.state = EscrowState.Resolved;\n\n        uint256 fee = (esc.amount * arbiterFeeBps) / BPS;\n        uint256 remaining = esc.amount - fee;\n\n        address winner = favorBuyer ? esc.buyer : esc.seller;\n\n        (bool s1, ) = payable(winner).call{value: remaining}(\"\");\n        require(s1, \"Winner payment failed\");\n\n        (bool s2, ) = payable(arbiter).call{value: fee}(\"\");\n        require(s2, \"Fee payment failed\");\n\n        emit DisputeResolved(id, winner);\n    }\n\n    function cancelEscrow(uint256 id) external nonReentrant {\n        Escrow storage esc = escrows[id];\n        require(msg.sender == esc.buyer, \"Not buyer\");\n        require(esc.state == EscrowState.Funded, \"Invalid state\");\n        require(block.timestamp > esc.deadline, \"Deadline not passed\");\n\n        esc.state = EscrowState.Cancelled;\n\n        (bool success, ) = payable(esc.buyer).call{value: esc.amount}(\"\");\n        require(success, \"Refund failed\");\n\n        emit EscrowCancelled(id);\n    }\n\n    function getEscrowState(uint256 id) external view returns (EscrowState) {\n        return escrows[id].state;\n    }\n}",
+  "imports": [
+    "@openzeppelin/contracts/utils/ReentrancyGuard.sol"
+  ],
+  "parameters": [
+    {
+      "key": "contractName",
+      "label": "Contract Name",
+      "type": "string",
+      "description": "Name of the escrow contract",
+      "required": true,
+      "pattern": "^[A-Za-z0-9]+$"
+    },
+    {
+      "key": "arbiterFeeBps",
+      "label": "Arbiter Fee (bps)",
+      "type": "number",
+      "description": "Arbiter fee in basis points (100 = 1%)",
+      "required": true,
+      "min": 0,
+      "max": 1000,
+      "defaultValue": 100
+    }
+  ],
+  "complexity": "intermediate",
+  "estimatedGasUsage": "2.5M",
+  "auditStatus": "reviewed",
+  "lastUpdated": "2026-02-13",
+  "matchKeywords": [
+    "escrow",
+    "trust",
+    "dispute",
+    "arbiter",
+    "safe",
+    "payment",
+    "hold",
+    "release"
+  ],
+  "relatedFeatures": [
+    "escrow",
+    "dispute",
+    "release",
+    "refund"
+  ],
+  "features": [
+    {
+      "id": "pausable",
+      "name": "Pausable",
+      "description": "Allow contract owner to pause/unpause all transfers in case of emergency",
+      "category": "security",
+      "incompatibleWith": [],
+      "requires": [],
+      "imports": [
+        "@openzeppelin/contracts/security/Pausable.sol"
+      ],
+      "inheritances": [
+        "Pausable"
+      ],
+      "constructorCode": "",
+      "bodyCode": "    function pause() public onlyOwner {\n        _pause();\n    }\n\n    function unpause() public onlyOwner {\n        _unpause();\n    }",
+      "gasImpact": "low",
+      "securityNotes": "Only the owner can pause/unpause. Useful for emergency situations."
+    },
+    {
+      "id": "reentrancy-guard",
+      "name": "Reentrancy Guard",
+      "description": "Protect functions from reentrancy attacks using OpenZeppelin ReentrancyGuard",
+      "category": "security",
+      "incompatibleWith": [],
+      "requires": [],
+      "imports": [
+        "@openzeppelin/contracts/security/ReentrancyGuard.sol"
+      ],
+      "inheritances": [
+        "ReentrancyGuard"
+      ],
+      "constructorCode": "",
+      "bodyCode": "    // Add nonReentrant modifier to external functions that transfer funds",
+      "gasImpact": "low",
+      "securityNotes": "Prevents reentrancy attacks. Add nonReentrant modifier to vulnerable functions."
+    },
+    {
+      "id": "emergency-withdraw",
+      "name": "Emergency Withdrawal",
+      "description": "Allow owner to withdraw all funds in case of emergency",
+      "category": "security",
+      "incompatibleWith": [],
+      "requires": [],
+      "imports": [],
+      "inheritances": [],
+      "constructorCode": "",
+      "bodyCode": "    event EmergencyWithdrawal(address indexed to, uint256 amount);\n\n    function emergencyWithdraw(address payable to) external onlyOwner {\n        uint256 balance = address(this).balance;\n        require(balance > 0, \"No funds to withdraw\");\n        (bool success, ) = to.call{value: balance}(\"\");\n        require(success, \"Transfer failed\");\n        emit EmergencyWithdrawal(to, balance);\n    }",
+      "gasImpact": "none",
+      "securityNotes": "Use with caution. Consider adding a timelock to prevent abuse."
+    },
+    {
+      "id": "timelock-admin",
+      "name": "Timelocked Admin Actions",
+      "description": "Add a time delay to sensitive admin operations for transparency and safety",
+      "category": "security",
+      "incompatibleWith": [],
+      "requires": [],
+      "imports": [],
+      "inheritances": [],
+      "constructorCode": "",
+      "bodyCode": "    uint256 public constant TIMELOCK_DELAY = 2 days;\n    mapping(bytes32 => uint256) public timelockQueue;\n\n    event ActionQueued(bytes32 indexed actionId, uint256 executeAfter);\n    event ActionExecuted(bytes32 indexed actionId);\n\n    function queueAction(bytes32 actionId) external onlyOwner {\n        timelockQueue[actionId] = block.timestamp + TIMELOCK_DELAY;\n        emit ActionQueued(actionId, timelockQueue[actionId]);\n    }\n\n    modifier timelocked(bytes32 actionId) {\n        require(timelockQueue[actionId] != 0, \"Action not queued\");\n        require(block.timestamp >= timelockQueue[actionId], \"Timelock not expired\");\n        delete timelockQueue[actionId];\n        emit ActionExecuted(actionId);\n        _;\n    }",
+      "gasImpact": "medium",
+      "securityNotes": "Provides users time to react to admin actions."
+    }
+  ]
+}

@@ -1,0 +1,118 @@
+{
+  "id": "subscription",
+  "name": "Subscription Service",
+  "category": "other",
+  "version": "1.0.0",
+  "description": "On-chain subscription contract with recurring payments, plan management, and access gating",
+  "tags": [
+    "subscription",
+    "recurring",
+    "payment",
+    "saas",
+    "membership",
+    "access"
+  ],
+  "baseCode": "// SPDX-License-Identifier: MIT\npragma solidity ^0.8.20;\n\nimport \"@openzeppelin/contracts/token/ERC20/IERC20.sol\";\nimport \"@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol\";\nimport \"@openzeppelin/contracts/access/Ownable.sol\";\nimport \"@openzeppelin/contracts/utils/ReentrancyGuard.sol\";\n\ncontract {{contractName}} is Ownable, ReentrancyGuard {\n    using SafeERC20 for IERC20;\n\n    struct Plan {\n        uint256 price;\n        uint256 duration;\n        bool active;\n        string name;\n    }\n\n    struct Subscription {\n        uint256 planId;\n        uint256 startTime;\n        uint256 endTime;\n        bool autoRenew;\n    }\n\n    IERC20 public paymentToken;\n    uint256 private _nextPlanId;\n\n    mapping(uint256 => Plan) public plans;\n    mapping(address => Subscription) public subscriptions;\n\n    event PlanCreated(uint256 indexed planId, string name, uint256 price, uint256 duration);\n    event Subscribed(address indexed user, uint256 planId, uint256 endTime);\n    event Renewed(address indexed user, uint256 planId, uint256 newEndTime);\n    event Cancelled(address indexed user);\n\n    constructor(address _paymentToken) Ownable(msg.sender) {\n        paymentToken = IERC20(_paymentToken);\n    }\n\n    function createPlan(string calldata name, uint256 price, uint256 durationDays) external onlyOwner returns (uint256) {\n        uint256 planId = _nextPlanId++;\n        plans[planId] = Plan({\n            price: price,\n            duration: durationDays * 1 days,\n            active: true,\n            name: name\n        });\n        emit PlanCreated(planId, name, price, durationDays);\n        return planId;\n    }\n\n    function subscribe(uint256 planId, bool autoRenew) external nonReentrant {\n        Plan memory plan = plans[planId];\n        require(plan.active, \"Plan not active\");\n\n        paymentToken.safeTransferFrom(msg.sender, address(this), plan.price);\n\n        uint256 startTime = block.timestamp;\n        if (subscriptions[msg.sender].endTime > block.timestamp) {\n            startTime = subscriptions[msg.sender].endTime;\n        }\n\n        subscriptions[msg.sender] = Subscription({\n            planId: planId,\n            startTime: startTime,\n            endTime: startTime + plan.duration,\n            autoRenew: autoRenew\n        });\n\n        emit Subscribed(msg.sender, planId, subscriptions[msg.sender].endTime);\n    }\n\n    function renew(address user) external nonReentrant {\n        Subscription storage sub = subscriptions[user];\n        require(sub.autoRenew, \"Auto-renew disabled\");\n        require(sub.endTime <= block.timestamp, \"Still active\");\n\n        Plan memory plan = plans[sub.planId];\n        require(plan.active, \"Plan deactivated\");\n\n        paymentToken.safeTransferFrom(user, address(this), plan.price);\n\n        sub.startTime = block.timestamp;\n        sub.endTime = block.timestamp + plan.duration;\n\n        emit Renewed(user, sub.planId, sub.endTime);\n    }\n\n    function cancelAutoRenew() external {\n        subscriptions[msg.sender].autoRenew = false;\n        emit Cancelled(msg.sender);\n    }\n\n    function isActive(address user) public view returns (bool) {\n        return subscriptions[user].endTime > block.timestamp;\n    }\n\n    function togglePlan(uint256 planId) external onlyOwner {\n        plans[planId].active = !plans[planId].active;\n    }\n\n    function withdrawRevenue() external onlyOwner {\n        uint256 balance = paymentToken.balanceOf(address(this));\n        paymentToken.safeTransfer(owner(), balance);\n    }\n\n    modifier onlyActiveSubscriber() {\n        require(isActive(msg.sender), \"No active subscription\");\n        _;\n    }\n\n    function getRemainingTime(address user) external view returns (uint256) {\n        if (!isActive(user)) return 0;\n        return subscriptions[user].endTime - block.timestamp;\n    }\n}",
+  "imports": [
+    "@openzeppelin/contracts/token/ERC20/IERC20.sol",
+    "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol",
+    "@openzeppelin/contracts/access/Ownable.sol",
+    "@openzeppelin/contracts/utils/ReentrancyGuard.sol"
+  ],
+  "parameters": [
+    {
+      "key": "contractName",
+      "label": "Contract Name",
+      "type": "string",
+      "description": "Name of the subscription contract",
+      "required": true,
+      "pattern": "^[A-Za-z0-9]+$"
+    }
+  ],
+  "complexity": "intermediate",
+  "estimatedGasUsage": "2.5M",
+  "auditStatus": "reviewed",
+  "lastUpdated": "2026-02-13",
+  "matchKeywords": [
+    "subscription",
+    "recurring",
+    "payment",
+    "saas",
+    "membership",
+    "access",
+    "plan",
+    "renew"
+  ],
+  "relatedFeatures": [
+    "subscribe",
+    "renew",
+    "cancel",
+    "access gate"
+  ],
+  "features": [
+    {
+      "id": "pausable",
+      "name": "Pausable",
+      "description": "Allow contract owner to pause/unpause all transfers in case of emergency",
+      "category": "security",
+      "incompatibleWith": [],
+      "requires": [],
+      "imports": [
+        "@openzeppelin/contracts/security/Pausable.sol"
+      ],
+      "inheritances": [
+        "Pausable"
+      ],
+      "constructorCode": "",
+      "bodyCode": "    function pause() public onlyOwner {\n        _pause();\n    }\n\n    function unpause() public onlyOwner {\n        _unpause();\n    }",
+      "gasImpact": "low",
+      "securityNotes": "Only the owner can pause/unpause. Useful for emergency situations."
+    },
+    {
+      "id": "reentrancy-guard",
+      "name": "Reentrancy Guard",
+      "description": "Protect functions from reentrancy attacks using OpenZeppelin ReentrancyGuard",
+      "category": "security",
+      "incompatibleWith": [],
+      "requires": [],
+      "imports": [
+        "@openzeppelin/contracts/security/ReentrancyGuard.sol"
+      ],
+      "inheritances": [
+        "ReentrancyGuard"
+      ],
+      "constructorCode": "",
+      "bodyCode": "    // Add nonReentrant modifier to external functions that transfer funds",
+      "gasImpact": "low",
+      "securityNotes": "Prevents reentrancy attacks. Add nonReentrant modifier to vulnerable functions."
+    },
+    {
+      "id": "emergency-withdraw",
+      "name": "Emergency Withdrawal",
+      "description": "Allow owner to withdraw all funds in case of emergency",
+      "category": "security",
+      "incompatibleWith": [],
+      "requires": [],
+      "imports": [],
+      "inheritances": [],
+      "constructorCode": "",
+      "bodyCode": "    event EmergencyWithdrawal(address indexed to, uint256 amount);\n\n    function emergencyWithdraw(address payable to) external onlyOwner {\n        uint256 balance = address(this).balance;\n        require(balance > 0, \"No funds to withdraw\");\n        (bool success, ) = to.call{value: balance}(\"\");\n        require(success, \"Transfer failed\");\n        emit EmergencyWithdrawal(to, balance);\n    }",
+      "gasImpact": "none",
+      "securityNotes": "Use with caution. Consider adding a timelock to prevent abuse."
+    },
+    {
+      "id": "blacklist",
+      "name": "Address Blacklist",
+      "description": "Block specific addresses from sending or receiving tokens (compliance/security)",
+      "category": "compliance",
+      "incompatibleWith": [],
+      "requires": [],
+      "imports": [],
+      "inheritances": [],
+      "constructorCode": "",
+      "bodyCode": "    mapping(address => bool) private _blacklisted;\n\n    event AddressBlacklisted(address indexed account);\n    event AddressUnblacklisted(address indexed account);\n\n    modifier notBlacklisted(address account) {\n        require(!_blacklisted[account], \"Address is blacklisted\");\n        _;\n    }\n\n    function blacklist(address account) external onlyOwner {\n        _blacklisted[account] = true;\n        emit AddressBlacklisted(account);\n    }\n\n    function unblacklist(address account) external onlyOwner {\n        _blacklisted[account] = false;\n        emit AddressUnblacklisted(account);\n    }\n\n    function isBlacklisted(address account) public view returns (bool) {\n        return _blacklisted[account];\n    }",
+      "gasImpact": "medium",
+      "securityNotes": "Required for compliance in some jurisdictions."
+    }
+  ]
+}

@@ -1,0 +1,135 @@
+{
+  "id": "lottery",
+  "name": "On-Chain Lottery",
+  "category": "other",
+  "version": "1.0.0",
+  "description": "Decentralized lottery with random winner selection, ticket purchasing, and prize distribution",
+  "tags": [
+    "lottery",
+    "random",
+    "prize",
+    "ticket",
+    "raffle",
+    "game"
+  ],
+  "baseCode": "// SPDX-License-Identifier: MIT\npragma solidity ^0.8.20;\n\nimport \"@openzeppelin/contracts/access/Ownable.sol\";\nimport \"@openzeppelin/contracts/utils/ReentrancyGuard.sol\";\n\ncontract {{contractName}} is Ownable, ReentrancyGuard {\n    enum LotteryState { Open, Drawing, Closed }\n\n    uint256 public ticketPrice = {{ticketPrice}} ether;\n    uint256 public maxTicketsPerPlayer = {{maxTickets}};\n    uint256 public platformFeeBps = 500; // 5%\n    uint256 public constant BPS = 10000;\n\n    uint256 public currentRound;\n\n    struct Round {\n        address[] players;\n        uint256 prizePool;\n        address winner;\n        LotteryState state;\n        uint256 startTime;\n        uint256 endTime;\n    }\n\n    mapping(uint256 => Round) public rounds;\n    mapping(uint256 => mapping(address => uint256)) public ticketCount;\n\n    event TicketPurchased(uint256 indexed round, address indexed player, uint256 numTickets);\n    event WinnerSelected(uint256 indexed round, address indexed winner, uint256 prize);\n    event NewRound(uint256 indexed round);\n\n    constructor() Ownable(msg.sender) {\n        _startNewRound();\n    }\n\n    function buyTickets(uint256 numTickets) external payable nonReentrant {\n        Round storage round = rounds[currentRound];\n        require(round.state == LotteryState.Open, \"Not open\");\n        require(numTickets > 0, \"Buy at least 1\");\n        require(ticketCount[currentRound][msg.sender] + numTickets <= maxTicketsPerPlayer, \"Too many tickets\");\n        require(msg.value >= ticketPrice * numTickets, \"Insufficient payment\");\n\n        ticketCount[currentRound][msg.sender] += numTickets;\n        round.prizePool += msg.value;\n\n        for (uint256 i = 0; i < numTickets; i++) {\n            round.players.push(msg.sender);\n        }\n\n        emit TicketPurchased(currentRound, msg.sender, numTickets);\n    }\n\n    function drawWinner() external onlyOwner nonReentrant {\n        Round storage round = rounds[currentRound];\n        require(round.state == LotteryState.Open, \"Not open\");\n        require(round.players.length >= 2, \"Need at least 2 players\");\n\n        round.state = LotteryState.Drawing;\n\n        // Pseudo-random (use Chainlink VRF in production)\n        uint256 randomIndex = uint256(\n            keccak256(abi.encodePacked(block.timestamp, block.prevrandao, round.players.length))\n        ) % round.players.length;\n\n        address winner = round.players[randomIndex];\n        round.winner = winner;\n        round.state = LotteryState.Closed;\n        round.endTime = block.timestamp;\n\n        uint256 fee = (round.prizePool * platformFeeBps) / BPS;\n        uint256 prize = round.prizePool - fee;\n\n        (bool s1, ) = payable(winner).call{value: prize}(\"\");\n        require(s1, \"Prize transfer failed\");\n\n        (bool s2, ) = payable(owner()).call{value: fee}(\"\");\n        require(s2, \"Fee transfer failed\");\n\n        emit WinnerSelected(currentRound, winner, prize);\n\n        _startNewRound();\n    }\n\n    function _startNewRound() private {\n        currentRound++;\n        rounds[currentRound].state = LotteryState.Open;\n        rounds[currentRound].startTime = block.timestamp;\n        emit NewRound(currentRound);\n    }\n\n    function setTicketPrice(uint256 _price) external onlyOwner {\n        ticketPrice = _price;\n    }\n\n    function getCurrentPrizePool() external view returns (uint256) {\n        return rounds[currentRound].prizePool;\n    }\n\n    function getPlayerCount() external view returns (uint256) {\n        return rounds[currentRound].players.length;\n    }\n\n    function getRoundInfo(uint256 roundId) external view returns (\n        uint256 prizePool, address winner, uint256 playerCount, LotteryState state\n    ) {\n        Round storage r = rounds[roundId];\n        return (r.prizePool, r.winner, r.players.length, r.state);\n    }\n}",
+  "imports": [
+    "@openzeppelin/contracts/access/Ownable.sol",
+    "@openzeppelin/contracts/utils/ReentrancyGuard.sol"
+  ],
+  "parameters": [
+    {
+      "key": "contractName",
+      "label": "Contract Name",
+      "type": "string",
+      "description": "Name of the lottery contract",
+      "required": true,
+      "pattern": "^[A-Za-z0-9]+$"
+    },
+    {
+      "key": "ticketPrice",
+      "label": "Ticket Price (ETH)",
+      "type": "number",
+      "description": "Price per lottery ticket in ETH",
+      "required": true,
+      "min": 0,
+      "defaultValue": 0.01
+    },
+    {
+      "key": "maxTickets",
+      "label": "Max Tickets Per Player",
+      "type": "number",
+      "description": "Maximum tickets one player can buy",
+      "required": true,
+      "min": 1,
+      "defaultValue": 10
+    }
+  ],
+  "complexity": "intermediate",
+  "estimatedGasUsage": "2.5M",
+  "auditStatus": "pending",
+  "lastUpdated": "2026-02-13",
+  "matchKeywords": [
+    "lottery",
+    "raffle",
+    "random",
+    "prize",
+    "ticket",
+    "game",
+    "draw",
+    "winner",
+    "gambling"
+  ],
+  "relatedFeatures": [
+    "lottery",
+    "random",
+    "prize",
+    "ticket"
+  ],
+  "features": [
+    {
+      "id": "pausable",
+      "name": "Pausable",
+      "description": "Allow contract owner to pause/unpause all transfers in case of emergency",
+      "category": "security",
+      "incompatibleWith": [],
+      "requires": [],
+      "imports": [
+        "@openzeppelin/contracts/security/Pausable.sol"
+      ],
+      "inheritances": [
+        "Pausable"
+      ],
+      "constructorCode": "",
+      "bodyCode": "    function pause() public onlyOwner {\n        _pause();\n    }\n\n    function unpause() public onlyOwner {\n        _unpause();\n    }",
+      "gasImpact": "low",
+      "securityNotes": "Only the owner can pause/unpause. Useful for emergency situations."
+    },
+    {
+      "id": "reentrancy-guard",
+      "name": "Reentrancy Guard",
+      "description": "Protect functions from reentrancy attacks using OpenZeppelin ReentrancyGuard",
+      "category": "security",
+      "incompatibleWith": [],
+      "requires": [],
+      "imports": [
+        "@openzeppelin/contracts/security/ReentrancyGuard.sol"
+      ],
+      "inheritances": [
+        "ReentrancyGuard"
+      ],
+      "constructorCode": "",
+      "bodyCode": "    // Add nonReentrant modifier to external functions that transfer funds",
+      "gasImpact": "low",
+      "securityNotes": "Prevents reentrancy attacks. Add nonReentrant modifier to vulnerable functions."
+    },
+    {
+      "id": "emergency-withdraw",
+      "name": "Emergency Withdrawal",
+      "description": "Allow owner to withdraw all funds in case of emergency",
+      "category": "security",
+      "incompatibleWith": [],
+      "requires": [],
+      "imports": [],
+      "inheritances": [],
+      "constructorCode": "",
+      "bodyCode": "    event EmergencyWithdrawal(address indexed to, uint256 amount);\n\n    function emergencyWithdraw(address payable to) external onlyOwner {\n        uint256 balance = address(this).balance;\n        require(balance > 0, \"No funds to withdraw\");\n        (bool success, ) = to.call{value: balance}(\"\");\n        require(success, \"Transfer failed\");\n        emit EmergencyWithdrawal(to, balance);\n    }",
+      "gasImpact": "none",
+      "securityNotes": "Use with caution. Consider adding a timelock to prevent abuse."
+    },
+    {
+      "id": "blacklist",
+      "name": "Address Blacklist",
+      "description": "Block specific addresses from sending or receiving tokens (compliance/security)",
+      "category": "compliance",
+      "incompatibleWith": [],
+      "requires": [],
+      "imports": [],
+      "inheritances": [],
+      "constructorCode": "",
+      "bodyCode": "    mapping(address => bool) private _blacklisted;\n\n    event AddressBlacklisted(address indexed account);\n    event AddressUnblacklisted(address indexed account);\n\n    modifier notBlacklisted(address account) {\n        require(!_blacklisted[account], \"Address is blacklisted\");\n        _;\n    }\n\n    function blacklist(address account) external onlyOwner {\n        _blacklisted[account] = true;\n        emit AddressBlacklisted(account);\n    }\n\n    function unblacklist(address account) external onlyOwner {\n        _blacklisted[account] = false;\n        emit AddressUnblacklisted(account);\n    }\n\n    function isBlacklisted(address account) public view returns (bool) {\n        return _blacklisted[account];\n    }",
+      "gasImpact": "medium",
+      "securityNotes": "Required for compliance in some jurisdictions."
+    }
+  ]
+}

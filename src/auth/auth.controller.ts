@@ -215,11 +215,11 @@ export class AuthController {
   @Get('web3/nonce')
   @ApiOperation({
     summary: 'Générer un nonce pour l\'authentification Web3',
-    description: 'Flux login Web3 (sans mot de passe). Retourne un nonce unique à signer avec le wallet Ethereum (SIWE/EIP-4361). IMPORTANT: Le wallet doit déjà être lié à un compte existant.',
+    description: 'Flux login Web3 (sans mot de passe). Retourne un nonce unique à signer avec le wallet Hedera (SIWE/EIP-4361). IMPORTANT: Le wallet doit déjà être lié à un compte existant.',
   })
   @ApiQuery({
     name: 'walletAddress',
-    description: 'Adresse du wallet Ethereum',
+    description: 'Adresse du wallet Hedera',
     example: '0x742d35Cc6634C0532925a3b844Bc9e7595f0bEb',
     required: true,
   })
@@ -261,7 +261,7 @@ export class AuthController {
       example1: {
         summary: 'Exemple de vérification Web3',
         value: {
-          message: 'localhost wants you to sign in with your Ethereum account:\n0x742d35Cc6634C0532925a3b844Bc9e7595f0bEb\n\nSign in with Ethereum to the app.\n\nURI: http://localhost:3000\nVersion: 1\nChain ID: 1\nNonce: a1b2c3d4e5f6g7h8i9j0\nIssued At: 2024-01-01T00:00:00.000Z',
+          message: 'localhost wants you to sign in with your Hedera account:\n0x742d35Cc6634C0532925a3b844Bc9e7595f0bEb\n\nSign in with Hedera to the app.\n\nURI: http://localhost:3000\nVersion: 1\nChain ID: 1\nNonce: a1b2c3d4e5f6g7h8i9j0\nIssued At: 2024-01-01T00:00:00.000Z',
           signature: '0x...',
         },
       },
@@ -300,11 +300,11 @@ export class AuthController {
   @ApiBearerAuth('JWT')
   @ApiOperation({
     summary: 'Générer un nonce pour lier un wallet',
-    description: 'Flux liaison wallet (compte deja connecte). Retourne un nonce unique a signer pour lier un wallet Ethereum au compte existant.',
+    description: 'Flux liaison wallet (compte deja connecte). Retourne un nonce unique a signer pour lier un wallet Hedera au compte existant.',
   })
   @ApiQuery({
     name: 'walletAddress',
-    description: 'Adresse du wallet Ethereum à lier',
+    description: 'Adresse du wallet Hedera à lier',
     example: '0x742d35Cc6634C0532925a3b844Bc9e7595f0bEb',
     required: true,
   })
@@ -359,7 +359,7 @@ export class AuthController {
       example1: {
         summary: 'Exemple de liaison de wallet',
         value: {
-          message: 'localhost wants you to sign in with your Ethereum account:\n0x742d35Cc6634C0532925a3b844Bc9e7595f0bEb\n\nLink your wallet to PromptChain\n\nURI: http://localhost:3000\nVersion: 1\nChain ID: 1\nNonce: a1b2c3d4e5f6g7h8i9j0\nIssued At: 2024-01-01T00:00:00.000Z',
+          message: 'localhost wants you to sign in with your Hedera account:\n0x742d35Cc6634C0532925a3b844Bc9e7595f0bEb\n\nLink your wallet to PromptChain\n\nURI: http://localhost:3000\nVersion: 1\nChain ID: 1\nNonce: a1b2c3d4e5f6g7h8i9j0\nIssued At: 2024-01-01T00:00:00.000Z',
           signature: '0x...',
         },
       },

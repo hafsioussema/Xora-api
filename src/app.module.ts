@@ -1,10 +1,18 @@
 import { Module } from '@nestjs/common';
 import { MongooseModule } from '@nestjs/mongoose';
-import { ConfigModule } from '@nestjs/config';
+import { ConfigModule, ConfigService } from '@nestjs/config';
 import { AppController } from './app.controller';
 import { AppService } from './app.service';
 import { AuthModule } from './auth/auth.module';
 import { UsersModule } from './users/users.module';
+import { AnalysisModule } from './analysis/analysis.module';
+import { TemplateModule } from './templates/template.module';
+import { CodegenModule } from './codegen/codegen.module';
+import { IntegrationModule } from './integration/integration.module';
+import { ContractsModule } from './contracts/contracts.module';
+import { DeploymentModule } from './deployment/deployment.module';
+import { OptimizationModule } from './optimization/optimization.module';
+import { SecurityAuditModule } from './security-audit/security-audit.module';
 
 /**
  * Module racine de l'application
@@ -15,14 +23,25 @@ import { WorkflowsModule } from './workflows/workflows.module';
   imports: [
     ConfigModule.forRoot({
       isGlobal: true,
-      envFilePath: '.env',
     }),
-    MongooseModule.forRoot(
-      process.env.MONGODB_URI || 'mongodb://localhost:27017/promptchain',
-    ),
+    MongooseModule.forRootAsync({
+      imports: [ConfigModule],
+      useFactory: async (configService: ConfigService) => ({
+        uri: configService.get<string>('MONGODB_URI'),
+      }),
+      inject: [ConfigService],
+    }),
     AuthModule,
     UsersModule,
     WorkflowsModule,
+    AnalysisModule,
+    TemplateModule,
+    CodegenModule,
+    IntegrationModule,
+    ContractsModule,
+    DeploymentModule,
+    OptimizationModule,
+    SecurityAuditModule,
   ],
   controllers: [AppController],
   providers: [AppService],

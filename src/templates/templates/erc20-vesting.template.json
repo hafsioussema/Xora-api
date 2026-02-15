@@ -1,0 +1,151 @@
+{
+  "id": "erc20-vesting",
+  "name": "ERC20 Token Vesting",
+  "category": "token",
+  "version": "1.0.0",
+  "description": "Token vesting contract with cliff and linear release schedule for team/investor tokens",
+  "tags": [
+    "token",
+    "vesting",
+    "cliff",
+    "linear",
+    "team",
+    "investor",
+    "lock"
+  ],
+  "baseCode": "// SPDX-License-Identifier: MIT\npragma solidity ^0.8.20;\n\nimport \"@openzeppelin/contracts/token/ERC20/IERC20.sol\";\nimport \"@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol\";\nimport \"@openzeppelin/contracts/access/Ownable.sol\";\n\ncontract {{contractName}} is Ownable {\n    using SafeERC20 for IERC20;\n\n    struct VestingSchedule {\n        uint256 totalAmount;\n        uint256 startTime;\n        uint256 cliffDuration;\n        uint256 vestingDuration;\n        uint256 amountClaimed;\n        bool revoked;\n    }\n\n    IERC20 public immutable token;\n    mapping(address => VestingSchedule) public vestingSchedules;\n\n    event TokensVested(address indexed beneficiary, uint256 amount);\n    event VestingCreated(address indexed beneficiary, uint256 totalAmount);\n    event VestingRevoked(address indexed beneficiary);\n\n    constructor(address _token) Ownable(msg.sender) {\n        token = IERC20(_token);\n    }\n\n    function createVesting(\n        address beneficiary,\n        uint256 totalAmount,\n        uint256 cliffDuration,\n        uint256 vestingDuration\n    ) external onlyOwner {\n        require(vestingSchedules[beneficiary].totalAmount == 0, \"Vesting exists\");\n        require(vestingDuration > cliffDuration, \"Invalid duration\");\n\n        vestingSchedules[beneficiary] = VestingSchedule({\n            totalAmount: totalAmount,\n            startTime: block.timestamp,\n            cliffDuration: cliffDuration,\n            vestingDuration: vestingDuration,\n            amountClaimed: 0,\n            revoked: false\n        });\n\n        token.safeTransferFrom(msg.sender, address(this), totalAmount);\n        emit VestingCreated(beneficiary, totalAmount);\n    }\n\n    function claimVestedTokens() external {\n        VestingSchedule storage schedule = vestingSchedules[msg.sender];\n        require(schedule.totalAmount > 0, \"No vesting\");\n        require(!schedule.revoked, \"Vesting revoked\");\n\n        uint256 vested = _vestedAmount(schedule);\n        uint256 claimable = vested - schedule.amountClaimed;\n        require(claimable > 0, \"Nothing to claim\");\n\n        schedule.amountClaimed += claimable;\n        token.safeTransfer(msg.sender, claimable);\n        emit TokensVested(msg.sender, claimable);\n    }\n\n    function revokeVesting(address beneficiary) external onlyOwner {\n        VestingSchedule storage schedule = vestingSchedules[beneficiary];\n        require(!schedule.revoked, \"Already revoked\");\n\n        uint256 vested = _vestedAmount(schedule);\n        uint256 unvested = schedule.totalAmount - vested;\n\n        schedule.revoked = true;\n        if (unvested > 0) {\n            token.safeTransfer(owner(), unvested);\n        }\n        emit VestingRevoked(beneficiary);\n    }\n\n    function _vestedAmount(VestingSchedule memory schedule) internal view returns (uint256) {\n        if (block.timestamp < schedule.startTime + schedule.cliffDuration) return 0;\n        if (block.timestamp >= schedule.startTime + schedule.vestingDuration) return schedule.totalAmount;\n        return (schedule.totalAmount * (block.timestamp - schedule.startTime)) / schedule.vestingDuration;\n    }\n\n    function getClaimable(address beneficiary) external view returns (uint256) {\n        VestingSchedule memory schedule = vestingSchedules[beneficiary];\n        if (schedule.totalAmount == 0 || schedule.revoked) return 0;\n        return _vestedAmount(schedule) - schedule.amountClaimed;\n    }\n}",
+  "imports": [
+    "@openzeppelin/contracts/token/ERC20/IERC20.sol",
+    "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol",
+    "@openzeppelin/contracts/access/Ownable.sol"
+  ],
+  "parameters": [
+    {
+      "key": "contractName",
+      "label": "Contract Name",
+      "type": "string",
+      "description": "Name of the vesting contract",
+      "required": true,
+      "pattern": "^[A-Za-z0-9]+$"
+    },
+    {
+      "key": "tokenAddress",
+      "label": "Token Address",
+      "type": "string",
+      "description": "Address of the ERC20 token to vest",
+      "required": true,
+      "pattern": "^0x[a-fA-F0-9]{40}$"
+    },
+    {
+      "key": "cliffDays",
+      "label": "Cliff Period (days)",
+      "type": "number",
+      "description": "Days before any tokens unlock",
+      "required": true,
+      "min": 0,
+      "defaultValue": 180
+    },
+    {
+      "key": "vestingDays",
+      "label": "Total Vesting (days)",
+      "type": "number",
+      "description": "Total vesting duration in days",
+      "required": true,
+      "min": 1,
+      "defaultValue": 730
+    }
+  ],
+  "complexity": "intermediate",
+  "estimatedGasUsage": "2.2M",
+  "auditStatus": "reviewed",
+  "lastUpdated": "2026-02-13",
+  "matchKeywords": [
+    "vesting",
+    "cliff",
+    "lock",
+    "team",
+    "investor",
+    "unlock",
+    "schedule",
+    "linear"
+  ],
+  "relatedFeatures": [
+    "vesting",
+    "cliff",
+    "lock",
+    "release",
+    "revoke"
+  ],
+  "features": [
+    {
+      "id": "pausable",
+      "name": "Pausable",
+      "description": "Allow contract owner to pause/unpause all transfers in case of emergency",
+      "category": "security",
+      "incompatibleWith": [],
+      "requires": [],
+      "imports": [
+        "@openzeppelin/contracts/security/Pausable.sol"
+      ],
+      "inheritances": [
+        "Pausable"
+      ],
+      "constructorCode": "",
+      "bodyCode": "    function pause() public onlyOwner {\n        _pause();\n    }\n\n    function unpause() public onlyOwner {\n        _unpause();\n    }",
+      "gasImpact": "low",
+      "securityNotes": "Only the owner can pause/unpause. Useful for emergency situations."
+    },
+    {
+      "id": "reentrancy-guard",
+      "name": "Reentrancy Guard",
+      "description": "Protect functions from reentrancy attacks using OpenZeppelin ReentrancyGuard",
+      "category": "security",
+      "incompatibleWith": [],
+      "requires": [],
+      "imports": [
+        "@openzeppelin/contracts/security/ReentrancyGuard.sol"
+      ],
+      "inheritances": [
+        "ReentrancyGuard"
+      ],
+      "constructorCode": "",
+      "bodyCode": "    // Add nonReentrant modifier to external functions that transfer funds",
+      "gasImpact": "low",
+      "securityNotes": "Prevents reentrancy attacks. Add nonReentrant modifier to vulnerable functions."
+    },
+    {
+      "id": "access-roles",
+      "name": "Role-Based Access Control",
+      "description": "Replace simple Ownable with granular role-based permissions (MINTER_ROLE, PAUSER_ROLE, etc.)",
+      "category": "access",
+      "incompatibleWith": [
+        "access-ownable2step"
+      ],
+      "requires": [],
+      "imports": [
+        "@openzeppelin/contracts/access/AccessControl.sol"
+      ],
+      "inheritances": [
+        "AccessControl"
+      ],
+      "constructorCode": "        _grantRole(DEFAULT_ADMIN_ROLE, msg.sender);",
+      "bodyCode": "    bytes32 public constant MINTER_ROLE = keccak256(\"MINTER_ROLE\");\n    bytes32 public constant PAUSER_ROLE = keccak256(\"PAUSER_ROLE\");\n    bytes32 public constant ADMIN_ROLE = keccak256(\"ADMIN_ROLE\");",
+      "gasImpact": "medium",
+      "securityNotes": "More flexible than Ownable. Each role can be granted/revoked independently."
+    },
+    {
+      "id": "blacklist",
+      "name": "Address Blacklist",
+      "description": "Block specific addresses from sending or receiving tokens (compliance/security)",
+      "category": "compliance",
+      "incompatibleWith": [],
+      "requires": [],
+      "imports": [],
+      "inheritances": [],
+      "constructorCode": "",
+      "bodyCode": "    mapping(address => bool) private _blacklisted;\n\n    event AddressBlacklisted(address indexed account);\n    event AddressUnblacklisted(address indexed account);\n\n    modifier notBlacklisted(address account) {\n        require(!_blacklisted[account], \"Address is blacklisted\");\n        _;\n    }\n\n    function blacklist(address account) external onlyOwner {\n        _blacklisted[account] = true;\n        emit AddressBlacklisted(account);\n    }\n\n    function unblacklist(address account) external onlyOwner {\n        _blacklisted[account] = false;\n        emit AddressUnblacklisted(account);\n    }\n\n    function isBlacklisted(address account) public view returns (bool) {\n        return _blacklisted[account];\n    }",
+      "gasImpact": "medium",
+      "securityNotes": "Required for compliance in some jurisdictions."
+    }
+  ]
+}

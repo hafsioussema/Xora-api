@@ -100,7 +100,7 @@ export class WorkflowsService {
     }
 
     async findAll(userId: string, withStats = false): Promise<any[]> {
-        const workflows = await this.workflowModel.find({ userId }).exec();
+        const workflows = await this.workflowModel.find({ userId }).sort({ createdAt: -1 }).exec();
 
         if (!withStats) {
             return workflows;

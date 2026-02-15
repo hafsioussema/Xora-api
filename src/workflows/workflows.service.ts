@@ -198,18 +198,116 @@ export class WorkflowsService {
         return this.findOne(id, userId);
     }
 
-    async getWorkflowStats(id: string, userId: string): Promise<any> {
-        const executionData = await this.getExecutions(id, userId, 50);
+    async getWorkflowStats(id: string, userId: string, range = '24h'): Promise<any> {
+        // Fetch more executions to get a better statistical sample
+        const limit = 250; // Increased limit for 7d range
+        const executionData = await this.getExecutions(id, userId, limit);
         const workflow = await this.findOne(id, userId);
 
-        const lastExecution = executionData.executions[0];
-        const successRate = executionData.stats.total > 0
-            ? Math.round((executionData.stats.success / executionData.stats.total) * 100)
-            : 0;
+        const executions = executionData.executions || [];
+        const lastExecution = executions[0];
+
+        // 1. Calculate Success Rate
+        const total = executionData.stats.total;
+        const success = executionData.stats.success;
+        const successRate = total > 0 ? Math.round((success / total) * 100) : 0;
+
+        // 2. Calculate Average Latency (for successful runs)
+        let totalLatencyMs = 0;
+        let latencyCount = 0;
+        executions.forEach((exec: any) => {
+            if (exec.status === 'success' && exec.startedAt && exec.stoppedAt) {
+                const start = new Date(exec.startedAt).getTime();
+                const end = new Date(exec.stoppedAt).getTime();
+                const diff = end - start;
+                if (diff >= 0) {
+                    totalLatencyMs += diff;
+                    latencyCount++;
+                }
+            }
+        });
+        const avgLatencyMs = latencyCount > 0 ? Math.round(totalLatencyMs / latencyCount) : 0;
+        const avgLatency = avgLatencyMs < 1000 ? `${avgLatencyMs}ms` : `${(avgLatencyMs / 1000).toFixed(1)}s`;
+
+        // 3. Error Count
+        const errorCount = executionData.stats.failed || 0;
+
+        // 4. Execution Volume Trends
+        const trends = [];
+        const now = new Date();
+
+        if (range === '7d') {
+            const sevenDaysAgo = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
+            const daysMap = new Map<string, number>();
+
+            // Initialize last 7 days buckets
+            for (let i = 0; i < 7; i++) {
+                const d = new Date(now.getTime() - i * 24 * 60 * 60 * 1000);
+                const key = d.toISOString().slice(0, 10); // YYYY-MM-DD
+                daysMap.set(key, 0);
+            }
+
+            executions.forEach((exec: any) => {
+                if (exec.startedAt) {
+                    const d = new Date(exec.startedAt);
+                    if (d >= sevenDaysAgo) {
+                        const key = d.toISOString().slice(0, 10);
+                        if (daysMap.has(key)) {
+                            daysMap.set(key, (daysMap.get(key) || 0) + 1);
+                        }
+                    }
+                }
+            });
+
+            Array.from(daysMap.entries())
+                .forEach(([timeKey, count]) => {
+                    const date = new Date(timeKey + 'T00:00:00Z');
+                    trends.push({
+                        timestamp: timeKey,
+                        label: date.toLocaleDateString([], { month: 'short', day: 'numeric' }),
+                        count: count
+                    });
+                });
+        } else {
+            // Default 24h
+            const oneDayAgo = new Date(now.getTime() - 24 * 60 * 60 * 1000);
+            const hoursMap = new Map<string, number>();
+
+            for (let i = 0; i < 24; i++) {
+                const d = new Date(now.getTime() - i * 60 * 60 * 1000);
+                const key = d.toISOString().slice(0, 13); // YYYY-MM-DDTHH
+                hoursMap.set(key, 0);
+            }
+
+            executions.forEach((exec: any) => {
+                if (exec.startedAt) {
+                    const d = new Date(exec.startedAt);
+                    if (d >= oneDayAgo) {
+                        const key = d.toISOString().slice(0, 13);
+                        if (hoursMap.has(key)) {
+                            hoursMap.set(key, (hoursMap.get(key) || 0) + 1);
+                        }
+                    }
+                }
+            });
+
+            Array.from(hoursMap.entries())
+                .forEach(([timeKey, count]) => {
+                    const date = new Date(timeKey + ':00:00Z');
+                    trends.push({
+                        timestamp: timeKey,
+                        label: date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+                        count: count
+                    });
+                });
+        }
 
         return {
             ...executionData.stats,
             successRate,
+            avgLatency,
+            errorCount,
+            executionTrends: trends.reverse(),
             lastRun: lastExecution ? lastExecution.startedAt : null,
             status: workflow?.n8nActive ? 'active' : 'inactive',
         };

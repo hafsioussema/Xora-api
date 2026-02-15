@@ -177,6 +177,7 @@ export class WorkflowsController {
     @ApiBearerAuth('JWT')
     @ApiOperation({ summary: 'Get aggregated stats for a workflow' })
     @ApiParam({ name: 'id', description: 'MongoDB Workflow ID' })
+    @ApiQuery({ name: 'range', required: false, enum: ['24h', '7d'], description: 'Time range for trends' })
     @ApiResponse({
         status: 200,
         description: 'Aggregated stats',
@@ -190,8 +191,12 @@ export class WorkflowsController {
             }
         }
     })
-    getStats(@Param('id') id: string, @Request() req) {
-        return this.workflowsService.getWorkflowStats(id, req.user.userId);
+    getStats(
+        @Param('id') id: string,
+        @Query('range') range: string,
+        @Request() req
+    ) {
+        return this.workflowsService.getWorkflowStats(id, req.user.userId, range || '24h');
     }
 
     // ════════════════════════════════════════════════════

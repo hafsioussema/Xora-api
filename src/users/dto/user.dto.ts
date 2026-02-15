@@ -1,4 +1,5 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+import { IsString, IsEmail, IsNotEmpty, IsOptional, MinLength } from 'class-validator';
 
 /**
  * DTO pour la création d'utilisateur
@@ -8,30 +9,41 @@ export class CreateUserDto {
     description: 'Adresse email unique de l\'utilisateur',
     example: 'user@example.com',
   })
+  @IsEmail()
+  @IsNotEmpty()
   email: string;
 
   @ApiProperty({
     description: 'Mot de passe sécurisé (minimum 8 caractères)',
     example: 'SecurePassword123!',
   })
+  @IsString()
+  @IsNotEmpty()
+  @MinLength(8)
   password: string;
 
   @ApiProperty({
     description: 'Prénom de l\'utilisateur',
     example: 'John',
   })
+  @IsString()
+  @IsNotEmpty()
   firstName: string;
 
   @ApiProperty({
     description: 'Nom de famille de l\'utilisateur',
     example: 'Doe',
   })
+  @IsString()
+  @IsNotEmpty()
   lastName: string;
 
   @ApiPropertyOptional({
     description: 'Biographie ou description personnelle',
     example: 'Développeur passionné',
   })
+  @IsString()
+  @IsOptional()
   bio?: string;
 
   // ⚠️ Wallet linking MUST go through /auth/wallet/verify flow
@@ -46,24 +58,32 @@ export class UpdateUserDto {
     description: 'Prénom à mettre à jour',
     example: 'Jane',
   })
+  @IsString()
+  @IsOptional()
   firstName?: string;
 
   @ApiPropertyOptional({
     description: 'Nom de famille à mettre à jour',
     example: 'Smith',
   })
+  @IsString()
+  @IsOptional()
   lastName?: string;
 
   @ApiPropertyOptional({
     description: 'Biographie à mettre à jour',
     example: 'Développeuse full-stack',
   })
+  @IsString()
+  @IsOptional()
   bio?: string;
 
   @ApiPropertyOptional({
     description: 'URL de la photo de profil',
     example: 'https://example.com/profile.jpg',
   })
+  @IsString()
+  @IsOptional()
   profilePicture?: string;
 
   // ⚠️ Wallet linking MUST go through /auth/wallet/verify flow
@@ -78,12 +98,16 @@ export class LoginDto {
     description: 'Adresse email de l\'utilisateur',
     example: 'user@example.com',
   })
+  @IsEmail()
+  @IsNotEmpty()
   email: string;
 
   @ApiProperty({
     description: 'Mot de passe de l\'utilisateur',
     example: 'SecurePassword123!',
   })
+  @IsString()
+  @IsNotEmpty()
   password: string;
 }
 

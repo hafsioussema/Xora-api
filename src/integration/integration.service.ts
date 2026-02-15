@@ -32,6 +32,16 @@ export class IntegrationService {
         message: string;
     }> {
         const startTime = Date.now();
+        if (!prompt) {
+            this.logger.error('❌ Request missing prompt');
+            return {
+                analysis: null,
+                codeGeneration: null,
+                success: false,
+                totalTime: 0,
+                message: 'Prompt is required',
+            };
+        }
         this.logger.log(`🚀 Starting full pipeline for: "${prompt.substring(0, 80)}..."`);
 
         try {

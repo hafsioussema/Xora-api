@@ -1,13 +1,19 @@
 import { Controller, Post, Body, Logger } from '@nestjs/common';
 import { IntegrationService } from './integration.service';
 import { ApiTags, ApiOperation, ApiResponse } from '@nestjs/swagger';
+import { IsString, IsOptional, IsNumber } from 'class-validator';
 
 class AnalyzeAndGenerateDto {
+    @IsString()
     prompt: string;
+
+    @IsOptional()
+    @IsNumber()
     maxIterations?: number;
 }
 
 class ValidateDto {
+    @IsString()
     prompt: string;
 }
 

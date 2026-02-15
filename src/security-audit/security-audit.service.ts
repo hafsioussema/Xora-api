@@ -80,6 +80,23 @@ export class SecurityAuditService {
    */
   async auditContract(solidityCode: string, contractName?: string): Promise<SecurityAuditResult> {
     this.logger.log(`🔒 Starting security audit for ${contractName || 'contract'}...`);
+
+    if (!solidityCode) {
+      this.logger.warn('No solidity code provided for audit');
+      return {
+        overallScore: 0,
+        badge: 'Critical',
+        badgeColor: '#ff1744',
+        categories: [],
+        vulnerabilities: [],
+        gasOptimizations: [],
+        bestPractices: [],
+        summary: 'No code provided for audit.',
+        auditedAt: new Date().toISOString(),
+        linesOfCode: 0,
+      };
+    }
+
     const linesOfCode = solidityCode.split('\n').length;
 
     try {

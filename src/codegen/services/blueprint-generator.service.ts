@@ -34,7 +34,7 @@ export class BlueprintGeneratorService {
     this.logger.log(`🤖 Generating blueprint from prompt: "${prompt.substring(0, 60)}..."`);
 
     const systemPrompt = this.getSystemPrompt();
-    
+
     try {
       let blueprintJson: ContractBlueprint;
 
@@ -65,7 +65,7 @@ export class BlueprintGeneratorService {
     errorContext: string,
   ): Promise<ContractBlueprint> {
     this.logger.log(`🔄 Regenerating blueprint with error feedback...`);
-    
+
     const feedbackPrompt = `
 Previous blueprint for "${originalBlueprint.contractName}":
 ${JSON.stringify(originalBlueprint, null, 2)}
@@ -194,7 +194,7 @@ Return ONLY valid JSON, no additional text or markdown.`;
   private async generateWithOllama(systemPrompt: string, userPrompt: string): Promise<ContractBlueprint> {
     try {
       this.logger.debug(`📡 Calling Ollama at ${this.ollamaUrl}/api/generate with model: ${this.ollamaModel}`);
-      
+
       const response = await axios.post(`${this.ollamaUrl}/api/generate`, {
         model: this.ollamaModel,
         stream: false,
@@ -213,7 +213,7 @@ Return ONLY valid JSON, no additional text or markdown.`;
     } catch (error) {
       this.logger.error(`❌ Ollama request failed: ${error.message}`);
       this.logger.warn(`⚠️ Falling back to OpenAI API...`);
-      
+
       // Fallback to OpenAI if Ollama is unavailable
       const openaiKey = this.configService.get<string>('OPENAI_API_KEY');
       if (openaiKey) {
@@ -223,7 +223,7 @@ Return ONLY valid JSON, no additional text or markdown.`;
           this.logger.error(`❌ OpenAI fallback failed: ${openaiError.message}`);
         }
       }
-      
+
       // Last resort: mock blueprint
       this.logger.warn(`⚠️ Using mock blueprint as last resort`);
       return this.generateMockBlueprint(userPrompt);
@@ -450,6 +450,15 @@ ABSOLUTE RULES (violation = failure):
 8. All state variables must be declared with types and visibility
 9. Include events for all important state changes
 10. Include proper require() checks with error messages
+
+CRITICAL SOLIDITY PITFALLS (NEVER do these):
+11. NEVER use for-each loops like "for (Type var : array)". Solidity does NOT support this syntax. Use indexed loops: "for (uint i = 0; i < array.length; i++)"
+12. NEVER put a mapping inside a struct if you need to assign the struct. Instead, use a separate mapping outside the struct.
+13. NEVER hardcode Ethereum addresses like 0xAb8483F... in the contract. Use msg.sender, constructor parameters, or address(0) instead.
+14. NEVER try to assign a struct containing a mapping with "= StructName({...})". Initialize struct fields individually.
+15. NEVER use .push() on a fixed-size array. Only use .push() on dynamic arrays (declared without a size).
+16. NEVER compare strings with ==. Use keccak256(abi.encodePacked(a)) == keccak256(abi.encodePacked(b)).
+17. ALWAYS declare mappings as state variables, never inside structs that need assignment.
 
 For access control, use this inline pattern:
     address public owner;

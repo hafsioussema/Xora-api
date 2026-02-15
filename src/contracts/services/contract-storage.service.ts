@@ -53,6 +53,25 @@ export class ContractStorageService {
   }
 
   /**
+   * Get all contracts (paginated)
+   */
+  async getAllContracts(
+    limit: number = 20,
+    skip: number = 0,
+  ): Promise<{ contracts: GeneratedContract[]; total: number }> {
+    const [contracts, total] = await Promise.all([
+      this.contractModel
+        .find()
+        .sort({ createdAt: -1 })
+        .limit(limit)
+        .skip(skip)
+        .exec(),
+      this.contractModel.countDocuments().exec(),
+    ]);
+    return { contracts, total };
+  }
+
+  /**
    * Get contract by ID
    */
   async getContractById(contractId: string): Promise<GeneratedContract> {

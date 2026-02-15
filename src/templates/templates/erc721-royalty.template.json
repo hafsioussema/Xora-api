@@ -54,9 +54,9 @@
     },
     {
       "key": "mintPrice",
-      "label": "Mint Price (ETH)",
+      "label": "Mint Price (HBAR)",
       "type": "number",
-      "description": "Price per mint in ETH",
+      "description": "Price per mint in HBAR",
       "required": true,
       "min": 0
     },

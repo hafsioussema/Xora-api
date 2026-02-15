@@ -95,80 +95,73 @@ Make sure all Solidity syntax is correct and compatible with version ${originalB
    * System prompt for blueprint generation
    */
   private getSystemPrompt(): string {
-    return `You are an expert Solidity smart contract architect. 
-Your task is to generate a detailed blueprint (in JSON format) for a Solidity smart contract based on user requirements.
+    return `You are an expert Solidity smart contract architect.
+Your task is to generate a complete, compilable blueprint (in JSON format) for ANY type of Solidity smart contract.
+You can generate ERC20 tokens, NFTs, DAOs, DeFi protocols, marketplaces, games, registries, oracles, or ANY custom contract type.
 
-The blueprint must be valid JSON following this exact structure:
+The blueprint must be valid JSON following this structure:
 {
   "contractName": "string",
   "description": "string",
-  "version": "string",
-  "author": "string (optional)",
-  "license": "MIT" | "Apache-2.0" | "GPL-3.0" | "ISC",
+  "version": "1.0.0",
+  "license": "MIT",
   "solidityVersion": "^0.8.20",
-  "inheritance": ["string array of base contracts"],
+  "inheritance": [],
   "stateVariables": [
     {
       "name": "string",
-      "type": "string (uint256, address, bool, string, etc)",
-      "visibility": "public" | "private" | "internal" | "external",
-      "isConstant": boolean,
-      "isImmutable": boolean,
-      "initialValue": "string (optional)",
-      "description": "string (optional)"
+      "type": "string (uint256, address, bool, string, bytes32, mapping, struct, etc)",
+      "visibility": "public" | "private" | "internal",
+      "isConstant": false,
+      "isImmutable": false,
+      "initialValue": "string (optional, Solidity expression)",
+      "description": "string"
+    }
+  ],
+  "modifiers": [
+    {
+      "name": "string",
+      "parameters": [{"name": "string", "type": "string"}],
+      "body": "        require(condition, \\"Error msg\\");\\n        _;\\n"
     }
   ],
   "functions": [
     {
-      "name": "string",
-      "visibility": "public" | "private" | "internal" | "external",
-      "isPayable": boolean,
-      "isMutable": boolean (false = view/pure),
-      "parameters": [
-        {
-          "name": "string",
-          "type": "string",
-          "description": "string (optional)",
-          "isArray": boolean
-        }
-      ],
-      "returnTypes": ["string array"],
+      "name": "string (use 'constructor' for constructor)",
+      "visibility": "public" | "external" | "internal" | "private",
+      "isPayable": false,
+      "isMutable": true,
+      "parameters": [{"name": "string", "type": "string"}],
+      "returnTypes": ["string"],
       "description": "string",
-      "modifiers": ["string array like onlyOwner"],
-      "body": "string (optional implementation hints)"
+      "modifiers": ["onlyOwner"],
+      "body": "        // COMPLETE Solidity implementation here\\n        require(amount > 0, \\"Invalid\\");\\n        balances[msg.sender] += amount;\\n        emit Deposited(msg.sender, amount);\\n"
     }
   ],
   "events": [
     {
       "name": "string",
-      "parameters": [
-        {
-          "name": "string",
-          "type": "string",
-          "isArray": boolean
-        }
-      ]
+      "parameters": [{"name": "string", "type": "address"}]
     }
   ],
-  "imports": ["string array like OpenZeppelin imports"],
-  "usedLibraries": ["string array"],
-  "constructorParams": [constructor parameters],
-  "constructorBody": "string (optional implementation hints)",
-  "confidence": 85 (0-100 score),
-  "warnings": ["string array of any warnings"]
+  "imports": [],
+  "confidence": 85,
+  "warnings": []
 }
 
-Guidelines:
-1. Use best practices from OpenZeppelin and modern Solidity patterns
-2. Include necessary security checks and state validations
-3. Generate realistic, compilable contracts
-4. Ensure proper event emissions for important state changes
-5. Include proper access control (Ownable, roles, etc.)
-6. Add comprehensive documentation/descriptions
-7. Use checked math where appropriate
-8. Set confidence score based on clarity of requirements
+CRITICAL RULES:
+1. EVERY function MUST have a complete "body" field with valid Solidity code
+2. Function bodies must be indented with 8 spaces (2 levels)
+3. Each body line must end with \\n
+4. Include proper require() checks, event emissions, and return statements
+5. Do NOT use OpenZeppelin imports - generate ALL code standalone
+6. Use Solidity ^0.8.20 built-in overflow checks (no SafeMath needed)
+7. Include constructor with proper initialization
+8. For mappings, use: "type": "mapping(address => uint256)"
+9. The contract must compile without errors
+10. Generate contracts for ANY type requested - tokens, NFTs, DAOs, DeFi, games, registries, etc.
 
-Return ONLY valid JSON, no additional text.`;
+Return ONLY valid JSON, no additional text or markdown.`;
   }
 
   /**
@@ -356,5 +349,220 @@ Return ONLY valid JSON, no additional text.`;
    */
   private generateId(): string {
     return `bp_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
+  }
+
+  // ─────────────────────────────────────────────────────────────────────
+  // DIRECT SOLIDITY GENERATION (for non-standard contract types)
+  // Instead of generating a JSON blueprint, generates raw Solidity code
+  // ─────────────────────────────────────────────────────────────────────
+
+  /**
+   * Generate complete Solidity code directly from a prompt.
+   * Used for contract types that don't fit the blueprint→code pipeline.
+   */
+  async generateSolidityDirect(prompt: string): Promise<string> {
+    this.logger.log(`🔨 Direct Solidity generation for: "${prompt.substring(0, 60)}..."`);
+
+    const systemPrompt = this.getDirectSolidityPrompt();
+
+    try {
+      let code: string;
+      if (this.aiProvider === 'gemini') {
+        code = await this.generateCodeWithGemini(systemPrompt, prompt);
+      } else {
+        code = await this.generateCodeWithOllama(systemPrompt, prompt);
+      }
+
+      // Clean up: extract only the Solidity code
+      code = this.extractSolidityCode(code);
+      this.logger.log(`✅ Direct Solidity generated (${code.length} chars)`);
+      return code;
+    } catch (error) {
+      this.logger.error(`❌ Direct Solidity generation failed: ${error.message}`);
+      throw error;
+    }
+  }
+
+  /**
+   * Regenerate Solidity code with compilation error feedback.
+   */
+  async regenerateSolidityWithFeedback(
+    previousCode: string,
+    errorMessages: string[],
+    errorContext: string,
+  ): Promise<string> {
+    this.logger.log(`🔄 Regenerating Solidity with error feedback...`);
+
+    const fixPrompt = `Fix the following Solidity smart contract that has compilation errors.
+
+CURRENT CODE:
+\`\`\`solidity
+${previousCode}
+\`\`\`
+
+COMPILATION ERRORS:
+${errorMessages.join('\n')}
+
+ERROR CONTEXT (lines around the error):
+${errorContext}
+
+RULES:
+1. Output ONLY the complete fixed Solidity code
+2. Keep the same contract logic and structure
+3. Fix ALL syntax and type errors
+4. Use Solidity ^0.8.20
+5. Do NOT use any imports or external libraries
+6. Make sure all variables are declared before use
+7. Make sure all functions have correct return statements
+8. Do NOT output explanations, only the complete Solidity code`;
+
+    try {
+      let code: string;
+      if (this.aiProvider === 'gemini') {
+        code = await this.generateCodeWithGemini(this.getDirectSolidityPrompt(), fixPrompt);
+      } else {
+        code = await this.generateCodeWithOllama(this.getDirectSolidityPrompt(), fixPrompt);
+      }
+
+      code = this.extractSolidityCode(code);
+      this.logger.log(`✅ Fixed Solidity generated (${code.length} chars)`);
+      return code;
+    } catch (error) {
+      this.logger.error(`❌ Solidity fix failed: ${error.message}`);
+      throw error;
+    }
+  }
+
+  /**
+   * System prompt optimized for direct Solidity code generation
+   */
+  private getDirectSolidityPrompt(): string {
+    return `You are an expert Solidity developer. Generate a COMPLETE, compilable Solidity smart contract.
+
+ABSOLUTE RULES (violation = failure):
+1. Start with: // SPDX-License-Identifier: MIT
+2. Then: pragma solidity ^0.8.20;
+3. NEVER use "import" statements. ZERO imports. Write ALL code from scratch.
+4. NEVER reference OpenZeppelin, ERC20, IERC20, Ownable, ReentrancyGuard or any external contract
+5. NEVER use template syntax like {{name}} or {contractName}
+6. Use concrete names: "Lottery", "Auction", etc. NOT placeholders
+7. Every function must have a complete body
+8. All state variables must be declared with types and visibility
+9. Include events for all important state changes
+10. Include proper require() checks with error messages
+
+For access control, use this inline pattern:
+    address public owner;
+    modifier onlyOwner() {
+        require(msg.sender == owner, "Not owner");
+        _;
+    }
+
+For reentrancy protection, use this inline pattern:
+    bool private _locked;
+    modifier nonReentrant() {
+        require(!_locked, "Reentrant call");
+        _locked = true;
+        _;
+        _locked = false;
+    }
+
+For pseudo-randomness (NOT production-safe):
+    uint256(keccak256(abi.encodePacked(block.timestamp, block.prevrandao, msg.sender)))
+
+Output ONLY the complete Solidity code. No markdown, no explanations, no comments before the SPDX line.`;
+  }
+
+  /**
+   * Direct code generation with Gemini
+   */
+  private async generateCodeWithGemini(systemPrompt: string, userPrompt: string): Promise<string> {
+    const model = this.genAI.getGenerativeModel({
+      model: 'gemini-2.0-flash',
+    });
+
+    const response = await model.generateContent([
+      { text: systemPrompt },
+      { text: userPrompt },
+    ]);
+
+    const content = response.response.candidates?.[0]?.content?.parts?.[0]?.text;
+    if (!content) {
+      throw new Error('No response from Gemini');
+    }
+    return content;
+  }
+
+  /**
+   * Direct code generation with Ollama
+   */
+  private async generateCodeWithOllama(systemPrompt: string, userPrompt: string): Promise<string> {
+    const response = await axios.post(`${this.ollamaUrl}/api/generate`, {
+      model: this.ollamaModel,
+      stream: false,
+      prompt: `${systemPrompt}\n\nUser request: ${userPrompt}`,
+      system: systemPrompt,
+      options: {
+        temperature: 0.2,
+        top_p: 0.8,
+        num_predict: 4096,
+      },
+    }, { timeout: 180000 });
+
+    const content = response.data.response;
+    if (!content) {
+      throw new Error('Empty response from Ollama');
+    }
+    return content;
+  }
+
+  /**
+   * Extract Solidity code from LLM response (strip markdown fences etc.)
+   */
+  private extractSolidityCode(raw: string): string {
+    let code = raw;
+
+    // Try to extract from markdown code block
+    const codeBlockMatch = raw.match(/```(?:solidity)?\s*\n([\s\S]*?)```/);
+    if (codeBlockMatch) {
+      code = codeBlockMatch[1].trim();
+    } else {
+      // If it starts with // SPDX or pragma, it's already clean
+      const spdxMatch = raw.match(/(\/\/\s*SPDX[\s\S]*)/);
+      if (spdxMatch) {
+        code = spdxMatch[1].trim();
+      } else {
+        const pragmaMatch = raw.match(/(pragma\s+solidity[\s\S]*)/);
+        if (pragmaMatch) {
+          code = pragmaMatch[1].trim();
+        }
+      }
+    }
+
+    // POST-PROCESSING: Remove import statements (common LLM mistake)
+    // The prompt says "no imports" but LLMs often ignore this
+    code = code.split('\n')
+      .filter(line => !line.trim().startsWith('import '))
+      .join('\n');
+
+    // Remove inheritance from contracts that reference removed imports
+    // e.g., "contract Lottery is Ownable, ReentrancyGuard {" → "contract Lottery {"
+    code = code.replace(
+      /contract\s+(\w+)\s+is\s+[^{]+\{/,
+      (match, name) => `contract ${name} {`,
+    );
+
+    // Remove calls to super constructors that reference removed imports
+    // e.g., "constructor() Ownable(msg.sender) {" → "constructor() {"
+    code = code.replace(
+      /constructor\s*\(([^)]*)\)\s+\w+\([^)]*\)\s*\{/g,
+      (match, params) => `constructor(${params}) {`,
+    );
+
+    // Strip {{placeholder}} template syntax - replace with reasonable defaults
+    code = code.replace(/\{\{contractName\}\}/g, 'GeneratedContract');
+    code = code.replace(/\{\{(\w+)\}\}/g, '0');
+
+    return code.trim();
   }
 }

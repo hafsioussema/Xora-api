@@ -8,6 +8,29 @@ export class ContractStorageController {
   constructor(private storageService: ContractStorageService) {}
 
   /**
+   * GET /api/contracts
+   * List all contracts (paginated)
+   */
+  @Get()
+  async listContracts(
+    @Query('limit') limit: string = '20',
+    @Query('skip') skip: string = '0',
+  ): Promise<any> {
+    this.logger.log(`📋 Listing contracts (limit: ${limit}, skip: ${skip})`);
+    return this.storageService.getAllContracts(parseInt(limit), parseInt(skip));
+  }
+
+  /**
+   * GET /api/contracts/stats
+   * Get global deployment statistics
+   */
+  @Get('stats')
+  async getGlobalStats(): Promise<any> {
+    this.logger.log(`📊 Getting global stats`);
+    return this.storageService.getDeploymentStats();
+  }
+
+  /**
    * GET /api/contracts/:id
    * Get contract by ID
    */

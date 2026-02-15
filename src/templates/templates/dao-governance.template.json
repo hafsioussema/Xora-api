@@ -48,7 +48,7 @@
     },
     {
       "key": "proposalThreshold",
-      "label": "Proposal Threshold (wei)",
+      "label": "Proposal Threshold (tinybar)",
       "type": "number",
       "description": "Minimum tokens required to create proposal",
       "required": true,

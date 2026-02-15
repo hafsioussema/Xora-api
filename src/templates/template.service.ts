@@ -275,7 +275,8 @@ export class TemplateService {
   }
 
   /**
-   * Fill template with user parameters
+   * Fill template with user parameters.
+   * After replacing provided params, fills any remaining {{placeholders}} with template defaults.
    */
   fillTemplate(templateId: string, parameters: Record<string, any>): string {
     const template = this.getTemplateById(templateId);
@@ -285,10 +286,53 @@ export class TemplateService {
 
     let code = template.baseCode;
 
-    // Replace all {{key}} placeholders with values
+    // Step 1: Replace all {{key}} placeholders with user-provided values
     for (const [key, value] of Object.entries(parameters)) {
-      const regex = new RegExp(`{{${key}}}`, 'g');
+      const regex = new RegExp(`\\{\\{${key}\\}\\}`, 'g');
       code = code.replace(regex, String(value));
+    }
+
+    // Step 2: Fill remaining {{placeholders}} with template default values
+    const remainingPlaceholders = code.match(/\{\{(\w+)\}\}/g);
+    if (remainingPlaceholders && template.parameters) {
+      for (const placeholder of remainingPlaceholders) {
+        const paramName = placeholder.replace(/\{\{|\}\}/g, '');
+        const paramDef = template.parameters.find((p: any) => p.key === paramName);
+        if (paramDef && paramDef.defaultValue !== undefined) {
+          const regex = new RegExp(`\\{\\{${paramName}\\}\\}`, 'g');
+          code = code.replace(regex, String(paramDef.defaultValue));
+        } else {
+          // Smart defaults for common parameter names
+          const smartDefaults: Record<string, string> = {
+            contractName: template.name.replace(/[\s-]+/g, ''),
+            name: template.name.replace(/[\s-]+/g, ''),
+            symbol: template.name.substring(0, 3).toUpperCase(),
+            initialSupply: '1000000',
+            maxSupply: '10000000',
+            ticketPrice: '0.01',
+            maxTickets: '10',
+            initialOwner: '0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266',
+            minDeposit: '0.1',
+            maxDeposit: '100',
+            duration: '86400',
+            goal: '100',
+            rewardRate: '100',
+            fee: '250',
+            feeBps: '250',
+            decimals: '18',
+            baseUri: 'https://api.example.com/metadata/',
+            maxMintPerTx: '10',
+            mintPrice: '0.05',
+            quorum: '51',
+            votingPeriod: '3',
+            proposalThreshold: '1000',
+          };
+          if (smartDefaults[paramName]) {
+            const regex = new RegExp(`\\{\\{${paramName}\\}\\}`, 'g');
+            code = code.replace(regex, smartDefaults[paramName]);
+          }
+        }
+      }
     }
 
     return code;

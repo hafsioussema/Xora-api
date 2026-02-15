@@ -48,7 +48,7 @@
       "key": "rewardRate",
       "label": "Reward Rate (per second)",
       "type": "number",
-      "description": "Rewards distributed per second in wei",
+      "description": "Rewards distributed per second in tinybar",
       "required": true,
       "min": 1
     }

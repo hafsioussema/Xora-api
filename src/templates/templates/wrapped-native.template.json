@@ -1,17 +1,17 @@
 {
   "id": "wrapped-native",
-  "name": "Wrapped Native Token (WETH style)",
+  "name": "Wrapped Native Token (WHBAR style)",
   "category": "token",
   "version": "1.0.0",
-  "description": "Wrapped native token contract (like WETH) that wraps ETH into an ERC20 token",
+  "description": "Wrapped native token contract (like WHBAR) that wraps HBAR into an ERC20 token",
   "tags": [
-    "weth",
+    "whbar",
     "wrapped",
     "native",
     "erc20",
     "wrap"
   ],
-  "baseCode": "// SPDX-License-Identifier: MIT\npragma solidity ^0.8.20;\n\nimport \"@openzeppelin/contracts/token/ERC20/ERC20.sol\";\n\ncontract {{contractName}} is ERC20 {\n    event Deposit(address indexed account, uint256 amount);\n    event Withdrawal(address indexed account, uint256 amount);\n\n    constructor() ERC20(\"{{tokenName}}\", \"{{tokenSymbol}}\") {}\n\n    receive() external payable {\n        deposit();\n    }\n\n    function deposit() public payable {\n        require(msg.value > 0, \"Must send ETH\");\n        _mint(msg.sender, msg.value);\n        emit Deposit(msg.sender, msg.value);\n    }\n\n    function withdraw(uint256 amount) external {\n        require(balanceOf(msg.sender) >= amount, \"Insufficient balance\");\n        _burn(msg.sender, amount);\n        (bool success, ) = payable(msg.sender).call{value: amount}(\"\");\n        require(success, \"ETH transfer failed\");\n        emit Withdrawal(msg.sender, amount);\n    }\n\n    function totalETH() external view returns (uint256) {\n        return address(this).balance;\n    }\n}",
+  "baseCode": "// SPDX-License-Identifier: MIT\npragma solidity ^0.8.20;\n\nimport \"@openzeppelin/contracts/token/ERC20/ERC20.sol\";\n\ncontract {{contractName}} is ERC20 {\n    event Deposit(address indexed account, uint256 amount);\n    event Withdrawal(address indexed account, uint256 amount);\n\n    constructor() ERC20(\"{{tokenName}}\", \"{{tokenSymbol}}\") {}\n\n    receive() external payable {\n        deposit();\n    }\n\n    function deposit() public payable {\n        require(msg.value > 0, \"Must send HBAR\");\n        _mint(msg.sender, msg.value);\n        emit Deposit(msg.sender, msg.value);\n    }\n\n    function withdraw(uint256 amount) external {\n        require(balanceOf(msg.sender) >= amount, \"Insufficient balance\");\n        _burn(msg.sender, amount);\n        (bool success, ) = payable(msg.sender).call{value: amount}(\"\");\n        require(success, \"HBAR transfer failed\");\n        emit Withdrawal(msg.sender, amount);\n    }\n\n    function totalHBAR() external view returns (uint256) {\n        return address(this).balance;\n    }\n}",
   "imports": [
     "@openzeppelin/contracts/token/ERC20/ERC20.sol"
   ],
@@ -20,7 +20,7 @@
       "key": "contractName",
       "label": "Contract Name",
       "type": "string",
-      "description": "Name of the contract (e.g., WETH)",
+      "description": "Name of the contract (e.g., WHBAR)",
       "required": true,
       "pattern": "^[A-Za-z0-9]+$"
     },
@@ -28,14 +28,14 @@
       "key": "tokenName",
       "label": "Token Name",
       "type": "string",
-      "description": "Human-readable name (e.g., Wrapped Ether)",
+      "description": "Human-readable name (e.g., Wrapped HBAR)",
       "required": true
     },
     {
       "key": "tokenSymbol",
       "label": "Token Symbol",
       "type": "string",
-      "description": "Token symbol (e.g., WETH)",
+      "description": "Token symbol (e.g., WHBAR)",
       "required": true,
       "pattern": "^[A-Z0-9]{1,5}$"
     }
@@ -45,7 +45,7 @@
   "auditStatus": "reviewed",
   "lastUpdated": "2026-02-13",
   "matchKeywords": [
-    "weth",
+    "whbar",
     "wrapped",
     "wrap",
     "native",

@@ -116,7 +116,7 @@ export interface CodeGenerationRequest {
   prompt: string;
   blueprintOverride?: Partial<ContractBlueprint>;
   maxIterations?: number; // Default: 3
-  targetNetwork?: 'ethereum' | 'polygon' | 'arbitrum' | 'optimism';
+  targetNetwork?: 'hedera' | 'hedera-testnet';
 }
 
 /**

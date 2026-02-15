@@ -28,9 +28,9 @@
     },
     {
       "key": "ticketPrice",
-      "label": "Ticket Price (ETH)",
+      "label": "Ticket Price (HBAR)",
       "type": "number",
-      "description": "Price per lottery ticket in ETH",
+      "description": "Price per lottery ticket in HBAR",
       "required": true,
       "min": 0,
       "defaultValue": 0.01

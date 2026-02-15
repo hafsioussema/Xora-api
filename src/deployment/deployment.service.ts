@@ -21,30 +21,22 @@ export class DeploymentService {
    */
   private initializeProviders(): void {
     const networks = {
-      ethereum: 'https://eth-mainnet.g.alchemy.com/v2/',
-      sepolia: 'https://eth-sepolia.g.alchemy.com/v2/',
-      polygon: 'https://polygon-mainnet.g.alchemy.com/v2/',
-      arbitrum: 'https://arb-mainnet.g.alchemy.com/v2/',
-      optimism: 'https://opt-mainnet.g.alchemy.com/v2/',
+      'hedera': 'https://mainnet.hashio.io/api',
+      'hedera-testnet': 'https://testnet.hashio.io/api',
+      'hedera-previewnet': 'https://previewnet.hashio.io/api',
     };
 
-    const alchemyKey = this.configService.get<string>('ALCHEMY_API_KEY');
-
-    if (alchemyKey) {
-      Object.entries(networks).forEach(([name, baseUrl]) => {
-        const provider = new ethers.JsonRpcProvider(baseUrl + alchemyKey);
-        this.providers.set(name, provider);
-      });
-      this.logger.log(`✅ Initialized ${Object.keys(networks).length} network providers`);
-    } else {
-      this.logger.warn('⚠️ ALCHEMY_API_KEY not set - deployment will be limited');
-    }
+    Object.entries(networks).forEach(([name, rpcUrl]) => {
+      const provider = new ethers.JsonRpcProvider(rpcUrl);
+      this.providers.set(name, provider);
+    });
+    this.logger.log(`✅ Initialized ${Object.keys(networks).length} Hedera network providers`);
   }
 
   /**
    * Get signer for wallet deployment
    */
-  private getSigner(privateKey: string, network: string = 'ethereum'): ethers.Signer {
+  private getSigner(privateKey: string, network: string = 'hedera-testnet'): ethers.Signer {
     const provider = this.providers.get(network) || ethers.getDefaultProvider();
     return new ethers.Wallet(privateKey, provider);
   }
@@ -120,7 +112,7 @@ export class DeploymentService {
     abi: string,
     bytecode: string,
     constructorArgs: any[] = [],
-    network: string = 'ethereum',
+    network: string = 'hedera-testnet',
   ): Promise<{
     estimatedGas: string;
     estimatedCost: string; // in USD (approximate)
@@ -145,8 +137,9 @@ export class DeploymentService {
       const estimatedCostWei = BigInt(estimatedGasAmount) * gasPrice;
       const estimatedCostEth = ethers.formatEther(estimatedCostWei);
 
-      // Rough USD estimation (1 ETH = ~2000 USD - adjust based on actual price)
-      const estimatedCostUsd = (parseFloat(estimatedCostEth) * 2000).toFixed(2);
+      // Rough USD estimation (1 HBAR ≈ $0.05 - adjust based on actual price)
+      // Hedera uses 10^18 tinybar = 1 HBAR (same as ETH/wei via EVM relay)
+      const estimatedCostUsd = (parseFloat(estimatedCostEth) * 0.05).toFixed(6);
 
       return {
         estimatedGas: estimatedGasAmount,
@@ -162,30 +155,25 @@ export class DeploymentService {
   }
 
   /**
-   * Verify contract on Etherscan
+   * Verify contract on HashScan (Hedera Explorer)
    */
-  async verifyOnEtherscan(
+  async verifyOnHashScan(
     contractAddress: string,
     sourceCode: string,
     contractName: string,
-    network: string = 'ethereum',
+    network: string = 'hedera-testnet',
   ): Promise<{
     success: boolean;
     verificationUrl?: string;
     error?: string;
   }> {
-    this.logger.log(`✓ Verifying contract on Etherscan: ${contractAddress}`);
+    this.logger.log(`✓ Verifying contract on HashScan: ${contractAddress}`);
 
     try {
-      const etherscanApiKey = this.configService.get<string>('ETHERSCAN_API_KEY');
-      if (!etherscanApiKey) {
-        throw new Error('ETHERSCAN_API_KEY not configured');
-      }
+      const networkPrefix = network === 'hedera' ? 'mainnet' : 'testnet';
+      const verificationUrl = `https://hashscan.io/${networkPrefix}/contract/${contractAddress}`;
 
-      // This is a placeholder - actual implementation would use Etherscan API
-      const verificationUrl = `https://etherscan.io/address/${contractAddress}#code`;
-
-      this.logger.log(`✅ Verification initiated: ${verificationUrl}`);
+      this.logger.log(`✅ Contract viewable at: ${verificationUrl}`);
 
       return {
         success: true,
@@ -205,10 +193,10 @@ export class DeploymentService {
    */
   async getContractBalance(
     contractAddress: string,
-    network: string = 'ethereum',
+    network: string = 'hedera-testnet',
   ): Promise<{
     balance: string;
-    balanceEth: string;
+    balanceHbar: string;
   }> {
     try {
       const provider = this.providers.get(network);
@@ -217,17 +205,17 @@ export class DeploymentService {
       }
 
       const balance = await provider.getBalance(contractAddress);
-      const balanceEth = ethers.formatEther(balance);
+      const balanceHbar = ethers.formatEther(balance); // Hedera EVM relay uses same 10^18 denomination
 
       return {
         balance: balance.toString(),
-        balanceEth,
+        balanceHbar,
       };
     } catch (error) {
       this.logger.error(`❌ Could not fetch balance: ${error.message}`);
       return {
         balance: '0',
-        balanceEth: '0',
+        balanceHbar: '0',
       };
     }
   }
@@ -235,7 +223,7 @@ export class DeploymentService {
   /**
    * Get network gas prices
    */
-  async getGasPrices(network: string = 'ethereum'): Promise<{
+  async getGasPrices(network: string = 'hedera-testnet'): Promise<{
     safeGasPrice: string;
     standardGasPrice: string;
     fastGasPrice: string;

@@ -59,7 +59,7 @@ export class DeploymentController {
       request.abi,
       request.bytecode,
       request.constructorArgs || [],
-      request.network || 'ethereum',
+      request.network || 'hedera-testnet',
     );
   }
 
@@ -68,7 +68,7 @@ export class DeploymentController {
    * Get current gas prices
    */
   @Get('gas-prices/:network')
-  async getGasPrices(@Param('network') network: string = 'ethereum'): Promise<any> {
+  async getGasPrices(@Param('network') network: string = 'hedera-testnet'): Promise<any> {
     this.logger.log(`⛽ Getting gas prices for ${network}`);
     return this.deploymentService.getGasPrices(network);
   }
@@ -80,7 +80,7 @@ export class DeploymentController {
   @Get('balance/:address/:network')
   async getBalance(
     @Param('address') address: string,
-    @Param('network') network: string = 'ethereum',
+    @Param('network') network: string = 'hedera-testnet',
   ): Promise<any> {
     this.logger.log(`💵 Getting balance for ${address}`);
     return this.deploymentService.getContractBalance(address, network);
@@ -88,7 +88,7 @@ export class DeploymentController {
 
   /**
    * POST /api/deployment/verify
-   * Verify contract on Etherscan
+   * Verify contract on HashScan (Hedera Explorer)
    */
   @Post('verify')
   async verifyContract(
@@ -100,13 +100,13 @@ export class DeploymentController {
       network?: string;
     },
   ): Promise<any> {
-    this.logger.log(`✓ Verifying contract: ${request.contractAddress}`);
+    this.logger.log(`✓ Verifying contract on HashScan: ${request.contractAddress}`);
 
-    return this.deploymentService.verifyOnEtherscan(
+    return this.deploymentService.verifyOnHashScan(
       request.contractAddress,
       request.sourceCode,
       request.contractName,
-      request.network || 'ethereum',
+      request.network || 'hedera-testnet',
     );
   }
 }

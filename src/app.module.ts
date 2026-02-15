@@ -12,6 +12,7 @@ import { IntegrationModule } from './integration/integration.module';
 import { ContractsModule } from './contracts/contracts.module';
 import { DeploymentModule } from './deployment/deployment.module';
 import { OptimizationModule } from './optimization/optimization.module';
+import { SecurityAuditModule } from './security-audit/security-audit.module';
 
 @Module({
   imports: [
@@ -34,6 +35,7 @@ import { OptimizationModule } from './optimization/optimization.module';
     ContractsModule,
     DeploymentModule,
     OptimizationModule,
+    SecurityAuditModule,
   ],
   controllers: [AppController],
   providers: [AppService],

@@ -13,3 +13,10 @@ yarn-error.log*
 *.swp
 *.swo
 coverage/
+# Python & API
+venv/
+__pycache__/
+*.pyc
+*.pyo
+ai-trading-assistant/server_log*.txt
+ai-trading-assistant/__pycache__/

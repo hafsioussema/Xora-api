@@ -15,7 +15,7 @@ import { PublicKey } from '@hashgraph/sdk';
 export class WalletsService {
   constructor(
     @InjectModel(Wallet.name) private walletModel: Model<WalletDocument>,
-  ) {}
+  ) { }
 
   private getMirrorNodeBaseUrl(): string {
     if (process.env.HEDERA_MIRROR_NODE_URL) {
@@ -168,9 +168,9 @@ export class WalletsService {
    */
   async findPrimaryWallet(userId: string): Promise<WalletDocument | null> {
     return this.walletModel
-      .findOne({ 
-        userId: new Types.ObjectId(userId), 
-        isPrimary: true 
+      .findOne({
+        userId: new Types.ObjectId(userId),
+        isPrimary: true
       })
       .exec();
   }
@@ -348,9 +348,9 @@ export class WalletsService {
     }
 
     // Verify signature based on chain type
-    if (wallet.chainType === ChainType.ETHEREUM || 
-        wallet.chainType === ChainType.POLYGON || 
-        wallet.chainType === ChainType.BSC) {
+    if (wallet.chainType === ChainType.ETHEREUM ||
+      wallet.chainType === ChainType.POLYGON ||
+      wallet.chainType === ChainType.BSC) {
       // SIWE verification for EVM chains
       const siweMessage = new SiweMessage(message);
       const fields = await siweMessage.verify({ signature });
@@ -449,8 +449,15 @@ export class WalletsService {
     if (wallet.isPrimary) {
       // Check if user has other wallets
       const userWallets = await this.findAllByUserId(userId);
-      if (userWallets.length > 1) {
-        throw new Error('Cannot remove primary wallet. Please set another wallet as primary first.');
+      const remainingWallets = userWallets.filter(w => w.id !== walletId && w._id.toString() !== walletId);
+
+      if (remainingWallets.length > 0) {
+        // Automatically set the most recently used (or first available) as primary
+        // findAllByUserId sorts by isPrimary descending, then createdAt ascending
+        // So just pick the first one from the filtered list
+        const newPrimary = remainingWallets[0];
+        newPrimary.isPrimary = true;
+        await newPrimary.save();
       }
     }
 

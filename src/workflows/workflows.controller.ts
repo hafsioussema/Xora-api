@@ -1,0 +1,256 @@
+import {
+    Controller,
+    Get,
+    Post,
+    Delete,
+    Patch,
+    Body,
+    Param,
+    Query,
+    UseGuards,
+    Request,
+} from '@nestjs/common';
+import { ApiTags, ApiOperation, ApiResponse, ApiBearerAuth, ApiParam, ApiQuery } from '@nestjs/swagger';
+import { WorkflowsService } from './workflows.service';
+import { N8nService } from './services/n8n.service';
+import { CreateWorkflowDto } from './dto/create-workflow.dto';
+import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
+import { Workflow } from './schemas/workflow.schema';
+
+@ApiTags('Workflows')
+@Controller('workflows')
+@UseGuards(JwtAuthGuard)
+export class WorkflowsController {
+    constructor(
+        private readonly workflowsService: WorkflowsService,
+        private readonly n8nService: N8nService,
+    ) { }
+
+    // ════════════════════════════════════════════════════
+    //  CRUD
+    // ════════════════════════════════════════════════════
+
+    @Post()
+    @ApiBearerAuth('JWT')
+    @ApiOperation({ summary: 'Create a new workflow and deploy to n8n' })
+    @ApiResponse({ status: 201, description: 'Workflow created and deployed', type: Workflow })
+    create(@Body() createWorkflowDto: CreateWorkflowDto, @Request() req) {
+        return this.workflowsService.create(createWorkflowDto, req.user.userId);
+    }
+
+    @Get()
+    @ApiBearerAuth('JWT')
+    @ApiOperation({ summary: 'List all workflows for the authenticated user' })
+    @ApiQuery({ name: 'withStats', required: false, type: Boolean, description: 'Include execution stats' })
+    @ApiResponse({ status: 200, description: 'Array of user workflows', type: [Workflow] })
+    findAll(@Request() req, @Query('withStats') withStats: string) {
+        return this.workflowsService.findAll(req.user.userId, withStats === 'true');
+    }
+
+    @Get('templates')
+    @ApiOperation({ summary: 'Get available workflow templates' })
+    @ApiResponse({
+        status: 200,
+        description: 'Template configuration',
+        schema: {
+            example: {
+                templates: {
+                    telegram: [
+                        {
+                            id: 'telegram-intelligent',
+                            name: 'AI Assistant',
+                            description: 'Bot avec mémoire',
+                            icon: '🤖',
+                            variables: { BOT_NAME: 'required' },
+                            configFields: []
+                        }
+                    ]
+                }
+            }
+        }
+    })
+    getTemplates() {
+        return this.n8nService.getAvailableTemplates();
+    }
+
+    @Get('summary-stats')
+    @ApiBearerAuth('JWT')
+    @ApiOperation({ summary: 'Get aggregated summary stats for all user workflows' })
+    @ApiResponse({
+        status: 200,
+        description: 'Aggregated summary stats',
+        schema: {
+            example: {
+                activeAgents: 5,
+                totalRuns: 120,
+                uptime: 98,
+                contractsGenerated: 0,
+                apiCallsToday: 0
+            }
+        }
+    })
+    getSummaryStats(@Request() req) {
+        return this.workflowsService.getSummaryStats(req.user.userId);
+    }
+
+    @Get(':id')
+    @ApiBearerAuth('JWT')
+    @ApiOperation({ summary: 'Get a single workflow by ID' })
+    @ApiParam({ name: 'id', description: 'MongoDB Workflow ID' })
+    @ApiResponse({ status: 200, description: 'Workflow details', type: Workflow })
+    @ApiResponse({ status: 404, description: 'Workflow not found' })
+    findOne(@Param('id') id: string, @Request() req) {
+        return this.workflowsService.findOne(id, req.user.userId);
+    }
+
+    @Delete(':id')
+    @ApiBearerAuth('JWT')
+    @ApiOperation({ summary: 'Delete a workflow from both DB and n8n' })
+    @ApiParam({ name: 'id', description: 'MongoDB Workflow ID' })
+    @ApiResponse({ status: 200, description: 'Workflow deleted' })
+    @ApiResponse({ status: 404, description: 'Workflow not found' })
+    remove(@Param('id') id: string, @Request() req) {
+        return this.workflowsService.remove(id, req.user.userId);
+    }
+
+    // ════════════════════════════════════════════════════
+    //  SYNC
+    // ════════════════════════════════════════════════════
+
+    @Post('sync')
+    @ApiBearerAuth('JWT')
+    @ApiOperation({
+        summary: 'Bidirectional sync between DB and n8n',
+        description: 'Imports missing n8n workflows to DB, re-deploys DB-only workflows to n8n, and updates existing ones.',
+    })
+    @ApiResponse({
+        status: 200,
+        description: 'Sync stats',
+        schema: {
+            example: {
+                imported: 2,
+                redeployed: 1,
+                updated: 5,
+                errors: []
+            }
+        }
+    })
+    syncWithN8n(@Request() req) {
+        return this.workflowsService.syncWithN8n(req.user.userId);
+    }
+
+    // ════════════════════════════════════════════════════
+    //  EXECUTIONS
+    // ════════════════════════════════════════════════════
+
+    @Get(':id/executions')
+    @ApiBearerAuth('JWT')
+    @ApiOperation({ summary: 'Get execution history for a workflow' })
+    @ApiParam({ name: 'id', description: 'MongoDB Workflow ID' })
+    @ApiQuery({ name: 'limit', required: false, description: 'Max results (default 20)' })
+    @ApiResponse({
+        status: 200,
+        description: 'Execution history',
+        schema: {
+            example: [
+                {
+                    id: '12345',
+                    status: 'success',
+                    startedAt: '2024-02-14T10:00:00Z',
+                    stoppedAt: '2024-02-14T10:00:05Z',
+                    mode: 'webhook'
+                }
+            ]
+        }
+    })
+    getExecutions(
+        @Param('id') id: string,
+        @Query('limit') limit: string,
+        @Request() req,
+    ) {
+        return this.workflowsService.getExecutions(id, req.user.userId, limit ? parseInt(limit, 10) : 20);
+    }
+
+
+
+    @Get(':id/stats')
+    @ApiBearerAuth('JWT')
+    @ApiOperation({ summary: 'Get aggregated stats for a workflow' })
+    @ApiParam({ name: 'id', description: 'MongoDB Workflow ID' })
+    @ApiQuery({ name: 'range', required: false, enum: ['24h', '7d'], description: 'Time range for trends' })
+    @ApiResponse({
+        status: 200,
+        description: 'Aggregated stats',
+        schema: {
+            example: {
+                total: 150,
+                success: 145,
+                error: 5,
+                successRate: '96.67%',
+                lastExecution: '2024-02-14T10:00:00Z'
+            }
+        }
+    })
+    getStats(
+        @Param('id') id: string,
+        @Query('range') range: string,
+        @Request() req
+    ) {
+        return this.workflowsService.getWorkflowStats(id, req.user.userId, range || '24h');
+    }
+
+    // ════════════════════════════════════════════════════
+    //  ACTIVATE / DEACTIVATE
+    // ════════════════════════════════════════════════════
+
+    @Patch(':id/activate')
+    @ApiBearerAuth('JWT')
+    @ApiOperation({ summary: 'Activate a workflow in n8n' })
+    @ApiParam({ name: 'id', description: 'MongoDB Workflow ID' })
+    @ApiResponse({ status: 200, description: 'Workflow activated' })
+    activate(@Param('id') id: string, @Request() req) {
+        return this.workflowsService.toggleActive(id, req.user.userId, true);
+    }
+
+    @Patch(':id/deactivate')
+    @ApiBearerAuth('JWT')
+    @ApiOperation({ summary: 'Deactivate a workflow in n8n' })
+    @ApiParam({ name: 'id', description: 'MongoDB Workflow ID' })
+    @ApiResponse({ status: 200, description: 'Workflow deactivated' })
+    deactivate(@Param('id') id: string, @Request() req) {
+        return this.workflowsService.toggleActive(id, req.user.userId, false);
+    }
+
+    // ════════════════════════════════════════════════════
+    //  CREDENTIALS
+    // ════════════════════════════════════════════════════
+
+    @Get('n8n/credentials')
+    @ApiBearerAuth('JWT')
+    @ApiOperation({ summary: 'List all n8n credentials' })
+    @ApiResponse({
+        status: 200,
+        description: 'Array of credential objects',
+        schema: {
+            example: [
+                {
+                    id: 'DtSRE...',
+                    name: 'Google Sheets (User 123)',
+                    type: 'googleSheetsOAuth2Api'
+                }
+            ]
+        }
+    })
+    listCredentials(@Request() req) {
+        return this.workflowsService.getUserCredentials(req.user.userId);
+    }
+
+    @Delete('n8n/credentials/:credentialId')
+    @ApiBearerAuth('JWT')
+    @ApiOperation({ summary: 'Delete an n8n credential' })
+    @ApiParam({ name: 'credentialId', description: 'n8n credential ID' })
+    @ApiResponse({ status: 200, description: 'Credential deleted' })
+    deleteCredential(@Param('credentialId') credentialId: string) {
+        return this.n8nService.deleteCredential(credentialId);
+    }
+}

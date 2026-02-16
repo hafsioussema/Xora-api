@@ -4,6 +4,7 @@ All values are loaded from environment variables / .env file.
 """
 from pydantic_settings import BaseSettings
 from pydantic import Field
+from pathlib import Path
 
 
 class Settings(BaseSettings):
@@ -72,7 +73,7 @@ class Settings(BaseSettings):
     data_collection_interval_minutes: int = Field(default=5)
 
     model_config = {
-        "env_file": ".env",
+        "env_file": str(Path(__file__).parent.parent.parent / ".env"),
         "env_file_encoding": "utf-8",
         # Allow extra fields in .env (like comments or unused vars)
         "extra": "ignore", 

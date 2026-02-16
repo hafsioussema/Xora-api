@@ -1,0 +1,50 @@
+import { Prop, Schema, SchemaFactory } from '@nestjs/mongoose';
+import { Document } from 'mongoose';
+import { ApiProperty } from '@nestjs/swagger';
+
+export type WorkflowDocument = Workflow & Document;
+
+@Schema({ timestamps: true })
+export class Workflow {
+  @ApiProperty({ example: 'Bot Immobilier', description: 'Nom du workflow' })
+  @Prop({ required: true })
+  name: string;
+
+  @ApiProperty({ example: 'Collecte de leads pour appartements', description: 'Description du bot' })
+  @Prop()
+  description: string;
+
+  @ApiProperty({ example: '65c123...', description: 'ID de l\'utilisateur propriétaire' })
+  @Prop({ required: true })
+  userId: string;
+
+  @ApiProperty({ example: '12345', description: 'ID du workflow sur l\'instance n8n' })
+  @Prop()
+  n8nWorkflowId: string;
+
+  @ApiProperty({ example: true, description: 'Si le workflow est actif sur n8n' })
+  @Prop({ default: false })
+  n8nActive: boolean;
+
+  @ApiProperty({ enum: ['telegram', 'whatsapp', 'manual', 'n8n-import'], description: 'Type de trigger' })
+  @Prop({ required: true, enum: ['telegram', 'whatsapp', 'manual', 'n8n-import'] })
+  triggerType: string;
+
+  @ApiProperty({ example: 'telegram-lead-collector', description: 'ID du template source' })
+  @Prop()
+  templateId: string;
+
+  @ApiProperty({ description: 'Structure JSON complète du workflow n8n' })
+  @Prop({ type: Object })
+  n8nWorkflowJson: Record<string, any>;
+
+  @ApiProperty({ example: true, description: 'Statut global du bot' })
+  @Prop({ default: true })
+  isActive: boolean;
+
+  @ApiProperty({ description: 'Métadonnées (tokens, IDs de credentials, etc.)' })
+  @Prop({ type: Object })
+  metadata: Record<string, any>;
+}
+
+export const WorkflowSchema = SchemaFactory.createForClass(Workflow);

@@ -1,0 +1,134 @@
+import { Controller, Post, Get, Body, Param, Logger } from '@nestjs/common';
+import { CodeGenerationRequest, CodeGenerationResponse } from './interfaces/blueprint.interface';
+import { AICodeGenerationOrchestratorService } from './services/ai-codegen-orchestrator.service';
+
+@Controller('codegen')
+export class CodegenController {
+  private readonly logger = new Logger(CodegenController.name);
+
+  constructor(
+    private codegenOrchestrator: AICodeGenerationOrchestratorService,
+  ) {}
+
+  /**
+   * POST /api/codegen/generate
+   * Main endpoint: Generate smart contract with AI feedback loop
+   *
+   * @example
+   * {
+   *   "prompt": "Create an ERC20 token with mint and burn functions",
+   *   "maxIterations": 3
+   * }
+   */
+  @Post('generate')
+  async generateSmartContract(
+    @Body() request: CodeGenerationRequest,
+  ): Promise<CodeGenerationResponse> {
+    this.logger.log(`🚀 Received code generation request`);
+    
+    try {
+      const response = await this.codegenOrchestrator.generateSmartContract(request);
+      
+      if (response.success) {
+        this.logger.log(`✅ Generated successfully in ${response.totalIterations} iterations`);
+      } else {
+        this.logger.warn(`❌ Generation failed after ${response.totalIterations} iterations`);
+      }
+
+      return response;
+    } catch (error) {
+      this.logger.error(`❌ Controller error: ${error.message}`);
+      throw error;
+    }
+  }
+
+  /**
+   * POST /api/codegen/generate-from-blueprint
+   * Generate code directly from blueprint (skip LLM blueprint generation)
+   *
+   * @example
+   * {
+   *   "blueprint": {...},
+   *   "maxIterations": 2
+   * }
+   */
+  @Post('generate-from-blueprint')
+  async generateFromBlueprint(
+    @Body() request: any,
+  ): Promise<CodeGenerationResponse> {
+    this.logger.log(`🔨 Generating from blueprint`);
+
+    if (!request.blueprint) {
+      throw new Error('Blueprint is required');
+    }
+
+    const codeGenRequest: CodeGenerationRequest = {
+      prompt: request.blueprint.contractName,
+      blueprintOverride: request.blueprint,
+      maxIterations: request.maxIterations || 2,
+    };
+
+    return this.codegenOrchestrator.generateSmartContract(codeGenRequest);
+  }
+
+  /**
+   * GET /api/codegen/demo
+   * Demo endpoint showing how to use the code generation engine
+   */
+  @Get('demo')
+  async demo(): Promise<any> {
+    this.logger.log(`📚 Demo request`);
+
+    const demoRequest: CodeGenerationRequest = {
+      prompt: `Create a simple ERC20 token contract called "PromptToken" with the following requirements:
+        - Initial supply of 1,000,000 tokens with 18 decimals
+        - Symbol: PCT
+        - Standard transfer and approval functions
+        - Owner-based mint and burn functions
+        - Proper events for all state changes`,
+      maxIterations: 3,
+    };
+
+    return this.codegenOrchestrator.generateSmartContract(demoRequest);
+  }
+
+  /**
+   * POST /api/codegen/validate-blueprint
+   * Validate a blueprint before compilation
+   */
+  @Post('validate-blueprint')
+  async validateBlueprint(@Body() blueprint: any): Promise<{
+    valid: boolean;
+    errors: string[];
+  }> {
+    this.logger.log(`✓ Validating blueprint: ${blueprint.contractName}`);
+    return this.codegenOrchestrator.validateBlueprint(blueprint);
+  }
+
+  /**
+   * POST /api/codegen/stats
+   * Get statistics about generation iterations
+   */
+  @Post('stats')
+  async getStats(@Body() response: CodeGenerationResponse): Promise<any> {
+    this.logger.log(`📊 calculating statistics`);
+
+    if (!response.iterations) {
+      return { error: 'No iterations found' };
+    }
+
+    const stats = this.codegenOrchestrator.getIterationStats(response.iterations);
+
+    return {
+      ...stats,
+      success: response.success,
+      totalTime: response.generationTime,
+      blueprint: {
+        name: response.blueprint.contractName,
+        functions: response.blueprint.functions.length,
+        stateVariables: response.blueprint.stateVariables.length,
+        events: (response.blueprint.events || []).length,
+      },
+    };
+  }
+}

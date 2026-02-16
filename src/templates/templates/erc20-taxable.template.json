@@ -1,0 +1,192 @@
+{
+  "id": "erc20-taxable",
+  "name": "ERC20 Token (Tax/Fee on Transfer)",
+  "category": "token",
+  "version": "1.0.0",
+  "description": "ERC20 token that charges a percentage fee on each transfer, sent to a fee wallet",
+  "tags": [
+    "token",
+    "erc20",
+    "tax",
+    "fee",
+    "reflection",
+    "deflationary"
+  ],
+  "baseCode": "// SPDX-License-Identifier: MIT\npragma solidity ^0.8.20;\n\nimport \"@openzeppelin/contracts/token/ERC20/ERC20.sol\";\nimport \"@openzeppelin/contracts/access/Ownable.sol\";\n\ncontract {{tokenName}} is ERC20, Ownable {\n    uint256 public transferFeePercent;\n    address public feeRecipient;\n    mapping(address => bool) public isExemptFromFee;\n\n    constructor(uint256 initialSupply, uint256 _feePercent, address _feeRecipient) \n        ERC20(\"{{tokenFullName}}\", \"{{tokenSymbol}}\") \n        Ownable(msg.sender) \n    {\n        require(_feePercent <= 25, \"Fee too high\");\n        transferFeePercent = _feePercent;\n        feeRecipient = _feeRecipient;\n        isExemptFromFee[msg.sender] = true;\n        isExemptFromFee[_feeRecipient] = true;\n        _mint(msg.sender, initialSupply * 10 ** decimals());\n    }\n\n    function setFeePercent(uint256 _feePercent) external onlyOwner {\n        require(_feePercent <= 25, \"Fee too high\");\n        transferFeePercent = _feePercent;\n    }\n\n    function setFeeRecipient(address _feeRecipient) external onlyOwner {\n        feeRecipient = _feeRecipient;\n    }\n\n    function setFeeExempt(address account, bool exempt) external onlyOwner {\n        isExemptFromFee[account] = exempt;\n    }\n\n    function _update(address from, address to, uint256 amount) internal override {\n        if (isExemptFromFee[from] || isExemptFromFee[to] || from == address(0) || to == address(0)) {\n            super._update(from, to, amount);\n        } else {\n            uint256 fee = (amount * transferFeePercent) / 100;\n            super._update(from, feeRecipient, fee);\n            super._update(from, to, amount - fee);\n        }\n    }\n}",
+  "imports": [
+    "@openzeppelin/contracts/token/ERC20/ERC20.sol",
+    "@openzeppelin/contracts/access/Ownable.sol"
+  ],
+  "parameters": [
+    {
+      "key": "tokenName",
+      "label": "Contract Name",
+      "type": "string",
+      "description": "Name of the contract (no spaces)",
+      "required": true,
+      "pattern": "^[A-Za-z0-9]+$"
+    },
+    {
+      "key": "tokenFullName",
+      "label": "Token Full Name",
+      "type": "string",
+      "description": "Human-readable token name",
+      "required": true
+    },
+    {
+      "key": "tokenSymbol",
+      "label": "Token Symbol",
+      "type": "string",
+      "description": "Token ticker (max 5 chars)",
+      "required": true,
+      "pattern": "^[A-Z0-9]{1,5}$"
+    },
+    {
+      "key": "initialSupply",
+      "label": "Initial Supply",
+      "type": "number",
+      "description": "Total supply of tokens to mint initially",
+      "required": true,
+      "min": 1
+    },
+    {
+      "key": "feePercent",
+      "label": "Transfer Fee (%)",
+      "type": "number",
+      "description": "Percentage fee on each transfer (0-25)",
+      "required": true,
+      "min": 0,
+      "max": 25,
+      "defaultValue": 2
+    }
+  ],
+  "complexity": "intermediate",
+  "estimatedGasUsage": "2.0M",
+  "auditStatus": "reviewed",
+  "lastUpdated": "2026-02-13",
+  "matchKeywords": [
+    "token",
+    "erc20",
+    "tax",
+    "fee",
+    "transfer fee",
+    "reflection",
+    "deflationary"
+  ],
+  "relatedFeatures": [
+    "fee",
+    "tax",
+    "transfer",
+    "deflationary"
+  ],
+  "features": [
+    {
+      "id": "pausable",
+      "name": "Pausable",
+      "description": "Allow contract owner to pause/unpause all transfers in case of emergency",
+      "category": "security",
+      "incompatibleWith": [],
+      "requires": [],
+      "imports": [
+        "@openzeppelin/contracts/security/Pausable.sol"
+      ],
+      "inheritances": [
+        "Pausable"
+      ],
+      "constructorCode": "",
+      "bodyCode": "    function pause() public onlyOwner {\n        _pause();\n    }\n\n    function unpause() public onlyOwner {\n        _unpause();\n    }",
+      "gasImpact": "low",
+      "securityNotes": "Only the owner can pause/unpause. Useful for emergency situations."
+    },
+    {
+      "id": "reentrancy-guard",
+      "name": "Reentrancy Guard",
+      "description": "Protect functions from reentrancy attacks using OpenZeppelin ReentrancyGuard",
+      "category": "security",
+      "incompatibleWith": [],
+      "requires": [],
+      "imports": [
+        "@openzeppelin/contracts/security/ReentrancyGuard.sol"
+      ],
+      "inheritances": [
+        "ReentrancyGuard"
+      ],
+      "constructorCode": "",
+      "bodyCode": "    // Add nonReentrant modifier to external functions that transfer funds",
+      "gasImpact": "low",
+      "securityNotes": "Prevents reentrancy attacks. Add nonReentrant modifier to vulnerable functions."
+    },
+    {
+      "id": "access-roles",
+      "name": "Role-Based Access Control",
+      "description": "Replace simple Ownable with granular role-based permissions (MINTER_ROLE, PAUSER_ROLE, etc.)",
+      "category": "access",
+      "incompatibleWith": [
+        "access-ownable2step"
+      ],
+      "requires": [],
+      "imports": [
+        "@openzeppelin/contracts/access/AccessControl.sol"
+      ],
+      "inheritances": [
+        "AccessControl"
+      ],
+      "constructorCode": "        _grantRole(DEFAULT_ADMIN_ROLE, msg.sender);",
+      "bodyCode": "    bytes32 public constant MINTER_ROLE = keccak256(\"MINTER_ROLE\");\n    bytes32 public constant PAUSER_ROLE = keccak256(\"PAUSER_ROLE\");\n    bytes32 public constant ADMIN_ROLE = keccak256(\"ADMIN_ROLE\");",
+      "gasImpact": "medium",
+      "securityNotes": "More flexible than Ownable. Each role can be granted/revoked independently."
+    },
+    {
+      "id": "blacklist",
+      "name": "Address Blacklist",
+      "description": "Block specific addresses from sending or receiving tokens (compliance/security)",
+      "category": "compliance",
+      "incompatibleWith": [],
+      "requires": [],
+      "imports": [],
+      "inheritances": [],
+      "constructorCode": "",
+      "bodyCode": "    mapping(address => bool) private _blacklisted;\n\n    event AddressBlacklisted(address indexed account);\n    event AddressUnblacklisted(address indexed account);\n\n    modifier notBlacklisted(address account) {\n        require(!_blacklisted[account], \"Address is blacklisted\");\n        _;\n    }\n\n    function blacklist(address account) external onlyOwner {\n        _blacklisted[account] = true;\n        emit AddressBlacklisted(account);\n    }\n\n    function unblacklist(address account) external onlyOwner {\n        _blacklisted[account] = false;\n        emit AddressUnblacklisted(account);\n    }\n\n    function isBlacklisted(address account) public view returns (bool) {\n        return _blacklisted[account];\n    }",
+      "gasImpact": "medium",
+      "securityNotes": "Required for compliance in some jurisdictions."
+    },
+    {
+      "id": "whitelist",
+      "name": "Address Whitelist",
+      "description": "Only allow whitelisted addresses to interact with the contract",
+      "category": "compliance",
+      "incompatibleWith": [],
+      "requires": [],
+      "imports": [],
+      "inheritances": [],
+      "constructorCode": "",
+      "bodyCode": "    mapping(address => bool) private _whitelisted;\n\n    event AddressWhitelisted(address indexed account);\n    event AddressRemovedFromWhitelist(address indexed account);\n\n    modifier onlyWhitelisted(address account) {\n        require(_whitelisted[account], \"Address not whitelisted\");\n        _;\n    }\n\n    function addToWhitelist(address account) external onlyOwner {\n        _whitelisted[account] = true;\n        emit AddressWhitelisted(account);\n    }\n\n    function removeFromWhitelist(address account) external onlyOwner {\n        _whitelisted[account] = false;\n        emit AddressRemovedFromWhitelist(account);\n    }\n\n    function isWhitelisted(address account) public view returns (bool) {\n        return _whitelisted[account];\n    }",
+      "gasImpact": "medium",
+      "securityNotes": "Use for private sales, KYC compliance, or restricted transfers."
+    },
+    {
+      "id": "max-tx-limit",
+      "name": "Max Transaction Limit",
+      "description": "Limit the maximum amount per transaction to prevent whale manipulation",
+      "category": "security",
+      "incompatibleWith": [],
+      "requires": [],
+      "imports": [],
+      "inheritances": [],
+      "constructorCode": "",
+      "bodyCode": "    uint256 public maxTransactionAmount;\n\n    event MaxTransactionAmountUpdated(uint256 newAmount);\n\n    function setMaxTransactionAmount(uint256 amount) external onlyOwner {\n        require(amount > 0, \"Amount must be > 0\");\n        maxTransactionAmount = amount;\n        emit MaxTransactionAmountUpdated(amount);\n    }",
+      "parameters": [
+        {
+          "key": "maxTxAmount",
+          "label": "Max Transaction Amount",
+          "type": "number",
+          "description": "Maximum tokens per transaction",
+          "required": true,
+          "min": 1
+        }
+      ],
+      "gasImpact": "low",
+      "securityNotes": "Prevents whale dumps."
+    }
+  ]
+}

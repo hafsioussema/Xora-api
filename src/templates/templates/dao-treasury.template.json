@@ -1,0 +1,136 @@
+{
+  "id": "dao-treasury",
+  "name": "DAO Treasury",
+  "category": "governance",
+  "version": "1.0.0",
+  "description": "DAO treasury with proposal-based spending, budget limits, and multi-token support",
+  "tags": [
+    "dao",
+    "treasury",
+    "budget",
+    "spending",
+    "governance",
+    "fund"
+  ],
+  "baseCode": "// SPDX-License-Identifier: MIT\npragma solidity ^0.8.20;\n\nimport \"@openzeppelin/contracts/token/ERC20/IERC20.sol\";\nimport \"@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol\";\nimport \"@openzeppelin/contracts/access/AccessControl.sol\";\nimport \"@openzeppelin/contracts/utils/ReentrancyGuard.sol\";\n\ncontract {{contractName}} is AccessControl, ReentrancyGuard {\n    using SafeERC20 for IERC20;\n\n    bytes32 public constant PROPOSER_ROLE = keccak256(\"PROPOSER_ROLE\");\n    bytes32 public constant APPROVER_ROLE = keccak256(\"APPROVER_ROLE\");\n    bytes32 public constant EXECUTOR_ROLE = keccak256(\"EXECUTOR_ROLE\");\n\n    struct SpendingProposal {\n        address token;\n        address recipient;\n        uint256 amount;\n        string description;\n        uint256 approvals;\n        uint256 createdAt;\n        bool executed;\n        bool cancelled;\n    }\n\n    uint256 public requiredApprovals = {{requiredApprovals}};\n    uint256 public spendingLimit = {{spendingLimit}} ether;\n    uint256 private _nextProposalId;\n\n    mapping(uint256 => SpendingProposal) public proposals;\n    mapping(uint256 => mapping(address => bool)) public hasApproved;\n\n    event ProposalCreated(uint256 indexed proposalId, address token, address recipient, uint256 amount);\n    event ProposalApproved(uint256 indexed proposalId, address approver);\n    event ProposalExecuted(uint256 indexed proposalId);\n    event ProposalCancelled(uint256 indexed proposalId);\n    event FundsReceived(address indexed token, address sender, uint256 amount);\n\n    constructor() {\n        _grantRole(DEFAULT_ADMIN_ROLE, msg.sender);\n        _grantRole(PROPOSER_ROLE, msg.sender);\n        _grantRole(APPROVER_ROLE, msg.sender);\n        _grantRole(EXECUTOR_ROLE, msg.sender);\n    }\n\n    receive() external payable {\n        emit FundsReceived(address(0), msg.sender, msg.value);\n    }\n\n    function depositToken(address token, uint256 amount) external {\n        IERC20(token).safeTransferFrom(msg.sender, address(this), amount);\n        emit FundsReceived(token, msg.sender, amount);\n    }\n\n    function propose(\n        address token,\n        address recipient,\n        uint256 amount,\n        string calldata description\n    ) external onlyRole(PROPOSER_ROLE) returns (uint256) {\n        require(amount <= spendingLimit, \"Exceeds spending limit\");\n\n        uint256 proposalId = _nextProposalId++;\n        proposals[proposalId] = SpendingProposal({\n            token: token,\n            recipient: recipient,\n            amount: amount,\n            description: description,\n            approvals: 0,\n            createdAt: block.timestamp,\n            executed: false,\n            cancelled: false\n        });\n\n        emit ProposalCreated(proposalId, token, recipient, amount);\n        return proposalId;\n    }\n\n    function approve(uint256 proposalId) external onlyRole(APPROVER_ROLE) {\n        SpendingProposal storage proposal = proposals[proposalId];\n        require(!proposal.executed && !proposal.cancelled, \"Invalid proposal\");\n        require(!hasApproved[proposalId][msg.sender], \"Already approved\");\n\n        hasApproved[proposalId][msg.sender] = true;\n        proposal.approvals++;\n        emit ProposalApproved(proposalId, msg.sender);\n    }\n\n    function execute(uint256 proposalId) external onlyRole(EXECUTOR_ROLE) nonReentrant {\n        SpendingProposal storage proposal = proposals[proposalId];\n        require(!proposal.executed && !proposal.cancelled, \"Invalid proposal\");\n        require(proposal.approvals >= requiredApprovals, \"Insufficient approvals\");\n\n        proposal.executed = true;\n\n        if (proposal.token == address(0)) {\n            (bool success, ) = payable(proposal.recipient).call{value: proposal.amount}(\"\");\n            require(success, \"HBAR transfer failed\");\n        } else {\n            IERC20(proposal.token).safeTransfer(proposal.recipient, proposal.amount);\n        }\n\n        emit ProposalExecuted(proposalId);\n    }\n\n    function cancel(uint256 proposalId) external onlyRole(PROPOSER_ROLE) {\n        proposals[proposalId].cancelled = true;\n        emit ProposalCancelled(proposalId);\n    }\n\n    function setRequiredApprovals(uint256 _required) external onlyRole(DEFAULT_ADMIN_ROLE) {\n        requiredApprovals = _required;\n    }\n\n    function setSpendingLimit(uint256 _limit) external onlyRole(DEFAULT_ADMIN_ROLE) {\n        spendingLimit = _limit;\n    }\n\n    function getHBARBalance() external view returns (uint256) {\n        return address(this).balance;\n    }\n\n    function getTokenBalance(address token) external view returns (uint256) {\n        return IERC20(token).balanceOf(address(this));\n    }\n}",
+  "imports": [
+    "@openzeppelin/contracts/token/ERC20/IERC20.sol",
+    "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol",
+    "@openzeppelin/contracts/access/AccessControl.sol",
+    "@openzeppelin/contracts/utils/ReentrancyGuard.sol"
+  ],
+  "parameters": [
+    {
+      "key": "contractName",
+      "label": "Contract Name",
+      "type": "string",
+      "description": "Name of the treasury contract",
+      "required": true,
+      "pattern": "^[A-Za-z0-9]+$"
+    },
+    {
+      "key": "requiredApprovals",
+      "label": "Required Approvals",
+      "type": "number",
+      "description": "Number of approvals needed to execute spending",
+      "required": true,
+      "min": 1,
+      "defaultValue": 2
+    },
+    {
+      "key": "spendingLimit",
+      "label": "Spending Limit (HBAR)",
+      "type": "number",
+      "description": "Maximum amount per spending proposal in HBAR",
+      "required": true,
+      "min": 0,
+      "defaultValue": 100
+    }
+  ],
+  "complexity": "advanced",
+  "estimatedGasUsage": "3.8M",
+  "auditStatus": "reviewed",
+  "lastUpdated": "2026-02-13",
+  "matchKeywords": [
+    "treasury",
+    "dao",
+    "fund",
+    "budget",
+    "spending",
+    "grant",
+    "payment"
+  ],
+  "relatedFeatures": [
+    "treasury",
+    "spending",
+    "approve",
+    "propose",
+    "budget"
+  ],
+  "features": [
+    {
+      "id": "pausable",
+      "name": "Pausable",
+      "description": "Allow contract owner to pause/unpause all transfers in case of emergency",
+      "category": "security",
+      "incompatibleWith": [],
+      "requires": [],
+      "imports": [
+        "@openzeppelin/contracts/security/Pausable.sol"
+      ],
+      "inheritances": [
+        "Pausable"
+      ],
+      "constructorCode": "",
+      "bodyCode": "    function pause() public onlyOwner {\n        _pause();\n    }\n\n    function unpause() public onlyOwner {\n        _unpause();\n    }",
+      "gasImpact": "low",
+      "securityNotes": "Only the owner can pause/unpause. Useful for emergency situations."
+    },
+    {
+      "id": "reentrancy-guard",
+      "name": "Reentrancy Guard",
+      "description": "Protect functions from reentrancy attacks using OpenZeppelin ReentrancyGuard",
+      "category": "security",
+      "incompatibleWith": [],
+      "requires": [],
+      "imports": [
+        "@openzeppelin/contracts/security/ReentrancyGuard.sol"
+      ],
+      "inheritances": [
+        "ReentrancyGuard"
+      ],
+      "constructorCode": "",
+      "bodyCode": "    // Add nonReentrant modifier to external functions that transfer funds",
+      "gasImpact": "low",
+      "securityNotes": "Prevents reentrancy attacks. Add nonReentrant modifier to vulnerable functions."
+    },
+    {
+      "id": "timelock-admin",
+      "name": "Timelocked Admin Actions",
+      "description": "Add a time delay to sensitive admin operations for transparency and safety",
+      "category": "security",
+      "incompatibleWith": [],
+      "requires": [],
+      "imports": [],
+      "inheritances": [],
+      "constructorCode": "",
+      "bodyCode": "    uint256 public constant TIMELOCK_DELAY = 2 days;\n    mapping(bytes32 => uint256) public timelockQueue;\n\n    event ActionQueued(bytes32 indexed actionId, uint256 executeAfter);\n    event ActionExecuted(bytes32 indexed actionId);\n\n    function queueAction(bytes32 actionId) external onlyOwner {\n        timelockQueue[actionId] = block.timestamp + TIMELOCK_DELAY;\n        emit ActionQueued(actionId, timelockQueue[actionId]);\n    }\n\n    modifier timelocked(bytes32 actionId) {\n        require(timelockQueue[actionId] != 0, \"Action not queued\");\n        require(block.timestamp >= timelockQueue[actionId], \"Timelock not expired\");\n        delete timelockQueue[actionId];\n        emit ActionExecuted(actionId);\n        _;\n    }",
+      "gasImpact": "medium",
+      "securityNotes": "Provides users time to react to admin actions."
+    },
+    {
+      "id": "emergency-withdraw",
+      "name": "Emergency Withdrawal",
+      "description": "Allow owner to withdraw all funds in case of emergency",
+      "category": "security",
+      "incompatibleWith": [],
+      "requires": [],
+      "imports": [],
+      "inheritances": [],
+      "constructorCode": "",
+      "bodyCode": "    event EmergencyWithdrawal(address indexed to, uint256 amount);\n\n    function emergencyWithdraw(address payable to) external onlyOwner {\n        uint256 balance = address(this).balance;\n        require(balance > 0, \"No funds to withdraw\");\n        (bool success, ) = to.call{value: balance}(\"\");\n        require(success, \"Transfer failed\");\n        emit EmergencyWithdrawal(to, balance);\n    }",
+      "gasImpact": "none",
+      "securityNotes": "Use with caution. Consider adding a timelock to prevent abuse."
+    }
+  ]
+}

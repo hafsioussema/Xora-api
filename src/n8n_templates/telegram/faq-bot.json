@@ -1,0 +1,306 @@
+{
+    "name": "{{BOT_NAME}} - FAQ",
+    "nodes": [
+        {
+            "parameters": {
+                "updates": [
+                    "message"
+                ],
+                "additionalFields": {}
+            },
+            "id": "dde02b39-6554-4e5c-8a73-78e3a08dcca4",
+            "name": "Telegram Trigger",
+            "type": "n8n-nodes-base.telegramTrigger",
+            "typeVersion": 1.1,
+            "position": [
+                -768,
+                -64
+            ],
+            "webhookId": "{{WEBHOOK_ID}}",
+            "credentials": {
+                "telegramApi": {
+                    "id": "{{TELEGRAM_CREDENTIAL_ID}}",
+                    "name": "{{BOT_NAME}}"
+                }
+            }
+        },
+        {
+            "parameters": {
+                "conditions": {
+                    "string": [
+                        {
+                            "value1": "={{$json.message.text}}",
+                            "operation": "isNotEmpty"
+                        }
+                    ]
+                }
+            },
+            "id": "d967d799-4cad-48ba-87e7-6dca824771ee",
+            "name": "Has Text Message",
+            "type": "n8n-nodes-base.if",
+            "typeVersion": 1,
+            "position": [
+                -544,
+                -64
+            ]
+        },
+        {
+            "parameters": {
+                "operation": "append",
+                "documentId": {
+                    "__rl": true,
+                    "value": "{{GOOGLE_SHEET_ID}}",
+                    "mode": "id"
+                },
+                "sheetName": {
+                    "__rl": true,
+                    "value": "gid=0",
+                    "mode": "list",
+                    "cachedResultName": "{{SHEET_NAME}}",
+                    "cachedResultUrl": "https://docs.google.com/spreadsheets/d/{{GOOGLE_SHEET_ID}}/edit#gid=0"
+                },
+                "columns": {
+                    "mappingMode": "defineBelow",
+                    "value": {
+                        "Question": "={{ $('Telegram Trigger').item.json.message.text }}",
+                        "Timestamp": "={{new Date().toISOString()}}",
+                        "User": "={{ $('Telegram Trigger').item.json.message.from.first_name }} {{ $('Telegram Trigger').item.json.message.from.last_name }}"
+                    },
+                    "matchingColumns": [],
+                    "schema": [
+                        {
+                            "id": "Question",
+                            "displayName": "Question",
+                            "required": false,
+                            "defaultMatch": false,
+                            "display": true,
+                            "type": "string",
+                            "canBeUsedToMatch": true
+                        },
+                        {
+                            "id": "Answer",
+                            "displayName": "Answer",
+                            "required": false,
+                            "defaultMatch": false,
+                            "display": true,
+                            "type": "string",
+                            "canBeUsedToMatch": true,
+                            "removed": false
+                        },
+                        {
+                            "id": "Timestamp",
+                            "displayName": "Timestamp",
+                            "required": false,
+                            "defaultMatch": false,
+                            "display": true,
+                            "type": "string",
+                            "canBeUsedToMatch": true
+                        },
+                        {
+                            "id": "User",
+                            "displayName": "User",
+                            "required": false,
+                            "defaultMatch": false,
+                            "display": true,
+                            "type": "string",
+                            "canBeUsedToMatch": true
+                        }
+                    ],
+                    "attemptToConvertTypes": false,
+                    "convertFieldsToString": false
+                },
+                "options": {}
+            },
+            "id": "2ccfbfc4-a704-4af0-a8e7-e0e419107e60",
+            "name": "Log Question",
+            "type": "n8n-nodes-base.googleSheets",
+            "typeVersion": 4,
+            "position": [
+                64,
+                64
+            ],
+            "credentials": {
+                "googleSheetsOAuth2Api": {
+                    "id": "{{GOOGLE_SHEETS_CREDENTIAL_ID}}",
+                    "name": "Google Sheets"
+                }
+            }
+        },
+        {
+            "parameters": {
+                "documentId": {
+                    "__rl": true,
+                    "value": "{{GOOGLE_SHEET_ID}}",
+                    "mode": "id"
+                },
+                "sheetName": {
+                    "__rl": true,
+                    "value": "gid=0",
+                    "mode": "list",
+                    "cachedResultName": "{{SHEET_NAME}}",
+                    "cachedResultUrl": "https://docs.google.com/spreadsheets/d/{{GOOGLE_SHEET_ID}}/edit#gid=0"
+                },
+                "filtersUI": {
+                    "values": [
+                        {
+                            "lookupColumn": "Question",
+                            "lookupValue": "={{ $json.message.text }}"
+                        }
+                    ]
+                },
+                "options": {}
+            },
+            "id": "ede68b23-cdb7-4272-9c05-30e11b8052f4",
+            "name": "Search FAQ",
+            "type": "n8n-nodes-base.googleSheets",
+            "typeVersion": 4,
+            "position": [
+                -320,
+                -64
+            ],
+            "alwaysOutputData": true,
+            "credentials": {
+                "googleSheetsOAuth2Api": {
+                    "id": "{{GOOGLE_SHEETS_CREDENTIAL_ID}}",
+                    "name": "Google Sheets"
+                }
+            }
+        },
+        {
+            "parameters": {
+                "conditions": {
+                    "string": [
+                        {
+                            "value1": "={{$json.Answer}}",
+                            "operation": "isNotEmpty"
+                        }
+                    ]
+                }
+            },
+            "id": "79637934-11b5-4b71-8cae-dac5544e2322",
+            "name": "Answer Found?",
+            "type": "n8n-nodes-base.if",
+            "typeVersion": 1,
+            "position": [
+                -96,
+                -64
+            ]
+        },
+        {
+            "parameters": {
+                "chatId": "={{ $('Telegram Trigger').item.json.message.from.id }}",
+                "text": "={{$json.Answer}}",
+                "additionalFields": {
+                    "appendAttribution": false,
+                    "parse_mode": "Markdown"
+                }
+            },
+            "id": "1ee87216-fe05-4a2f-b18c-1cffdce51082",
+            "name": "Send Answer",
+            "type": "n8n-nodes-base.telegram",
+            "typeVersion": 1.2,
+            "position": [
+                192,
+                -192
+            ],
+            "webhookId": "674daabd-0bab-4c94-b16d-420ea3e7af07",
+            "credentials": {
+                "telegramApi": {
+                    "id": "{{TELEGRAM_CREDENTIAL_ID}}",
+                    "name": "{{BOT_NAME}}"
+                }
+            }
+        },
+        {
+            "parameters": {
+                "chatId": "={{ $('Telegram Trigger').item.json.message.from.id }}",
+                "text": "{{FALLBACK_MESSAGE}}",
+                "additionalFields": {
+                    "appendAttribution": false
+                }
+            },
+            "id": "4c54689d-4269-49fb-be97-445711a856a3",
+            "name": "Send Fallback",
+            "type": "n8n-nodes-base.telegram",
+            "typeVersion": 1.2,
+            "position": [
+                256,
+                80
+            ],
+            "webhookId": "85afa072-b49b-4785-b32f-e419e1832801",
+            "credentials": {
+                "telegramApi": {
+                    "id": "{{TELEGRAM_CREDENTIAL_ID}}",
+                    "name": "{{BOT_NAME}}"
+                }
+            }
+        }
+    ],
+    "connections": {
+        "Telegram Trigger": {
+            "main": [
+                [
+                    {
+                        "node": "Has Text Message",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Has Text Message": {
+            "main": [
+                [
+                    {
+                        "node": "Search FAQ",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Log Question": {
+            "main": [
+                [
+                    {
+                        "node": "Send Fallback",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Search FAQ": {
+            "main": [
+                [
+                    {
+                        "node": "Answer Found?",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Answer Found?": {
+            "main": [
+                [
+                    {
+                        "node": "Send Answer",
+                        "type": "main",
+                        "index": 0
+                    }
+                ],
+                [
+                    {
+                        "node": "Log Question",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        }
+    },
+    "settings": {
+        "executionOrder": "v1"
+    }
+}

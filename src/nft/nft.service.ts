@@ -10,12 +10,12 @@ export class NFTService {
   constructor(
     @InjectModel(NFT.name) private nftModel: Model<NFTDocument>,
     @InjectModel(User.name) private userModel: Model<User>,
-  ) {}
+  ) { }
 
   async getOrCreateDefaultUser(): Promise<string> {
     // Try to find existing default user
     let defaultUser = await this.userModel.findOne({ email: 'demo@promptchain.com' });
-    
+
     if (!defaultUser) {
       // Create default user if it doesn't exist
       defaultUser = new this.userModel({
@@ -28,7 +28,7 @@ export class NFTService {
       });
       await defaultUser.save();
     }
-    
+
     return defaultUser._id.toString();
   }
 
@@ -88,6 +88,25 @@ export class NFTService {
     return nfts.map(nft => this.formatNFTResponse(nft));
   }
 
+  async getUserNFTsByMultipleIds(userIds: string[]): Promise<any[]> {
+    const nfts = await this.nftModel
+      .find({ userId: { $in: userIds } })
+      .sort({ createdAt: -1 })
+      .exec();
+
+    return nfts.map(nft => this.formatNFTResponse(nft));
+  }
+
+  async getAllNFTs(): Promise<any[]> {
+    const nfts = await this.nftModel
+      .find()
+      .sort({ createdAt: -1 })
+      .limit(50)
+      .exec();
+
+    return nfts.map(nft => this.formatNFTResponse(nft));
+  }
+
   async getNFTById(id: string): Promise<any> {
     const nft = await this.nftModel.findById(id).exec();
     if (!nft) {
@@ -110,7 +129,7 @@ export class NFTService {
     // Generate mock NFTs based on supply
     for (let i = 0; i < (generateNFTDto.singleImage ? 1 : supply); i++) {
       const imageUrl = await this.generateImage(prompt, modelId, styles, i);
-      
+
       generatedNFTs.push({
         prompt,
         modelId,
@@ -144,7 +163,7 @@ export class NFTService {
   private async generateImage(prompt: string, modelId: string, styles: string[], index: number): Promise<string> {
     // In a real implementation, this would call an AI image generation service
     // For demo purposes, we'll return placeholder images
-    
+
     // Simulate different models producing different results
     const modelMap: { [key: string]: string } = {
       'VeloGen': 'velogen',
@@ -155,7 +174,7 @@ export class NFTService {
     };
 
     const modelKey = modelMap[modelId] || 'default';
-    
+
     // Use existing placeholder images or generate URLs
     const placeholderImages = [
       '/images/art1.png',
@@ -165,7 +184,7 @@ export class NFTService {
 
     // For demo, cycle through placeholder images
     const imageUrl = placeholderImages[index % placeholderImages.length];
-    
+
     // In production, this would be:
     // const response = await axios.post('https://api.ai-service.com/generate', {
     //   prompt,
@@ -183,7 +202,7 @@ export class NFTService {
     const baseCredits = 1;
     const supplyMultiplier = Math.min(supply / 10, 5); // Cap at 5x for large supplies
     const stepsMultiplier = steps;
-    
+
     return Math.ceil(baseCredits * supplyMultiplier * stepsMultiplier);
   }
 

@@ -1,12 +1,16 @@
-import { Controller, Post, Body, Logger } from '@nestjs/common';
+import { Controller, Post, Body, Logger, UseGuards } from '@nestjs/common';
 import { GasOptimizationService } from './gas-optimization.service';
 import { ContractBlueprint } from '../codegen/interfaces/blueprint.interface';
+import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
+import { ApiBearerAuth } from '@nestjs/swagger';
 
 @Controller('optimization')
+@UseGuards(JwtAuthGuard)
+@ApiBearerAuth('JWT')
 export class GasOptimizationController {
   private readonly logger = new Logger(GasOptimizationController.name);
 
-  constructor(private gasOptimizationService: GasOptimizationService) {}
+  constructor(private gasOptimizationService: GasOptimizationService) { }
 
   /**
    * POST /api/optimization/analyze

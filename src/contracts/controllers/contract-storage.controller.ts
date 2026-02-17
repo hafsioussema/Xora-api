@@ -1,11 +1,15 @@
-import { Controller, Post, Get, Param, Body, Query, Logger } from '@nestjs/common';
+import { Controller, Post, Get, Param, Body, Query, Logger, UseGuards } from '@nestjs/common';
 import { ContractStorageService } from '../services/contract-storage.service';
+import { JwtAuthGuard } from '../../auth/guards/jwt-auth.guard';
+import { ApiBearerAuth } from '@nestjs/swagger';
 
 @Controller('contracts')
+@UseGuards(JwtAuthGuard)
+@ApiBearerAuth('JWT')
 export class ContractStorageController {
   private readonly logger = new Logger(ContractStorageController.name);
 
-  constructor(private storageService: ContractStorageService) {}
+  constructor(private storageService: ContractStorageService) { }
 
   /**
    * GET /api/contracts

@@ -1,0 +1,192 @@
+{
+  "id": "erc20-permit",
+  "name": "ERC20 Token (Gasless Approval)",
+  "category": "token",
+  "version": "1.0.0",
+  "description": "ERC20 token with EIP-2612 permit for gasless approvals via signatures",
+  "tags": [
+    "token",
+    "erc20",
+    "permit",
+    "gasless",
+    "signature",
+    "eip2612"
+  ],
+  "baseCode": "// SPDX-License-Identifier: MIT\npragma solidity ^0.8.20;\n\nimport \"@openzeppelin/contracts/token/ERC20/ERC20.sol\";\nimport \"@openzeppelin/contracts/token/ERC20/extensions/ERC20Permit.sol\";\nimport \"@openzeppelin/contracts/token/ERC20/extensions/ERC20Burnable.sol\";\nimport \"@openzeppelin/contracts/access/Ownable.sol\";\n\ncontract {{tokenName}} is ERC20, ERC20Permit, ERC20Burnable, Ownable {\n    constructor(uint256 initialSupply) \n        ERC20(\"{{tokenFullName}}\", \"{{tokenSymbol}}\") \n        ERC20Permit(\"{{tokenFullName}}\")\n        Ownable(msg.sender) \n    {\n        _mint(msg.sender, initialSupply * 10 ** decimals());\n    }\n\n    function mint(address to, uint256 amount) public onlyOwner {\n        _mint(to, amount);\n    }\n}",
+  "imports": [
+    "@openzeppelin/contracts/token/ERC20/ERC20.sol",
+    "@openzeppelin/contracts/token/ERC20/extensions/ERC20Permit.sol",
+    "@openzeppelin/contracts/token/ERC20/extensions/ERC20Burnable.sol",
+    "@openzeppelin/contracts/access/Ownable.sol"
+  ],
+  "parameters": [
+    {
+      "key": "tokenName",
+      "label": "Contract Name",
+      "type": "string",
+      "description": "Name of the contract (no spaces)",
+      "required": true,
+      "pattern": "^[A-Za-z0-9]+$"
+    },
+    {
+      "key": "tokenFullName",
+      "label": "Token Full Name",
+      "type": "string",
+      "description": "Human-readable token name",
+      "required": true
+    },
+    {
+      "key": "tokenSymbol",
+      "label": "Token Symbol",
+      "type": "string",
+      "description": "Token ticker (max 5 chars)",
+      "required": true,
+      "pattern": "^[A-Z0-9]{1,5}$"
+    },
+    {
+      "key": "initialSupply",
+      "label": "Initial Supply",
+      "type": "number",
+      "description": "Total supply of tokens to mint initially",
+      "required": true,
+      "min": 1
+    }
+  ],
+  "complexity": "intermediate",
+  "estimatedGasUsage": "2.0M",
+  "auditStatus": "reviewed",
+  "lastUpdated": "2026-02-13",
+  "matchKeywords": [
+    "token",
+    "erc20",
+    "permit",
+    "gasless",
+    "approval",
+    "signature",
+    "eip2612"
+  ],
+  "relatedFeatures": [
+    "permit",
+    "gasless",
+    "approval",
+    "signature"
+  ],
+  "features": [
+    {
+      "id": "pausable",
+      "name": "Pausable",
+      "description": "Allow contract owner to pause/unpause all transfers in case of emergency",
+      "category": "security",
+      "incompatibleWith": [],
+      "requires": [],
+      "imports": [
+        "@openzeppelin/contracts/security/Pausable.sol"
+      ],
+      "inheritances": [
+        "Pausable"
+      ],
+      "constructorCode": "",
+      "bodyCode": "    function pause() public onlyOwner {\n        _pause();\n    }\n\n    function unpause() public onlyOwner {\n        _unpause();\n    }",
+      "gasImpact": "low",
+      "securityNotes": "Only the owner can pause/unpause. Useful for emergency situations."
+    },
+    {
+      "id": "reentrancy-guard",
+      "name": "Reentrancy Guard",
+      "description": "Protect functions from reentrancy attacks using OpenZeppelin ReentrancyGuard",
+      "category": "security",
+      "incompatibleWith": [],
+      "requires": [],
+      "imports": [
+        "@openzeppelin/contracts/security/ReentrancyGuard.sol"
+      ],
+      "inheritances": [
+        "ReentrancyGuard"
+      ],
+      "constructorCode": "",
+      "bodyCode": "    // Add nonReentrant modifier to external functions that transfer funds",
+      "gasImpact": "low",
+      "securityNotes": "Prevents reentrancy attacks. Add nonReentrant modifier to vulnerable functions."
+    },
+    {
+      "id": "access-roles",
+      "name": "Role-Based Access Control",
+      "description": "Replace simple Ownable with granular role-based permissions (MINTER_ROLE, PAUSER_ROLE, etc.)",
+      "category": "access",
+      "incompatibleWith": [
+        "access-ownable2step"
+      ],
+      "requires": [],
+      "imports": [
+        "@openzeppelin/contracts/access/AccessControl.sol"
+      ],
+      "inheritances": [
+        "AccessControl"
+      ],
+      "constructorCode": "        _grantRole(DEFAULT_ADMIN_ROLE, msg.sender);",
+      "bodyCode": "    bytes32 public constant MINTER_ROLE = keccak256(\"MINTER_ROLE\");\n    bytes32 public constant PAUSER_ROLE = keccak256(\"PAUSER_ROLE\");\n    bytes32 public constant ADMIN_ROLE = keccak256(\"ADMIN_ROLE\");",
+      "gasImpact": "medium",
+      "securityNotes": "More flexible than Ownable. Each role can be granted/revoked independently."
+    },
+    {
+      "id": "snapshots",
+      "name": "Token Snapshots",
+      "description": "Take snapshots of balances at specific points for governance voting or airdrops",
+      "category": "utility",
+      "incompatibleWith": [],
+      "requires": [],
+      "imports": [
+        "@openzeppelin/contracts/token/ERC20/extensions/ERC20Snapshot.sol"
+      ],
+      "inheritances": [
+        "ERC20Snapshot"
+      ],
+      "constructorCode": "",
+      "bodyCode": "    function snapshot() public onlyOwner returns (uint256) {\n        return _snapshot();\n    }",
+      "gasImpact": "medium",
+      "securityNotes": "Snapshots increase storage usage. Use for governance voting."
+    },
+    {
+      "id": "blacklist",
+      "name": "Address Blacklist",
+      "description": "Block specific addresses from sending or receiving tokens (compliance/security)",
+      "category": "compliance",
+      "incompatibleWith": [],
+      "requires": [],
+      "imports": [],
+      "inheritances": [],
+      "constructorCode": "",
+      "bodyCode": "    mapping(address => bool) private _blacklisted;\n\n    event AddressBlacklisted(address indexed account);\n    event AddressUnblacklisted(address indexed account);\n\n    modifier notBlacklisted(address account) {\n        require(!_blacklisted[account], \"Address is blacklisted\");\n        _;\n    }\n\n    function blacklist(address account) external onlyOwner {\n        _blacklisted[account] = true;\n        emit AddressBlacklisted(account);\n    }\n\n    function unblacklist(address account) external onlyOwner {\n        _blacklisted[account] = false;\n        emit AddressUnblacklisted(account);\n    }\n\n    function isBlacklisted(address account) public view returns (bool) {\n        return _blacklisted[account];\n    }",
+      "gasImpact": "medium",
+      "securityNotes": "Required for compliance in some jurisdictions."
+    },
+    {
+      "id": "mint-cap",
+      "name": "Supply Cap",
+      "description": "Enforce a maximum total supply that cannot be exceeded by minting",
+      "category": "utility",
+      "incompatibleWith": [],
+      "requires": [],
+      "imports": [
+        "@openzeppelin/contracts/token/ERC20/extensions/ERC20Capped.sol"
+      ],
+      "inheritances": [
+        "ERC20Capped"
+      ],
+      "constructorCode": "",
+      "bodyCode": "    // _mint is automatically checked against cap",
+      "parameters": [
+        {
+          "key": "maxSupply",
+          "label": "Maximum Supply",
+          "type": "number",
+          "description": "Maximum total token supply",
+          "required": true,
+          "min": 1
+        }
+      ],
+      "gasImpact": "low",
+      "securityNotes": "Guarantees scarcity by preventing infinite minting."
+    }
+  ]
+}

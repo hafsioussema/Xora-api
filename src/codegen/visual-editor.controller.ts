@@ -1,0 +1,77 @@
+import { Controller, Post, Body, Logger } from '@nestjs/common';
+import {
+  VisualEditorService,
+  ContractStructure,
+  EditResult,
+} from './services/visual-editor.service';
+import { IsString, IsNotEmpty, IsOptional, IsNumber } from 'class-validator';
+
+class ParseStructureDto {
+  @IsString()
+  @IsNotEmpty()
+  code: string;
+}
+
+class AiEditDto {
+  @IsString()
+  @IsNotEmpty()
+  code: string;
+
+  @IsString()
+  @IsNotEmpty()
+  instruction: string;
+
+  @IsOptional()
+  selection?: { startLine: number; endLine: number };
+}
+
+class CompileCheckDto {
+  @IsString()
+  @IsNotEmpty()
+  code: string;
+}
+
+@Controller('codegen/editor')
+export class VisualEditorController {
+  private readonly logger = new Logger(VisualEditorController.name);
+
+  constructor(private visualEditorService: VisualEditorService) {}
+
+  /**
+   * POST /api/codegen/editor/parse-structure
+   * Parse Solidity code into structured representation
+   */
+  @Post('parse-structure')
+  parseStructure(@Body() dto: ParseStructureDto): ContractStructure {
+    this.logger.log('📐 Parsing contract structure');
+    return this.visualEditorService.parseStructure(dto.code);
+  }
+
+  /**
+   * POST /api/codegen/editor/ai-edit
+   * AI-assisted code editing
+   */
+  @Post('ai-edit')
+  async aiEdit(@Body() dto: AiEditDto): Promise<EditResult> {
+    this.logger.log(`✏️ AI edit request: "${dto.instruction.substring(0, 50)}..."`);
+    return this.visualEditorService.aiEdit({
+      instruction: dto.instruction,
+      code: dto.code,
+      selection: dto.selection,
+    });
+  }
+
+  /**
+   * POST /api/codegen/editor/compile-check
+   * Quick compilation check
+   */
+  @Post('compile-check')
+  async compileCheck(@Body() dto: CompileCheckDto): Promise<{
+    success: boolean;
+    errors: { message: string; line?: number; severity: string }[];
+    warnings: string[];
+  }> {
+    this.logger.log('🔨 Compile check request');
+    return this.visualEditorService.compileCheck(dto.code);
+  }
+}

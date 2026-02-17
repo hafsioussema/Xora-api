@@ -15,7 +15,7 @@ export enum UserRole {
  * Schéma User MongoDB
  * Gère les informations de base, l'authentification et les métadonnées utilisateur
  */
-@Schema({ timestamps: true })
+@Schema({ timestamps: true, minimize: false })
 export class User extends Document {
   @Prop({ required: true, unique: true, sparse: false, lowercase: true, trim: true })
   email: string;
@@ -32,12 +32,16 @@ export class User extends Document {
   @Prop({ default: '' })
   bio: string;
 
+  // ⚠️ DEPRECATED: Use Wallet collection instead (multi-wallet support)
+  // Kept for backward compatibility only
   @Prop({ default: undefined, unique: true, sparse: true })
   walletAddress?: string;
 
+  // ⚠️ DEPRECATED: Moved to Wallet collection
   @Prop({ default: null })
   nonce: string | null;
 
+  // ⚠️ DEPRECATED: Moved to Wallet collection
   @Prop({ default: null })
   nonceExpiresAt: Date | null;
 
@@ -64,6 +68,16 @@ export class User extends Document {
 
   @Prop({ default: 100 })
   credits: number;
+  @Prop({ type: Object, default: null })
+  googleTokens?: {
+    accessToken: string;      // Encrypted
+    refreshToken: string;     // Encrypted
+    expiryDate: number;       // Unix timestamp
+    n8nCredentialId?: string; // Reference to n8n credential
+  };
+
+  @Prop({ type: Object, default: {} })
+  n8nCredentials: Record<string, string>; // Map of service name -> n8n credential ID (e.g. { telegram: '1' })
 
   // Timestamps automatiques (createdAt, updatedAt)
 }
@@ -90,6 +104,12 @@ UserSchema.methods.comparePassword = async function (
  */
 UserSchema.methods.toJSON = function () {
   const userObj = this.toObject();
+
+  // Explicitly ensure Mixed types are included directly from the document
+  // This fixes issues where toObject() might strip them or handle them strictly
+  if (this.n8nCredentials) userObj.n8nCredentials = this.n8nCredentials;
+  if (this.googleTokens) userObj.googleTokens = this.googleTokens;
+
   delete userObj.password;
   delete userObj.refreshToken;
   return userObj;

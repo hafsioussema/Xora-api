@@ -1,0 +1,89 @@
+{
+  "id": "timelock-controller",
+  "name": "Timelock Controller",
+  "category": "governance",
+  "version": "1.0.0",
+  "description": "Timelock contract for delayed execution of governance proposals with configurable delay",
+  "tags": [
+    "timelock",
+    "governance",
+    "delay",
+    "admin",
+    "security"
+  ],
+  "baseCode": "// SPDX-License-Identifier: MIT\npragma solidity ^0.8.20;\n\nimport \"@openzeppelin/contracts/governance/TimelockController.sol\";\n\ncontract {{contractName}} is TimelockController {\n    /**\n     * @param minDelay Minimum delay (seconds) before execution\n     * @param proposers Addresses allowed to propose\n     * @param executors Addresses allowed to execute (use address(0) for anyone)\n     * @param admin Optional admin address (use address(0) for no admin)\n     */\n    constructor(\n        uint256 minDelay,\n        address[] memory proposers,\n        address[] memory executors,\n        address admin\n    ) TimelockController(minDelay, proposers, executors, admin) {}\n}",
+  "imports": [
+    "@openzeppelin/contracts/governance/TimelockController.sol"
+  ],
+  "parameters": [
+    {
+      "key": "contractName",
+      "label": "Contract Name",
+      "type": "string",
+      "description": "Name of the timelock contract",
+      "required": true,
+      "pattern": "^[A-Za-z0-9]+$"
+    },
+    {
+      "key": "minDelay",
+      "label": "Min Delay (seconds)",
+      "type": "number",
+      "description": "Minimum delay in seconds before execution (86400 = 1 day)",
+      "required": true,
+      "min": 0,
+      "defaultValue": 86400
+    }
+  ],
+  "complexity": "intermediate",
+  "estimatedGasUsage": "2.5M",
+  "auditStatus": "reviewed",
+  "lastUpdated": "2026-02-13",
+  "matchKeywords": [
+    "timelock",
+    "delay",
+    "governance",
+    "admin",
+    "schedule",
+    "execute"
+  ],
+  "relatedFeatures": [
+    "timelock",
+    "delay",
+    "governance",
+    "execute"
+  ],
+  "features": [
+    {
+      "id": "pausable",
+      "name": "Pausable",
+      "description": "Allow contract owner to pause/unpause all transfers in case of emergency",
+      "category": "security",
+      "incompatibleWith": [],
+      "requires": [],
+      "imports": [
+        "@openzeppelin/contracts/security/Pausable.sol"
+      ],
+      "inheritances": [
+        "Pausable"
+      ],
+      "constructorCode": "",
+      "bodyCode": "    function pause() public onlyOwner {\n        _pause();\n    }\n\n    function unpause() public onlyOwner {\n        _unpause();\n    }",
+      "gasImpact": "low",
+      "securityNotes": "Only the owner can pause/unpause. Useful for emergency situations."
+    },
+    {
+      "id": "emergency-withdraw",
+      "name": "Emergency Withdrawal",
+      "description": "Allow owner to withdraw all funds in case of emergency",
+      "category": "security",
+      "incompatibleWith": [],
+      "requires": [],
+      "imports": [],
+      "inheritances": [],
+      "constructorCode": "",
+      "bodyCode": "    event EmergencyWithdrawal(address indexed to, uint256 amount);\n\n    function emergencyWithdraw(address payable to) external onlyOwner {\n        uint256 balance = address(this).balance;\n        require(balance > 0, \"No funds to withdraw\");\n        (bool success, ) = to.call{value: balance}(\"\");\n        require(success, \"Transfer failed\");\n        emit EmergencyWithdrawal(to, balance);\n    }",
+      "gasImpact": "none",
+      "securityNotes": "Use with caution. Consider adding a timelock to prevent abuse."
+    }
+  ]
+}

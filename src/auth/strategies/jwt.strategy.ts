@@ -11,8 +11,9 @@ import { ConfigService } from '@nestjs/config';
 export class JwtStrategy extends PassportStrategy(Strategy) {
   constructor(private configService: ConfigService) {
     const jwtSecret = configService.get<string>('JWT_SECRET') || process.env.JWT_SECRET || 'your-secret-key';
+
     console.log(`[JWT Strategy] Secret configuré: ${jwtSecret ? '✓ Défini' : '✗ Non défini'}`);
-    
+
     super({
       jwtFromRequest: ExtractJwt.fromAuthHeaderAsBearerToken(),
       ignoreExpiration: false,

@@ -200,6 +200,37 @@ export class NFTController {
     }
   }
 
+  @Get('opensea-collection/:slug')
+  @ApiOperation({ summary: 'Proxy OpenSea collection info (image, name, etc.)' })
+  @ApiResponse({ status: 200, description: 'Collection info proxied successfully' })
+  async proxyOpenSeaCollection(
+    @Param('slug') slug: string,
+  ): Promise<any> {
+    const apiKey = this.configService.get<string>('OPENSEA_API_KEY') || '';
+    const url = `https://api.opensea.io/api/v2/collections/${slug}`;
+
+    try {
+      const headers: Record<string, string> = { 'Accept': 'application/json' };
+      if (apiKey) headers['x-api-key'] = apiKey;
+
+      const response = await fetch(url, { headers });
+      if (!response.ok) {
+        console.error(`OpenSea collection proxy error: ${response.status} ${response.statusText}`);
+        return { name: slug, image_url: '' };
+      }
+      const data = await response.json();
+      return {
+        name: data.name || slug,
+        image_url: data.image_url || '',
+        description: data.description || '',
+        slug: slug,
+      };
+    } catch (error) {
+      console.error('OpenSea collection proxy fetch error:', error);
+      return { name: slug, image_url: '' };
+    }
+  }
+
   @Get(':id')
   @ApiOperation({ summary: 'Get a specific NFT by ID' })
   @ApiResponse({

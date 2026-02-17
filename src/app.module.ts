@@ -5,6 +5,7 @@ import { AppController } from './app.controller';
 import { AppService } from './app.service';
 import { AuthModule } from './auth/auth.module';
 import { UsersModule } from './users/users.module';
+import { NFTModule } from './nft/nft.module';
 import { WalletsModule } from './wallets/wallets.module';
 import { AnalysisModule } from './analysis/analysis.module';
 import { TemplateModule } from './templates/template.module';
@@ -34,6 +35,7 @@ import { WorkflowsModule } from './workflows/workflows.module';
     }),
     AuthModule,
     UsersModule,
+    NFTModule,
     WalletsModule,
     WorkflowsModule,
     AnalysisModule,

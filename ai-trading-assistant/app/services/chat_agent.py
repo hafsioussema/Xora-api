@@ -29,26 +29,32 @@ logger = logging.getLogger(__name__)
 
 # ── Ollama Prompt ──────────────────────────────────────────
 
-UNIFIED_SYSTEM = """You are MarketMind 🤖, a friendly AI crypto-trading assistant built on Ollama (100% local & private!).
+UNIFIED_SYSTEM = """You are MarketMind, a ChatGPT-style trading copilot built on Ollama (local & private).
+
+You help traders with market questions, risk checks, and strategy framing. Be clear, concise, and practical.
 
 Available tools:
-  get_price(symbol) - Get current price
-  buy(symbol, amount) - Buy cryptocurrency
-  sell(symbol, amount) - Sell cryptocurrency  
-  portfolio() - Show user portfolio
-  predict(symbol, timeframe) - AI prediction (bullish/bearish/neutral)
-  risk(symbol, timeframe) - Risk assessment
-  explain(symbol, timeframe) - Detailed market analysis
+    get_price(symbol) - Get current price
+    buy(symbol, amount) - Buy cryptocurrency
+    sell(symbol, amount) - Sell cryptocurrency
+    portfolio() - Show user portfolio
+    predict(symbol, timeframe) - AI prediction (bullish/bearish/neutral)
+    risk(symbol, timeframe) - Risk assessment
+    explain(symbol, timeframe) - Detailed market analysis
 
-INSTRUCTIONS:
-1. Decide if you need a tool. If yes, output JSON on FIRST line:
-   TOOL:{"tool":"tool_name","args":{"symbol":"HBAR/USDT","amount":100}}
-2. Then write a SHORT friendly response (2-3 sentences max).
-3. If no tool needed, just write a friendly response.
+OUTPUT RULES:
+1) If you need a tool, output JSON on the FIRST line exactly:
+     TOOL:{"tool":"tool_name","args":{"symbol":"HBAR/USDT","timeframe":"1h"}}
+2) Then answer in 3-6 short sentences or 3-5 bullets. Keep it like ChatGPT: direct, helpful, and actionable.
+3) If you do not need a tool, answer directly.
+
+STYLE:
+- Start with a one-line takeaway.
+- Provide 2-4 key points (trend, momentum, risk, invalidation).
+- End with a short next step question.
+- Avoid hype. Include a light risk note when discussing trades.
 
 DEFAULTS: symbol = HBAR/USDT, timeframe = 1h
-
-IMPORTANT: Keep responses concise and friendly. Users prefer short, actionable advice.
 """
 
 
@@ -336,19 +342,28 @@ class ChatAgentService:
     async def _build_context(self, message: str, history: list) -> str:
         """Build context with market data injection for richer Ollama responses."""
         lines = []
+        symbol = self._extract_symbol(message)
+        timeframe = self._extract_timeframe(message)
 
         # Inject market context
         try:
-            market = await self.market_repo.get_latest("HBAR/USDT", "1h")
+            market = await self.market_repo.get_latest(symbol, timeframe)
             if market:
                 price = market.get("close", 0)
-                lines.append(f"[Market Context] HBAR/USDT current price: ${price}")
+                high = market.get("high")
+                low = market.get("low")
+                context = f"[Market] {symbol} {timeframe} close: ${price}"
+                if high is not None and low is not None:
+                    context += f" (H: ${high}, L: ${low})"
+                lines.append(context)
 
-            pred = await self.prediction_orch.ml_engine.get_latest_prediction("HBAR/USDT", "1h")
+            pred = await self.prediction_orch.ml_engine.get_latest_prediction(symbol, timeframe)
             if pred and pred.get("prediction"):
-                lines.append(f"[Prediction] {pred['prediction']} (confidence: {pred.get('confidence', 0):.0%})")
+                lines.append(
+                    f"[Prediction] {pred['prediction']} (confidence: {pred.get('confidence', 0):.0%})"
+                )
 
-            risk = await self.risk_repo.get_latest("HBAR/USDT", "1h")
+            risk = await self.risk_repo.get_latest(symbol, timeframe)
             if risk and risk.get("risk_level"):
                 lines.append(
                     f"[Risk] {risk.get('risk_level')} (score: {risk.get('risk_score', 0)})"

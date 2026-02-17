@@ -187,11 +187,23 @@ export class Web3VerifyDto {
     description: 'Message SIWE signé complet',
     example: 'localhost wants you to sign in with your Hedera account...',
   })
+  @IsString()
+  @IsNotEmpty()
   message: string;
 
   @ApiProperty({
     description: 'Signature du message par le wallet',
     example: '0x...',
   })
+  @IsString()
+  @IsNotEmpty()
   signature: string;
+
+  @ApiPropertyOptional({
+    description: 'Clé publique secp256k1 pour HashPack via WalletConnect (optionnelle)',
+    example: 'A3x...',
+  })
+  @IsString()
+  @IsOptional()
+  publicKey?: string;
 }

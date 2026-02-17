@@ -5,7 +5,6 @@ import { AppController } from './app.controller';
 import { AppService } from './app.service';
 import { AuthModule } from './auth/auth.module';
 import { UsersModule } from './users/users.module';
-import { WalletsModule } from './wallets/wallets.module';
 import { AnalysisModule } from './analysis/analysis.module';
 import { TemplateModule } from './templates/template.module';
 import { CodegenModule } from './codegen/codegen.module';
@@ -34,7 +33,6 @@ import { WorkflowsModule } from './workflows/workflows.module';
     }),
     AuthModule,
     UsersModule,
-    WalletsModule,
     WorkflowsModule,
     AnalysisModule,
     TemplateModule,

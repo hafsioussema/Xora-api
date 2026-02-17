@@ -23,7 +23,7 @@
   "license": "MIT",
   "dependencies": {
     "@google/generative-ai": "^0.24.1",
-    "@hashgraph/sdk": "^2.52.0",
+    "@hashgraph/sdk": "^2.80.0",
     "@nestjs/common": "^10.0.0",
     "@nestjs/config": "^3.3.0",
     "@nestjs/core": "^10.0.0",
@@ -43,6 +43,7 @@
     "ethers": "^6.16.0",
     "googleapis": "^171.4.0",
     "groq-sdk": "^0.37.0",
+    "hashconnect": "^3.0.14",
     "jsonwebtoken": "^9.0.3",
     "mongoose": "^7.0.0",
     "openai": "^6.21.0",
@@ -51,7 +52,7 @@
     "passport-local": "^1.0.0",
     "reflect-metadata": "^0.1.13",
     "rxjs": "^7.8.0",
-    "siwe": "^3.0.0",
+    "siwe": "^2.3.0",
     "swagger-ui-express": "^5.0.1",
     "uuid": "^11.1.0",
     "zod": "^4.3.6"

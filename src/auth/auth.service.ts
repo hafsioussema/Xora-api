@@ -3,7 +3,6 @@ import { JwtService } from '@nestjs/jwt';
 import { UsersService } from '../users/users.service';
 import { CreateUserDto, LoginDto } from '../users/dto/user.dto';
 import { UserDocument } from '../users/schemas/user.schema';
-import { WalletsService } from '../wallets/wallets.service';
 
 /**
  * Service d'authentification
@@ -14,13 +13,10 @@ export class AuthService {
   constructor(
     private usersService: UsersService,
     private jwtService: JwtService,
-    private walletsService: WalletsService,
   ) { }
 
   /**
    * Enregistrer un nouvel utilisateur
-   * ✅ Wallet linking MUST NOT happen during registration (security)
-   * ✅ Wallet must be linked AFTER login via /auth/wallet/verify
    */
   async register(createUserDto: CreateUserDto) {
     // Vérifier que l'utilisateur n'existe pas déjà
@@ -31,14 +27,13 @@ export class AuthService {
       throw new Error('Email already in use');
     }
 
-    // Créer l'utilisateur (wallet linking explicitly not allowed here)
+    // Créer l'utilisateur
     const user = await this.usersService.create({
       email: createUserDto.email,
       password: createUserDto.password,
       firstName: createUserDto.firstName,
       lastName: createUserDto.lastName,
       bio: createUserDto.bio || '',
-      // ✅ walletAddress NOT set during registration - must link after email/password login
     });
 
     // Générer les tokens
@@ -100,7 +95,7 @@ export class AuthService {
     // ✅ SECURITY: Verify refresh token signature before accepting it
     try {
       const decoded = this.jwtService.verify(refreshToken);
-      
+
       // Ensure token belongs to the requesting user
       if (decoded.sub !== userId) {
         throw new Error('Token does not belong to this user');
@@ -160,8 +155,7 @@ export class AuthService {
   /**
    * Formater la réponse utilisateur (masquer les champs sensibles)
    */
-  private async formatUserResponse(user: UserDocument) {
-    const primaryWallet = await this.walletsService.findPrimaryWallet(user._id.toString());
+  private formatUserResponse(user: UserDocument) {
     return {
       id: user._id.toString(),
       email: user.email,
@@ -169,53 +163,7 @@ export class AuthService {
       lastName: user.lastName,
       role: user.role,
       bio: user.bio,
-      walletAddress: primaryWallet?.address || null,
     };
-  }
-
-  /**
-   * Générer un nonce pour l'authentification Web3
-   * Le wallet doit déjà être lié à un compte existant
-   */
-  async generateNonce(walletAddress: string) {
-    const { nonce, wallet } = await this.walletsService.generateLoginNonce(walletAddress);
-
-    return {
-      nonce,
-      walletAddress: wallet.address,
-    };
-  }
-
-  /**
-   * Vérifier la signature Web3 (SIWE) et authentifier l'utilisateur
-   * ✅ ATOMIC NONCE VALIDATION: Uses atomic operation to verify and invalidate nonce
-   */
-  async verifyWeb3Signature(message: string, signature: string) {
-    try {
-      const wallet = await this.walletsService.verifyLoginSignature(message, signature);
-      const user = await this.usersService.findById(wallet.userId.toString());
-
-      if (!user) {
-        throw new Error('User not found for this wallet');
-      }
-
-      // Mettre à jour la date du dernier login
-      await this.usersService.updateLastLogin(user._id.toString());
-
-      // Générer les tokens
-      const { access_token, refresh_token } = await this.generateTokens(user);
-
-      // Sauvegarder le refresh token
-      await this.usersService.updateRefreshToken(user._id.toString(), refresh_token);
-
-      return {
-        access_token,
-        refresh_token,
-        user: await this.formatUserResponse(user),
-      };
-    } catch (error) {
-      throw new Error(`Web3 verification failed: ${error.message}`);
-    }
   }
 
   /**

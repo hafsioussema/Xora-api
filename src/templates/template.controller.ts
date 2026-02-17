@@ -1,13 +1,16 @@
-import { Body, Controller, Get, Param, Post } from '@nestjs/common';
+import { Body, Controller, Get, Param, Post, UseGuards } from '@nestjs/common';
 import { TemplateService } from './template.service';
 import { SmartContractTemplate, TemplateSelectionResult } from './template.interface';
 import { AnalysisResponse } from '../analysis/analysis.service';
-import { ApiTags, ApiOperation, ApiResponse, ApiParam } from '@nestjs/swagger';
+import { ApiTags, ApiOperation, ApiResponse, ApiParam, ApiBearerAuth } from '@nestjs/swagger';
+import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 
 @ApiTags('Templates')
 @Controller('templates')
+@UseGuards(JwtAuthGuard)
+@ApiBearerAuth('JWT')
 export class TemplateController {
-  constructor(private readonly templateService: TemplateService) {}
+  constructor(private readonly templateService: TemplateService) { }
 
   @Get()
   @ApiOperation({ summary: 'Get all available templates' })

@@ -1,7 +1,8 @@
-import { Body, Controller, Post } from '@nestjs/common';
+import { Body, Controller, Post, UseGuards } from '@nestjs/common';
 import { SecurityAuditService, SecurityAuditResult } from './security-audit.service';
-import { ApiTags, ApiOperation, ApiResponse } from '@nestjs/swagger';
+import { ApiTags, ApiOperation, ApiResponse, ApiBearerAuth } from '@nestjs/swagger';
 import { IsString, IsOptional } from 'class-validator';
+import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 
 class AuditContractDto {
   @IsString()
@@ -14,6 +15,8 @@ class AuditContractDto {
 
 @ApiTags('Security Audit')
 @Controller('security-audit')
+@UseGuards(JwtAuthGuard)
+@ApiBearerAuth('JWT')
 export class SecurityAuditController {
   constructor(private readonly securityAuditService: SecurityAuditService) { }
 

@@ -34,7 +34,8 @@ export class NFTController {
   ) { }
 
   @Post('generate')
-  @UseGuards(OptionalJwtAuthGuard)
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth('JWT')
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Generate NFTs using AI' })
   @ApiResponse({
@@ -54,12 +55,14 @@ export class NFTController {
     @Request() req: any,
     @Body() generateNFTDto: GenerateNFTDto,
   ): Promise<NFTGenerationResponseDto> {
-    // Handle both authenticated and unauthenticated requests
-    const userId = req.user?.userId || await this.nftService.getOrCreateDefaultUser();
+    // Handle authenticated requests only
+    const userId = req.user.userId;
     return this.nftService.generateNFT(userId, generateNFTDto);
   }
 
   @Post('upload')
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth('JWT')
   @UseInterceptors(
     FileInterceptor('file', {
       storage: diskStorage({

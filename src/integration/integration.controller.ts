@@ -1,7 +1,8 @@
-import { Controller, Post, Body, Logger } from '@nestjs/common';
+import { Controller, Post, Body, Logger, UseGuards } from '@nestjs/common';
 import { IntegrationService } from './integration.service';
-import { ApiTags, ApiOperation, ApiResponse } from '@nestjs/swagger';
+import { ApiTags, ApiOperation, ApiResponse, ApiBearerAuth } from '@nestjs/swagger';
 import { IsString, IsOptional, IsNumber } from 'class-validator';
+import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 
 class AnalyzeAndGenerateDto {
     @IsString()
@@ -19,6 +20,8 @@ class ValidateDto {
 
 @ApiTags('Integration')
 @Controller('integration')
+@UseGuards(JwtAuthGuard)
+@ApiBearerAuth('JWT')
 export class IntegrationController {
     private readonly logger = new Logger(IntegrationController.name);
 

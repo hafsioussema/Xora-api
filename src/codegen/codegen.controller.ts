@@ -1,14 +1,18 @@
-import { Controller, Post, Get, Body, Param, Logger } from '@nestjs/common';
+import { Controller, Post, Get, Body, Param, Logger, UseGuards } from '@nestjs/common';
 import { CodeGenerationRequest, CodeGenerationResponse } from './interfaces/blueprint.interface';
 import { AICodeGenerationOrchestratorService } from './services/ai-codegen-orchestrator.service';
+import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
+import { ApiBearerAuth } from '@nestjs/swagger';
 
 @Controller('codegen')
+@UseGuards(JwtAuthGuard)
+@ApiBearerAuth('JWT')
 export class CodegenController {
   private readonly logger = new Logger(CodegenController.name);
 
   constructor(
     private codegenOrchestrator: AICodeGenerationOrchestratorService,
-  ) {}
+  ) { }
 
   /**
    * POST /api/codegen/generate
@@ -25,10 +29,10 @@ export class CodegenController {
     @Body() request: CodeGenerationRequest,
   ): Promise<CodeGenerationResponse> {
     this.logger.log(`🚀 Received code generation request`);
-    
+
     try {
       const response = await this.codegenOrchestrator.generateSmartContract(request);
-      
+
       if (response.success) {
         this.logger.log(`✅ Generated successfully in ${response.totalIterations} iterations`);
       } else {

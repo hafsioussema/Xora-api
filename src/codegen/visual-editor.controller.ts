@@ -1,10 +1,12 @@
-import { Controller, Post, Body, Logger } from '@nestjs/common';
+import { Controller, Post, Body, Logger, UseGuards } from '@nestjs/common';
 import {
   VisualEditorService,
   ContractStructure,
   EditResult,
 } from './services/visual-editor.service';
 import { IsString, IsNotEmpty, IsOptional, IsNumber } from 'class-validator';
+import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
+import { ApiBearerAuth } from '@nestjs/swagger';
 
 class ParseStructureDto {
   @IsString()
@@ -32,10 +34,12 @@ class CompileCheckDto {
 }
 
 @Controller('codegen/editor')
+@UseGuards(JwtAuthGuard)
+@ApiBearerAuth('JWT')
 export class VisualEditorController {
   private readonly logger = new Logger(VisualEditorController.name);
 
-  constructor(private visualEditorService: VisualEditorService) {}
+  constructor(private visualEditorService: VisualEditorService) { }
 
   /**
    * POST /api/codegen/editor/parse-structure

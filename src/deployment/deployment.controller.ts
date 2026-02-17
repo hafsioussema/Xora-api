@@ -1,11 +1,15 @@
-import { Controller, Post, Get, Body, Param, Logger } from '@nestjs/common';
+import { Controller, Post, Get, Body, Param, Logger, UseGuards } from '@nestjs/common';
 import { DeploymentService } from './deployment.service';
+import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
+import { ApiBearerAuth } from '@nestjs/swagger';
 
 @Controller('deployment')
+@UseGuards(JwtAuthGuard)
+@ApiBearerAuth('JWT')
 export class DeploymentController {
   private readonly logger = new Logger(DeploymentController.name);
 
-  constructor(private deploymentService: DeploymentService) {}
+  constructor(private deploymentService: DeploymentService) { }
 
   /**
    * POST /api/deployment/deploy

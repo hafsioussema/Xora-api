@@ -172,6 +172,39 @@ export class NFTController {
     }
   }
 
+  @Get('opensea-collections')
+  @ApiOperation({ summary: 'Proxy OpenSea top collections listing (for mobile)' })
+  @ApiResponse({ status: 200, description: 'Top collections proxied successfully' })
+  async proxyOpenSeaCollections(
+    @Query('limit') limit?: string,
+  ): Promise<any> {
+    const apiKey = this.configService.get<string>('OPENSEA_API_KEY') || '';
+    const perPage = limit || '50';
+    const url = `https://api.opensea.io/api/v2/collections?chain=ethereum&order_by=one_day_volume&limit=${perPage}`;
+
+    try {
+      const headers: Record<string, string> = { 'Accept': 'application/json' };
+      if (apiKey) headers['x-api-key'] = apiKey;
+
+      const response = await fetch(url, { headers });
+      if (!response.ok) {
+        console.error(`OpenSea collections proxy error: ${response.status}`);
+        return { collections: [] };
+      }
+      const data = await response.json();
+      const collections = (data.collections || []).map((col: any) => ({
+        name: col.name || col.collection,
+        slug: col.collection,
+        image: col.image_url || '',
+        contract: col.contracts?.[0]?.address || '',
+      }));
+      return { collections };
+    } catch (error) {
+      console.error('OpenSea collections proxy fetch error:', error);
+      return { collections: [] };
+    }
+  }
+
   @Get('opensea/:collection')
   @ApiOperation({ summary: 'Proxy OpenSea collection NFTs (for mobile)' })
   @ApiResponse({ status: 200, description: 'OpenSea NFTs proxied successfully' })
@@ -204,29 +237,39 @@ export class NFTController {
   }
 
   @Get('opensea-collection/:slug')
-  @ApiOperation({ summary: 'Proxy OpenSea collection info (image, name, etc.)' })
+  @ApiOperation({ summary: 'Proxy OpenSea collection info and stats' })
   @ApiResponse({ status: 200, description: 'Collection info proxied successfully' })
   async proxyOpenSeaCollection(
     @Param('slug') slug: string,
   ): Promise<any> {
     const apiKey = this.configService.get<string>('OPENSEA_API_KEY') || '';
-    const url = `https://api.opensea.io/api/v2/collections/${slug}`;
+    const detailsUrl = `https://api.opensea.io/api/v2/collections/${slug}`;
+    const statsUrl = `https://api.opensea.io/api/v2/collections/${slug}/stats`;
+    const headers: Record<string, string> = { 'Accept': 'application/json' };
+    if (apiKey) headers['x-api-key'] = apiKey;
 
     try {
-      const headers: Record<string, string> = { 'Accept': 'application/json' };
-      if (apiKey) headers['x-api-key'] = apiKey;
+      const [detailsRes, statsRes] = await Promise.all([
+        fetch(detailsUrl, { headers }),
+        fetch(statsUrl, { headers })
+      ]);
 
-      const response = await fetch(url, { headers });
-      if (!response.ok) {
-        console.error(`OpenSea collection proxy error: ${response.status} ${response.statusText}`);
-        return { name: slug, image_url: '' };
-      }
-      const data = await response.json();
+      const details = detailsRes.ok ? await detailsRes.json() : {};
+      const stats = statsRes.ok ? await statsRes.json() : {};
+
       return {
-        name: data.name || slug,
-        image_url: data.image_url || '',
-        description: data.description || '',
-        slug: slug,
+        name: details.name || slug,
+        slug: details.collection || slug,
+        image_url: details.image_url || '',
+        banner_image_url: details.banner_image_url || '',
+        description: details.description || '',
+        owner: details.owner || '',
+        contract: details.contracts?.[0]?.address || '',
+        // Stats
+        floor_price: stats.total?.floor_price ?? details.floor_price ?? 0,
+        total_volume: stats.total?.volume ?? details.total_volume ?? 0,
+        num_owners: stats.total?.num_owners ?? details.num_owners ?? 0,
+        total_supply: stats.total?.total_supply ?? details.total_supply ?? 0,
       };
     } catch (error) {
       console.error('OpenSea collection proxy fetch error:', error);

@@ -1,0 +1,453 @@
+"""
+Backtesting Service
+Walk-forward backtesting engine that loads historical data,
+simulates prediction-based trading, and produces structured reports.
+"""
+import logging
+import uuid
+from datetime import datetime, timezone
+
+from motor.motor_asyncio import AsyncIOMotorDatabase
+
+from app.repositories.backtests_repo import BacktestsRepository
+from app.repositories.features_repo import FeaturesRepository
+from app.repositories.predictions_repo import PredictionsRepository
+from app.repositories.market_data_repo import MarketDataRepository
+from app.services.backtest_metrics import (
+    compute_trade_metrics,
+    build_equity_curve,
+    compute_sharpe_ratio,
+    generate_walk_forward_splits,
+    simulate_prediction_trades,
+    validate_backtest_metrics,
+)
+from app.services.indicators import (
+    compute_rsi,
+    compute_macd,
+    compute_bollinger,
+    compute_volume_features,
+)
+from app.services.indicator_predictor import IndicatorPredictor
+
+logger = logging.getLogger(__name__)
+
+
+class BacktestingService:
+    """Walk-forward backtesting with structured performance reports."""
+
+    def __init__(self, db: AsyncIOMotorDatabase):
+        self.backtests_repo = BacktestsRepository(db)
+        self.features_repo = FeaturesRepository(db)
+        self.predictions_repo = PredictionsRepository(db)
+        self.market_repo = MarketDataRepository(db)
+
+    # ── Main Backtest Runner ─────────────────────────────────
+
+    async def run_backtest(
+        self,
+        strategy_name: str = "ml_prediction",
+        symbol: str = "HBAR/USDT",
+        timeframe: str = "1h",
+        start_date: datetime | None = None,
+        end_date: datetime | None = None,
+        parameters: dict | None = None,
+        walk_forward: bool = True,
+    ) -> dict:
+        """
+        Execute a full backtest:
+        1. Load historical predictions + prices
+        2. Run walk-forward or simple simulation
+        3. Compute performance metrics
+        4. Store report in MongoDB
+        """
+        params = parameters or {}
+        backtest_id = f"bt_{datetime.now(timezone.utc).strftime('%Y%m%d%H%M%S')}_{uuid.uuid4().hex[:6]}"
+        now = datetime.now(timezone.utc)
+
+        logger.info(
+            "📊 Starting backtest %s: %s on %s (%s)",
+            backtest_id, strategy_name, symbol, timeframe,
+        )
+
+        # Create pending record
+        doc = {
+            "backtest_id": backtest_id,
+            "strategy_name": strategy_name,
+            "symbol": symbol,
+            "timeframe": timeframe,
+            "start_date": start_date or datetime(2020, 1, 1, tzinfo=timezone.utc),
+            "end_date": end_date or now,
+            "parameters": params,
+            "results": {},
+            "trades": [],
+            "equity_curve": [],
+            "status": "running",
+            "created_at": now,
+        }
+        await self.backtests_repo.create_backtest(doc)
+
+        try:
+            # Load data
+            predictions, prices = await self._load_data(
+                symbol, timeframe, start_date, end_date
+            )
+
+            if len(predictions) < 10:
+                await self._mark_failed(
+                    backtest_id,
+                    f"Insufficient predictions: {len(predictions)} (need >= 10)",
+                )
+                doc["status"] = "failed"
+                doc["error_message"] = f"Insufficient predictions: {len(predictions)}"
+                doc.pop("_id", None)
+                return doc
+
+            initial_capital = params.get("initial_capital", 10000.0)
+            stop_loss = params.get("stop_loss_pct", 2.0)
+            take_profit = params.get("take_profit_pct", 5.0)
+            min_conf = params.get("min_confidence", 0.5)
+
+            if walk_forward:
+                results = self._run_walk_forward(
+                    predictions, prices,
+                    train_window=params.get("train_window", 200),
+                    test_window=params.get("test_window", 50),
+                    stop_loss_pct=stop_loss,
+                    take_profit_pct=take_profit,
+                    min_confidence=min_conf,
+                    initial_capital=initial_capital,
+                )
+            else:
+                results = self._run_simple(
+                    predictions, prices,
+                    stop_loss_pct=stop_loss,
+                    take_profit_pct=take_profit,
+                    min_confidence=min_conf,
+                    initial_capital=initial_capital,
+                )
+
+            # Validate results for realism
+            validation_warnings = validate_backtest_metrics(results["metrics"])
+            if validation_warnings:
+                results["metrics"]["validation_warnings"] = validation_warnings
+                logger.warning("  ⚠️  Backtest validation warnings: %s", ", ".join(validation_warnings))
+
+            # Store completed result
+            update = {
+                "status": "completed",
+                "results": results["metrics"],
+                "trades": results["trades"],
+                "equity_curve": results["equity_curve"],
+                "data_points_used": len(prices),
+                "predictions_used": len(predictions),
+                "completed_at": datetime.now(timezone.utc),
+            }
+            await self.backtests_repo.update_full(backtest_id, update)
+
+            doc.update(update)
+            logger.info(
+                "  ✅ Backtest %s completed — %d trades, Sharpe=%.2f, WinRate=%.1f%%",
+                backtest_id,
+                results["metrics"].get("total_trades", 0),
+                results["metrics"].get("sharpe_ratio", 0),
+                results["metrics"].get("win_rate", 0) * 100,
+            )
+            doc.pop("_id", None)
+            return doc
+
+        except Exception as exc:
+            logger.error("  ❌ Backtest %s failed: %s", backtest_id, exc, exc_info=True)
+            await self._mark_failed(backtest_id, str(exc))
+            doc["status"] = "failed"
+            doc["error_message"] = str(exc)
+            doc.pop("_id", None)
+            return doc
+
+    # ── Walk-Forward Engine ──────────────────────────────────
+
+    def _run_walk_forward(
+        self,
+        predictions: list[dict],
+        prices: list[dict],
+        train_window: int,
+        test_window: int,
+        stop_loss_pct: float,
+        take_profit_pct: float,
+        min_confidence: float,
+        initial_capital: float,
+    ) -> dict:
+        """
+        Walk-forward validation: slide a train/test window across time.
+        The train window is used only for calibration filtering —
+        predictions from the training window are NOT used for trading.
+        Only test-window predictions generate trades → NO data leakage.
+        """
+        total_bars = len(predictions)
+        splits = generate_walk_forward_splits(
+            total_bars, train_window, test_window
+        )
+
+        if not splits:
+            logger.warning("  ⚠️  Not enough data for walk-forward, falling back to simple")
+            return self._run_simple(
+                predictions, prices,
+                stop_loss_pct, take_profit_pct, min_confidence, initial_capital,
+            )
+
+        all_trades = []
+        fold_results = []
+
+        for split in splits:
+            # Only trade on the TEST window (no data leakage)
+            test_preds = predictions[split["test_start"]:split["test_end"]]
+            test_prices = prices[split["test_start"]:split["test_end"]]
+
+            fold_trades = simulate_prediction_trades(
+                test_preds, test_prices,
+                stop_loss_pct, take_profit_pct, min_confidence,
+            )
+
+            fold_metrics = compute_trade_metrics(fold_trades)
+            fold_metrics["fold"] = split["fold"]
+            fold_results.append(fold_metrics)
+            all_trades.extend(fold_trades)
+
+        # Aggregate metrics
+        trade_metrics = compute_trade_metrics(all_trades)
+        equity_points, drawdown_stats = build_equity_curve(all_trades, initial_capital)
+        returns = [t["pnl_pct"] for t in all_trades]
+        sharpe = compute_sharpe_ratio(returns)
+
+        metrics = {
+            **trade_metrics,
+            "sharpe_ratio": sharpe,
+            **drawdown_stats,
+            "walk_forward_folds": len(splits),
+            "per_fold_results": fold_results,
+        }
+
+        return {
+            "metrics": metrics,
+            "trades": _serialize_trades(all_trades),
+            "equity_curve": equity_points,
+        }
+
+    # ── Simple Backtest ──────────────────────────────────────
+
+    def _run_simple(
+        self,
+        predictions: list[dict],
+        prices: list[dict],
+        stop_loss_pct: float,
+        take_profit_pct: float,
+        min_confidence: float,
+        initial_capital: float,
+    ) -> dict:
+        """Simple full-period backtest (no walk-forward)."""
+        trades = simulate_prediction_trades(
+            predictions, prices,
+            stop_loss_pct, take_profit_pct, min_confidence,
+        )
+
+        trade_metrics = compute_trade_metrics(trades)
+        equity_points, drawdown_stats = build_equity_curve(trades, initial_capital)
+        returns = [t["pnl_pct"] for t in trades]
+        sharpe = compute_sharpe_ratio(returns)
+
+        metrics = {
+            **trade_metrics,
+            "sharpe_ratio": sharpe,
+            **drawdown_stats,
+            "walk_forward_folds": 0,
+            "per_fold_results": [],
+        }
+
+        return {
+            "metrics": metrics,
+            "trades": _serialize_trades(trades),
+            "equity_curve": equity_points,
+        }
+
+    # ── Data Loading ─────────────────────────────────────────
+
+    async def _load_data(
+        self,
+        symbol: str,
+        timeframe: str,
+        start_date: datetime | None,
+        end_date: datetime | None,
+    ) -> tuple[list[dict], list[dict]]:
+        """Load historical predictions and prices, sorted chronologically."""
+        # Load predictions
+        preds = await self.predictions_repo.get_predictions(
+            symbol, timeframe, limit=5000
+        )
+        preds = list(reversed(preds))  # oldest first
+
+        # Load price data
+        prices = await self.market_repo.get_candles(
+            symbol, timeframe, limit=5000
+        )
+        prices = list(reversed(prices))  # oldest first
+
+        # Time-filter if dates are provided
+        if start_date:
+            preds = [p for p in preds if p.get("timestamp") and p["timestamp"] >= start_date]
+            prices = [p for p in prices if p.get("timestamp") and p["timestamp"] >= start_date]
+        if end_date:
+            preds = [p for p in preds if p.get("timestamp") and p["timestamp"] <= end_date]
+            prices = [p for p in prices if p.get("timestamp") and p["timestamp"] <= end_date]
+
+        # Fallback: generate indicator-based predictions if none exist
+        if len(preds) < 10 and prices:
+            logger.info(
+                "  ℹ️  Using indicator fallback for backtest (predictions=%d, prices=%d)",
+                len(preds), len(prices),
+            )
+            preds = self._build_indicator_predictions(prices, symbol, timeframe)
+
+        logger.info(
+            "  📋 Loaded %d predictions, %d price bars for %s",
+            len(preds), len(prices), symbol,
+        )
+        return preds, prices
+
+    def _build_indicator_predictions(
+        self,
+        prices: list[dict],
+        symbol: str,
+        timeframe: str,
+    ) -> list[dict]:
+        """Create indicator-based predictions aligned to price bars for backtesting."""
+        predictions: list[dict] = []
+        closes: list[float] = []
+        volumes: list[float] = []
+
+        for bar in prices:
+            close = bar.get("close")
+            volume = bar.get("volume", 0)
+            ts = bar.get("timestamp")
+
+            if close is None or ts is None:
+                continue
+
+            closes.append(close)
+            volumes.append(volume)
+
+            if len(closes) < 40:
+                continue
+
+            rsi = compute_rsi(closes)
+            macd = compute_macd(closes)
+            bollinger = compute_bollinger(closes)
+            vol_features = compute_volume_features(volumes) if len(volumes) >= 20 else {}
+
+            scores = {}
+            reasons = []
+
+            rsi_score, rsi_reason = IndicatorPredictor._score_rsi(rsi)
+            scores["rsi"] = rsi_score
+            if rsi_reason:
+                reasons.append(rsi_reason)
+
+            macd_score, macd_reason = IndicatorPredictor._score_macd(macd)
+            scores["macd"] = macd_score
+            if macd_reason:
+                reasons.append(macd_reason)
+
+            bb_score, bb_reason = IndicatorPredictor._score_bollinger(bollinger)
+            scores["bollinger"] = bb_score
+            if bb_reason:
+                reasons.append(bb_reason)
+
+            vol_score, vol_reason = IndicatorPredictor._score_volume(vol_features)
+            scores["volume"] = vol_score
+            if vol_reason:
+                reasons.append(vol_reason)
+
+            weighted_sum = sum(
+                scores[k] * IndicatorPredictor.WEIGHTS[k] for k in IndicatorPredictor.WEIGHTS
+            )
+
+            if weighted_sum > 0.25:
+                prediction = "bullish"
+            elif weighted_sum < -0.25:
+                prediction = "bearish"
+            else:
+                prediction = "neutral"
+
+            raw_confidence = min(abs(weighted_sum), 1.0)
+            confidence = round(0.50 + raw_confidence * 0.45, 4)
+
+            predictions.append({
+                "timestamp": ts,
+                "symbol": symbol,
+                "timeframe": timeframe,
+                "prediction": prediction,
+                "confidence": confidence,
+                "model_type": "indicators_backtest",
+                "indicators": {
+                    "rsi": rsi,
+                    "macd_line": macd.get("macd_line"),
+                    "macd_signal": macd.get("macd_signal"),
+                    "macd_histogram": macd.get("macd_histogram"),
+                    "bb_percent_b": bollinger.get("bb_percent_b"),
+                    "bb_width": bollinger.get("bb_width"),
+                    "volume_ratio": vol_features.get("volume_ratio"),
+                },
+                "reasons": reasons,
+            })
+
+        return predictions
+
+    async def _mark_failed(self, backtest_id: str, error: str) -> None:
+        await self.backtests_repo.update_full(backtest_id, {
+            "status": "failed",
+            "error_message": error,
+            "completed_at": datetime.now(timezone.utc),
+        })
+
+    # ── Queries ───────────────────────────────────────────────
+
+    async def list_backtests(self, **kwargs) -> list[dict]:
+        return await self.backtests_repo.list_backtests(**kwargs)
+
+    async def get_backtest(self, backtest_id: str) -> dict | None:
+        return await self.backtests_repo.get_by_id(backtest_id)
+
+    async def compare_backtests(self, backtest_ids: list[str]) -> list[dict]:
+        """Load multiple backtests for side-by-side comparison."""
+        results = []
+        for bid in backtest_ids:
+            bt = await self.backtests_repo.get_by_id(bid)
+            if bt:
+                results.append({
+                    "backtest_id": bt["backtest_id"],
+                    "strategy_name": bt.get("strategy_name"),
+                    "symbol": bt.get("symbol"),
+                    "results": bt.get("results", {}),
+                    "status": bt.get("status"),
+                })
+        return results
+
+    async def get_strategy_summary(self) -> list[dict]:
+        return await self.backtests_repo.get_strategy_summary()
+
+    async def delete_backtest(self, backtest_id: str) -> bool:
+        count = await self.backtests_repo.delete_backtest(backtest_id)
+        return count > 0
+
+    async def delete_all_backtests(self) -> int:
+        return await self.backtests_repo.delete_all()
+
+
+def _serialize_trades(trades: list[dict]) -> list[dict]:
+    """Ensure trades are JSON-serializable."""
+    serialized = []
+    for t in trades:
+        st = dict(t)
+        for k in ("entry_time", "exit_time"):
+            if k in st and st[k] is not None and hasattr(st[k], "isoformat"):
+                st[k] = st[k].isoformat()
+        serialized.append(st)
+    return serialized

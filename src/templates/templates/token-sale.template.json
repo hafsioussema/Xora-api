@@ -1,0 +1,168 @@
+{
+  "id": "token-sale",
+  "name": "Token Sale / ICO",
+  "category": "defi",
+  "version": "1.0.0",
+  "description": "Token sale contract with phases, whitelist, caps, and automatic token distribution",
+  "tags": [
+    "sale",
+    "ico",
+    "ido",
+    "presale",
+    "launch",
+    "token",
+    "buy"
+  ],
+  "baseCode": "// SPDX-License-Identifier: MIT\npragma solidity ^0.8.20;\n\nimport \"@openzeppelin/contracts/token/ERC20/IERC20.sol\";\nimport \"@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol\";\nimport \"@openzeppelin/contracts/access/Ownable.sol\";\nimport \"@openzeppelin/contracts/utils/ReentrancyGuard.sol\";\n\ncontract {{contractName}} is Ownable, ReentrancyGuard {\n    using SafeERC20 for IERC20;\n\n    enum Phase { NotStarted, Whitelist, Public, Ended }\n\n    IERC20 public immutable token;\n    uint256 public tokenPrice; // tinybar per token\n    uint256 public hardCap;\n    uint256 public softCap;\n    uint256 public totalRaised;\n    uint256 public maxPerWallet = {{maxPerWallet}} ether;\n    Phase public currentPhase = Phase.NotStarted;\n\n    mapping(address => bool) public whitelisted;\n    mapping(address => uint256) public contributions;\n    mapping(address => uint256) public tokensPurchased;\n    bool public finalized;\n\n    event PhaseChanged(Phase newPhase);\n    event TokensPurchased(address indexed buyer, uint256 hbarAmount, uint256 tokenAmount);\n    event Refunded(address indexed buyer, uint256 amount);\n    event Finalized(uint256 totalRaised);\n    event Whitelisted(address indexed account);\n\n    constructor(\n        address _token,\n        uint256 _tokenPrice,\n        uint256 _softCap,\n        uint256 _hardCap\n    ) Ownable(msg.sender) {\n        token = IERC20(_token);\n        tokenPrice = _tokenPrice;\n        softCap = _softCap;\n        hardCap = _hardCap;\n    }\n\n    function setPhase(Phase _phase) external onlyOwner {\n        currentPhase = _phase;\n        emit PhaseChanged(_phase);\n    }\n\n    function addToWhitelist(address[] calldata accounts) external onlyOwner {\n        for (uint256 i = 0; i < accounts.length; i++) {\n            whitelisted[accounts[i]] = true;\n            emit Whitelisted(accounts[i]);\n        }\n    }\n\n    function buyTokens() external payable nonReentrant {\n        require(currentPhase == Phase.Whitelist || currentPhase == Phase.Public, \"Sale not active\");\n        if (currentPhase == Phase.Whitelist) {\n            require(whitelisted[msg.sender], \"Not whitelisted\");\n        }\n        require(msg.value > 0, \"Send HBAR\");\n        require(contributions[msg.sender] + msg.value <= maxPerWallet, \"Exceeds max per wallet\");\n        require(totalRaised + msg.value <= hardCap, \"Hard cap reached\");\n\n        uint256 tokenAmount = (msg.value * 1e18) / tokenPrice;\n\n        contributions[msg.sender] += msg.value;\n        tokensPurchased[msg.sender] += tokenAmount;\n        totalRaised += msg.value;\n\n        emit TokensPurchased(msg.sender, msg.value, tokenAmount);\n    }\n\n    function claimTokens() external nonReentrant {\n        require(finalized, \"Sale not finalized\");\n        require(totalRaised >= softCap, \"Soft cap not reached\");\n        uint256 amount = tokensPurchased[msg.sender];\n        require(amount > 0, \"Nothing to claim\");\n\n        tokensPurchased[msg.sender] = 0;\n        token.safeTransfer(msg.sender, amount);\n    }\n\n    function refund() external nonReentrant {\n        require(finalized && totalRaised < softCap, \"Not refundable\");\n        uint256 amount = contributions[msg.sender];\n        require(amount > 0, \"Nothing to refund\");\n\n        contributions[msg.sender] = 0;\n        tokensPurchased[msg.sender] = 0;\n\n        (bool success, ) = payable(msg.sender).call{value: amount}(\"\");\n        require(success, \"Refund failed\");\n        emit Refunded(msg.sender, amount);\n    }\n\n    function finalize() external onlyOwner {\n        require(!finalized, \"Already finalized\");\n        finalized = true;\n        currentPhase = Phase.Ended;\n\n        if (totalRaised >= softCap) {\n            (bool success, ) = payable(owner()).call{value: address(this).balance}(\"\");\n            require(success, \"Withdraw failed\");\n        }\n\n        emit Finalized(totalRaised);\n    }\n\n    function setMaxPerWallet(uint256 _max) external onlyOwner {\n        maxPerWallet = _max;\n    }\n\n    function getProgress() external view returns (uint256 raised, uint256 goal, uint256 percent) {\n        raised = totalRaised;\n        goal = hardCap;\n        percent = hardCap > 0 ? (totalRaised * 100) / hardCap : 0;\n    }\n}",
+  "imports": [
+    "@openzeppelin/contracts/token/ERC20/IERC20.sol",
+    "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol",
+    "@openzeppelin/contracts/access/Ownable.sol",
+    "@openzeppelin/contracts/utils/ReentrancyGuard.sol"
+  ],
+  "parameters": [
+    {
+      "key": "contractName",
+      "label": "Contract Name",
+      "type": "string",
+      "description": "Name of the token sale contract",
+      "required": true,
+      "pattern": "^[A-Za-z0-9]+$"
+    },
+    {
+      "key": "maxPerWallet",
+      "label": "Max Per Wallet (HBAR)",
+      "type": "number",
+      "description": "Maximum HBAR contribution per wallet",
+      "required": true,
+      "min": 0,
+      "defaultValue": 5
+    }
+  ],
+  "complexity": "advanced",
+  "estimatedGasUsage": "3.5M",
+  "auditStatus": "reviewed",
+  "lastUpdated": "2026-02-13",
+  "matchKeywords": [
+    "sale",
+    "ico",
+    "ido",
+    "presale",
+    "launch",
+    "buy",
+    "token sale",
+    "crowdsale",
+    "raise"
+  ],
+  "relatedFeatures": [
+    "buy",
+    "claim",
+    "whitelist",
+    "refund",
+    "sale"
+  ],
+  "features": [
+    {
+      "id": "pausable",
+      "name": "Pausable",
+      "description": "Allow contract owner to pause/unpause all transfers in case of emergency",
+      "category": "security",
+      "incompatibleWith": [],
+      "requires": [],
+      "imports": [
+        "@openzeppelin/contracts/security/Pausable.sol"
+      ],
+      "inheritances": [
+        "Pausable"
+      ],
+      "constructorCode": "",
+      "bodyCode": "    function pause() public onlyOwner {\n        _pause();\n    }\n\n    function unpause() public onlyOwner {\n        _unpause();\n    }",
+      "gasImpact": "low",
+      "securityNotes": "Only the owner can pause/unpause. Useful for emergency situations."
+    },
+    {
+      "id": "reentrancy-guard",
+      "name": "Reentrancy Guard",
+      "description": "Protect functions from reentrancy attacks using OpenZeppelin ReentrancyGuard",
+      "category": "security",
+      "incompatibleWith": [],
+      "requires": [],
+      "imports": [
+        "@openzeppelin/contracts/security/ReentrancyGuard.sol"
+      ],
+      "inheritances": [
+        "ReentrancyGuard"
+      ],
+      "constructorCode": "",
+      "bodyCode": "    // Add nonReentrant modifier to external functions that transfer funds",
+      "gasImpact": "low",
+      "securityNotes": "Prevents reentrancy attacks. Add nonReentrant modifier to vulnerable functions."
+    },
+    {
+      "id": "whitelist",
+      "name": "Address Whitelist",
+      "description": "Only allow whitelisted addresses to interact with the contract",
+      "category": "compliance",
+      "incompatibleWith": [],
+      "requires": [],
+      "imports": [],
+      "inheritances": [],
+      "constructorCode": "",
+      "bodyCode": "    mapping(address => bool) private _whitelisted;\n\n    event AddressWhitelisted(address indexed account);\n    event AddressRemovedFromWhitelist(address indexed account);\n\n    modifier onlyWhitelisted(address account) {\n        require(_whitelisted[account], \"Address not whitelisted\");\n        _;\n    }\n\n    function addToWhitelist(address account) external onlyOwner {\n        _whitelisted[account] = true;\n        emit AddressWhitelisted(account);\n    }\n\n    function removeFromWhitelist(address account) external onlyOwner {\n        _whitelisted[account] = false;\n        emit AddressRemovedFromWhitelist(account);\n    }\n\n    function isWhitelisted(address account) public view returns (bool) {\n        return _whitelisted[account];\n    }",
+      "gasImpact": "medium",
+      "securityNotes": "Use for private sales, KYC compliance, or restricted transfers."
+    },
+    {
+      "id": "blacklist",
+      "name": "Address Blacklist",
+      "description": "Block specific addresses from sending or receiving tokens (compliance/security)",
+      "category": "compliance",
+      "incompatibleWith": [],
+      "requires": [],
+      "imports": [],
+      "inheritances": [],
+      "constructorCode": "",
+      "bodyCode": "    mapping(address => bool) private _blacklisted;\n\n    event AddressBlacklisted(address indexed account);\n    event AddressUnblacklisted(address indexed account);\n\n    modifier notBlacklisted(address account) {\n        require(!_blacklisted[account], \"Address is blacklisted\");\n        _;\n    }\n\n    function blacklist(address account) external onlyOwner {\n        _blacklisted[account] = true;\n        emit AddressBlacklisted(account);\n    }\n\n    function unblacklist(address account) external onlyOwner {\n        _blacklisted[account] = false;\n        emit AddressUnblacklisted(account);\n    }\n\n    function isBlacklisted(address account) public view returns (bool) {\n        return _blacklisted[account];\n    }",
+      "gasImpact": "medium",
+      "securityNotes": "Required for compliance in some jurisdictions."
+    },
+    {
+      "id": "max-tx-limit",
+      "name": "Max Transaction Limit",
+      "description": "Limit the maximum amount per transaction to prevent whale manipulation",
+      "category": "security",
+      "incompatibleWith": [],
+      "requires": [],
+      "imports": [],
+      "inheritances": [],
+      "constructorCode": "",
+      "bodyCode": "    uint256 public maxTransactionAmount;\n\n    event MaxTransactionAmountUpdated(uint256 newAmount);\n\n    function setMaxTransactionAmount(uint256 amount) external onlyOwner {\n        require(amount > 0, \"Amount must be > 0\");\n        maxTransactionAmount = amount;\n        emit MaxTransactionAmountUpdated(amount);\n    }",
+      "parameters": [
+        {
+          "key": "maxTxAmount",
+          "label": "Max Transaction Amount",
+          "type": "number",
+          "description": "Maximum tokens per transaction",
+          "required": true,
+          "min": 1
+        }
+      ],
+      "gasImpact": "low",
+      "securityNotes": "Prevents whale dumps."
+    },
+    {
+      "id": "emergency-withdraw",
+      "name": "Emergency Withdrawal",
+      "description": "Allow owner to withdraw all funds in case of emergency",
+      "category": "security",
+      "incompatibleWith": [],
+      "requires": [],
+      "imports": [],
+      "inheritances": [],
+      "constructorCode": "",
+      "bodyCode": "    event EmergencyWithdrawal(address indexed to, uint256 amount);\n\n    function emergencyWithdraw(address payable to) external onlyOwner {\n        uint256 balance = address(this).balance;\n        require(balance > 0, \"No funds to withdraw\");\n        (bool success, ) = to.call{value: balance}(\"\");\n        require(success, \"Transfer failed\");\n        emit EmergencyWithdrawal(to, balance);\n    }",
+      "gasImpact": "none",
+      "securityNotes": "Use with caution. Consider adding a timelock to prevent abuse."
+    }
+  ]
+}

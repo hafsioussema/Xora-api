@@ -1,0 +1,84 @@
+{
+  "id": "access-control",
+  "name": "Role-Based Access Control",
+  "category": "other",
+  "version": "1.0.0",
+  "description": "Flexible role-based access control contract with role hierarchy and admin management",
+  "tags": [
+    "access",
+    "control",
+    "roles",
+    "admin",
+    "permission",
+    "security"
+  ],
+  "baseCode": "// SPDX-License-Identifier: MIT\npragma solidity ^0.8.20;\n\nimport \"@openzeppelin/contracts/access/AccessControl.sol\";\nimport \"@openzeppelin/contracts/utils/Pausable.sol\";\n\ncontract {{contractName}} is AccessControl, Pausable {\n    bytes32 public constant ADMIN_ROLE = keccak256(\"ADMIN_ROLE\");\n    bytes32 public constant OPERATOR_ROLE = keccak256(\"OPERATOR_ROLE\");\n    bytes32 public constant MODERATOR_ROLE = keccak256(\"MODERATOR_ROLE\");\n\n    mapping(address => bool) public blacklisted;\n\n    event AddressBlacklisted(address indexed account);\n    event AddressWhitelisted(address indexed account);\n    event ActionPerformed(address indexed operator, string action, bytes data);\n\n    constructor() {\n        _grantRole(DEFAULT_ADMIN_ROLE, msg.sender);\n        _grantRole(ADMIN_ROLE, msg.sender);\n        _setRoleAdmin(OPERATOR_ROLE, ADMIN_ROLE);\n        _setRoleAdmin(MODERATOR_ROLE, ADMIN_ROLE);\n    }\n\n    modifier notBlacklisted(address account) {\n        require(!blacklisted[account], \"Account is blacklisted\");\n        _;\n    }\n\n    function blacklist(address account) external onlyRole(MODERATOR_ROLE) {\n        blacklisted[account] = true;\n        emit AddressBlacklisted(account);\n    }\n\n    function removeBlacklist(address account) external onlyRole(ADMIN_ROLE) {\n        blacklisted[account] = false;\n        emit AddressWhitelisted(account);\n    }\n\n    function performAction(string calldata action, bytes calldata data) \n        external \n        onlyRole(OPERATOR_ROLE) \n        notBlacklisted(msg.sender) \n        whenNotPaused \n    {\n        emit ActionPerformed(msg.sender, action, data);\n    }\n\n    function pause() external onlyRole(ADMIN_ROLE) {\n        _pause();\n    }\n\n    function unpause() external onlyRole(ADMIN_ROLE) {\n        _unpause();\n    }\n\n    function grantOperator(address account) external onlyRole(ADMIN_ROLE) {\n        grantRole(OPERATOR_ROLE, account);\n    }\n\n    function grantModerator(address account) external onlyRole(ADMIN_ROLE) {\n        grantRole(MODERATOR_ROLE, account);\n    }\n}",
+  "imports": [
+    "@openzeppelin/contracts/access/AccessControl.sol",
+    "@openzeppelin/contracts/utils/Pausable.sol"
+  ],
+  "parameters": [
+    {
+      "key": "contractName",
+      "label": "Contract Name",
+      "type": "string",
+      "description": "Name of the access control contract",
+      "required": true,
+      "pattern": "^[A-Za-z0-9]+$"
+    }
+  ],
+  "complexity": "intermediate",
+  "estimatedGasUsage": "2.0M",
+  "auditStatus": "reviewed",
+  "lastUpdated": "2026-02-13",
+  "matchKeywords": [
+    "access",
+    "control",
+    "role",
+    "permission",
+    "admin",
+    "operator",
+    "blacklist",
+    "whitelist"
+  ],
+  "relatedFeatures": [
+    "access control",
+    "roles",
+    "blacklist",
+    "pause"
+  ],
+  "features": [
+    {
+      "id": "pausable",
+      "name": "Pausable",
+      "description": "Allow contract owner to pause/unpause all transfers in case of emergency",
+      "category": "security",
+      "incompatibleWith": [],
+      "requires": [],
+      "imports": [
+        "@openzeppelin/contracts/security/Pausable.sol"
+      ],
+      "inheritances": [
+        "Pausable"
+      ],
+      "constructorCode": "",
+      "bodyCode": "    function pause() public onlyOwner {\n        _pause();\n    }\n\n    function unpause() public onlyOwner {\n        _unpause();\n    }",
+      "gasImpact": "low",
+      "securityNotes": "Only the owner can pause/unpause. Useful for emergency situations."
+    },
+    {
+      "id": "timelock-admin",
+      "name": "Timelocked Admin Actions",
+      "description": "Add a time delay to sensitive admin operations for transparency and safety",
+      "category": "security",
+      "incompatibleWith": [],
+      "requires": [],
+      "imports": [],
+      "inheritances": [],
+      "constructorCode": "",
+      "bodyCode": "    uint256 public constant TIMELOCK_DELAY = 2 days;\n    mapping(bytes32 => uint256) public timelockQueue;\n\n    event ActionQueued(bytes32 indexed actionId, uint256 executeAfter);\n    event ActionExecuted(bytes32 indexed actionId);\n\n    function queueAction(bytes32 actionId) external onlyOwner {\n        timelockQueue[actionId] = block.timestamp + TIMELOCK_DELAY;\n        emit ActionQueued(actionId, timelockQueue[actionId]);\n    }\n\n    modifier timelocked(bytes32 actionId) {\n        require(timelockQueue[actionId] != 0, \"Action not queued\");\n        require(block.timestamp >= timelockQueue[actionId], \"Timelock not expired\");\n        delete timelockQueue[actionId];\n        emit ActionExecuted(actionId);\n        _;\n    }",
+      "gasImpact": "medium",
+      "securityNotes": "Provides users time to react to admin actions."
+    }
+  ]
+}

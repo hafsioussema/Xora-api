@@ -1,0 +1,140 @@
+{
+  "id": "airdrop",
+  "name": "Merkle Airdrop",
+  "category": "token",
+  "version": "1.0.0",
+  "description": "Gas-efficient ERC20 airdrop using Merkle proofs for whitelist verification",
+  "tags": [
+    "airdrop",
+    "merkle",
+    "whitelist",
+    "distribution",
+    "claim",
+    "token"
+  ],
+  "baseCode": "// SPDX-License-Identifier: MIT\npragma solidity ^0.8.20;\n\nimport \"@openzeppelin/contracts/token/ERC20/IERC20.sol\";\nimport \"@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol\";\nimport \"@openzeppelin/contracts/utils/cryptography/MerkleProof.sol\";\nimport \"@openzeppelin/contracts/access/Ownable.sol\";\n\ncontract {{contractName}} is Ownable {\n    using SafeERC20 for IERC20;\n\n    IERC20 public immutable token;\n    bytes32 public merkleRoot;\n    uint256 public expirationTime;\n\n    mapping(address => bool) public hasClaimed;\n    uint256 public totalClaimed;\n\n    event Claimed(address indexed account, uint256 amount);\n    event MerkleRootUpdated(bytes32 newRoot);\n    event UnclaimedTokensWithdrawn(uint256 amount);\n\n    constructor(\n        address _token,\n        bytes32 _merkleRoot,\n        uint256 _durationDays\n    ) Ownable(msg.sender) {\n        token = IERC20(_token);\n        merkleRoot = _merkleRoot;\n        expirationTime = block.timestamp + (_durationDays * 1 days);\n    }\n\n    function claim(uint256 amount, bytes32[] calldata merkleProof) external {\n        require(!hasClaimed[msg.sender], \"Already claimed\");\n        require(block.timestamp < expirationTime, \"Airdrop expired\");\n\n        bytes32 leaf = keccak256(bytes.concat(keccak256(abi.encode(msg.sender, amount))));\n        require(MerkleProof.verify(merkleProof, merkleRoot, leaf), \"Invalid proof\");\n\n        hasClaimed[msg.sender] = true;\n        totalClaimed += amount;\n\n        token.safeTransfer(msg.sender, amount);\n        emit Claimed(msg.sender, amount);\n    }\n\n    function updateMerkleRoot(bytes32 _merkleRoot) external onlyOwner {\n        merkleRoot = _merkleRoot;\n        emit MerkleRootUpdated(_merkleRoot);\n    }\n\n    function withdrawUnclaimed() external onlyOwner {\n        require(block.timestamp >= expirationTime, \"Airdrop not expired\");\n        uint256 balance = token.balanceOf(address(this));\n        token.safeTransfer(owner(), balance);\n        emit UnclaimedTokensWithdrawn(balance);\n    }\n\n    function isEligible(address account, uint256 amount, bytes32[] calldata proof) external view returns (bool) {\n        if (hasClaimed[account]) return false;\n        bytes32 leaf = keccak256(bytes.concat(keccak256(abi.encode(account, amount))));\n        return MerkleProof.verify(proof, merkleRoot, leaf);\n    }\n\n    function remainingTokens() external view returns (uint256) {\n        return token.balanceOf(address(this));\n    }\n}",
+  "imports": [
+    "@openzeppelin/contracts/token/ERC20/IERC20.sol",
+    "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol",
+    "@openzeppelin/contracts/utils/cryptography/MerkleProof.sol",
+    "@openzeppelin/contracts/access/Ownable.sol"
+  ],
+  "parameters": [
+    {
+      "key": "contractName",
+      "label": "Contract Name",
+      "type": "string",
+      "description": "Name of the airdrop contract",
+      "required": true,
+      "pattern": "^[A-Za-z0-9]+$"
+    },
+    {
+      "key": "tokenAddress",
+      "label": "Token Address",
+      "type": "string",
+      "description": "Address of the ERC20 token to airdrop",
+      "required": true,
+      "pattern": "^0x[a-fA-F0-9]{40}$"
+    },
+    {
+      "key": "durationDays",
+      "label": "Claim Duration (days)",
+      "type": "number",
+      "description": "Number of days users can claim",
+      "required": true,
+      "min": 1,
+      "defaultValue": 30
+    }
+  ],
+  "complexity": "intermediate",
+  "estimatedGasUsage": "2.0M",
+  "auditStatus": "reviewed",
+  "lastUpdated": "2026-02-13",
+  "matchKeywords": [
+    "airdrop",
+    "merkle",
+    "whitelist",
+    "claim",
+    "distribution",
+    "free",
+    "drop"
+  ],
+  "relatedFeatures": [
+    "airdrop",
+    "claim",
+    "merkle",
+    "whitelist"
+  ],
+  "features": [
+    {
+      "id": "pausable",
+      "name": "Pausable",
+      "description": "Allow contract owner to pause/unpause all transfers in case of emergency",
+      "category": "security",
+      "incompatibleWith": [],
+      "requires": [],
+      "imports": [
+        "@openzeppelin/contracts/security/Pausable.sol"
+      ],
+      "inheritances": [
+        "Pausable"
+      ],
+      "constructorCode": "",
+      "bodyCode": "    function pause() public onlyOwner {\n        _pause();\n    }\n\n    function unpause() public onlyOwner {\n        _unpause();\n    }",
+      "gasImpact": "low",
+      "securityNotes": "Only the owner can pause/unpause. Useful for emergency situations."
+    },
+    {
+      "id": "reentrancy-guard",
+      "name": "Reentrancy Guard",
+      "description": "Protect functions from reentrancy attacks using OpenZeppelin ReentrancyGuard",
+      "category": "security",
+      "incompatibleWith": [],
+      "requires": [],
+      "imports": [
+        "@openzeppelin/contracts/security/ReentrancyGuard.sol"
+      ],
+      "inheritances": [
+        "ReentrancyGuard"
+      ],
+      "constructorCode": "",
+      "bodyCode": "    // Add nonReentrant modifier to external functions that transfer funds",
+      "gasImpact": "low",
+      "securityNotes": "Prevents reentrancy attacks. Add nonReentrant modifier to vulnerable functions."
+    },
+    {
+      "id": "access-roles",
+      "name": "Role-Based Access Control",
+      "description": "Replace simple Ownable with granular role-based permissions (MINTER_ROLE, PAUSER_ROLE, etc.)",
+      "category": "access",
+      "incompatibleWith": [
+        "access-ownable2step"
+      ],
+      "requires": [],
+      "imports": [
+        "@openzeppelin/contracts/access/AccessControl.sol"
+      ],
+      "inheritances": [
+        "AccessControl"
+      ],
+      "constructorCode": "        _grantRole(DEFAULT_ADMIN_ROLE, msg.sender);",
+      "bodyCode": "    bytes32 public constant MINTER_ROLE = keccak256(\"MINTER_ROLE\");\n    bytes32 public constant PAUSER_ROLE = keccak256(\"PAUSER_ROLE\");\n    bytes32 public constant ADMIN_ROLE = keccak256(\"ADMIN_ROLE\");",
+      "gasImpact": "medium",
+      "securityNotes": "More flexible than Ownable. Each role can be granted/revoked independently."
+    },
+    {
+      "id": "whitelist",
+      "name": "Address Whitelist",
+      "description": "Only allow whitelisted addresses to interact with the contract",
+      "category": "compliance",
+      "incompatibleWith": [],
+      "requires": [],
+      "imports": [],
+      "inheritances": [],
+      "constructorCode": "",
+      "bodyCode": "    mapping(address => bool) private _whitelisted;\n\n    event AddressWhitelisted(address indexed account);\n    event AddressRemovedFromWhitelist(address indexed account);\n\n    modifier onlyWhitelisted(address account) {\n        require(_whitelisted[account], \"Address not whitelisted\");\n        _;\n    }\n\n    function addToWhitelist(address account) external onlyOwner {\n        _whitelisted[account] = true;\n        emit AddressWhitelisted(account);\n    }\n\n    function removeFromWhitelist(address account) external onlyOwner {\n        _whitelisted[account] = false;\n        emit AddressRemovedFromWhitelist(account);\n    }\n\n    function isWhitelisted(address account) public view returns (bool) {\n        return _whitelisted[account];\n    }",
+      "gasImpact": "medium",
+      "securityNotes": "Use for private sales, KYC compliance, or restricted transfers."
+    }
+  ]
+}

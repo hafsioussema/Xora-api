@@ -1,0 +1,251 @@
+import {
+  Controller,
+  Post,
+  Get,
+  Param,
+  Query,
+  Res,
+  UseGuards,
+  Request,
+  Body,
+  HttpCode,
+  HttpStatus,
+  UseInterceptors,
+  UploadedFile,
+  BadRequestException,
+} from '@nestjs/common';
+import { Response } from 'express';
+import { ConfigService } from '@nestjs/config';
+import { FileInterceptor } from '@nestjs/platform-express';
+import { ApiTags, ApiOperation, ApiResponse, ApiBearerAuth, ApiConsumes } from '@nestjs/swagger';
+import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
+import { OptionalJwtAuthGuard } from '../auth/guards/optional-jwt-auth.guard';
+import { NFTService } from './nft.service';
+import { GenerateNFTDto, NFTGenerationResponseDto } from './dto/nft.dto';
+import { diskStorage } from 'multer';
+import { extname } from 'path';
+
+@ApiTags('NFT')
+@Controller('nft')
+export class NFTController {
+  constructor(
+    private readonly nftService: NFTService,
+    private readonly configService: ConfigService,
+  ) { }
+
+  @Post('generate')
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth('JWT')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Generate NFTs using AI' })
+  @ApiResponse({
+    status: 200,
+    description: 'NFTs generated successfully',
+    type: NFTGenerationResponseDto,
+  })
+  @ApiResponse({
+    status: 400,
+    description: 'Bad request - insufficient credits or invalid parameters',
+  })
+  @ApiResponse({
+    status: 401,
+    description: 'Unauthorized',
+  })
+  async generateNFT(
+    @Request() req: any,
+    @Body() generateNFTDto: GenerateNFTDto,
+  ): Promise<NFTGenerationResponseDto> {
+    // Handle authenticated requests only
+    const userId = req.user.userId;
+    return this.nftService.generateNFT(userId, generateNFTDto);
+  }
+
+  @Post('upload')
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth('JWT')
+  @UseInterceptors(
+    FileInterceptor('file', {
+      storage: diskStorage({
+        destination: './uploads/nfts',
+        filename: (req, file, cb) => {
+          const randomName = Array(32)
+            .fill(null)
+            .map(() => Math.round(Math.random() * 16).toString(16))
+            .join('');
+          cb(null, `${randomName}${extname(file.originalname)}`);
+        },
+      }),
+      fileFilter: (req, file, cb) => {
+        const allowedTypes = ['image/jpeg', 'image/png', 'image/gif', 'image/webp'];
+        if (!allowedTypes.includes(file.mimetype)) {
+          return cb(new Error('Only image files are allowed'), false);
+        }
+        cb(null, true);
+      },
+      limits: {
+        fileSize: 10 * 1024 * 1024, // 10MB
+      },
+    }),
+  )
+  @ApiConsumes('multipart/form-data')
+  @ApiOperation({ summary: 'Upload an image for NFT' })
+  @ApiResponse({
+    status: 200,
+    description: 'Image uploaded successfully',
+  })
+  async uploadImage(
+    @Request() req: any,
+    @UploadedFile() file: Express.Multer.File,
+  ) {
+    if (!file) {
+      throw new BadRequestException('No file uploaded');
+    }
+
+    return {
+      success: true,
+      filename: file.filename,
+      originalname: file.originalname,
+      mimetype: file.mimetype,
+      size: file.size,
+      url: `/uploads/nfts/${file.filename}`,
+    };
+  }
+
+  @Get('explore')
+  @ApiOperation({ summary: 'Get all NFTs for the explore feed' })
+  @ApiResponse({
+    status: 200,
+    description: 'List of all NFTs retrieved successfully',
+    type: [NFTGenerationResponseDto],
+  })
+  async getExploreNFTs(): Promise<any[]> {
+    return this.nftService.getAllNFTs();
+  }
+
+  @Get('user')
+  @UseGuards(OptionalJwtAuthGuard)
+  @ApiOperation({ summary: 'Get all NFTs for the authenticated user' })
+  @ApiResponse({
+    status: 200,
+    description: 'List of user NFTs retrieved successfully',
+    type: [NFTGenerationResponseDto],
+  })
+  async getUserNFTs(@Request() req: any): Promise<any[]> {
+    const userId = req.user?.userId;
+    const defaultUserId = await this.nftService.getOrCreateDefaultUser();
+
+    // Fetch NFTs for both the authenticated user AND the demo user
+    // (old NFTs were saved under demo user before auth guard was added)
+    const userIds = userId ? [userId, defaultUserId] : [defaultUserId];
+    console.log('[getUserNFTs] req.user:', req.user);
+    console.log('[getUserNFTs] querying userIds:', userIds);
+
+    const nfts = await this.nftService.getUserNFTsByMultipleIds(userIds);
+    console.log('[getUserNFTs] found NFTs count:', nfts.length);
+    return nfts;
+  }
+
+  @Get('image-proxy')
+  @ApiOperation({ summary: 'Proxy external images (for mobile emulator DNS issues)' })
+  async proxyImage(
+    @Query('url') imageUrl: string,
+    @Res() res: Response,
+  ): Promise<void> {
+    if (!imageUrl) {
+      res.status(400).send('Missing url parameter');
+      return;
+    }
+    try {
+      const response = await fetch(imageUrl);
+      if (!response.ok) {
+        res.status(response.status).send('Failed to fetch image');
+        return;
+      }
+      const contentType = response.headers.get('content-type') || 'image/png';
+      res.setHeader('Content-Type', contentType);
+      res.setHeader('Cache-Control', 'public, max-age=86400'); // cache 24h
+      const buffer = Buffer.from(await response.arrayBuffer());
+      res.send(buffer);
+    } catch (error) {
+      console.error('Image proxy error:', error);
+      res.status(500).send('Image proxy failed');
+    }
+  }
+
+  @Get('opensea/:collection')
+  @ApiOperation({ summary: 'Proxy OpenSea collection NFTs (for mobile)' })
+  @ApiResponse({ status: 200, description: 'OpenSea NFTs proxied successfully' })
+  async proxyOpenSea(
+    @Param('collection') collection: string,
+    @Query('next') next?: string,
+    @Query('limit') limit?: string,
+  ): Promise<any> {
+    const apiKey = this.configService.get<string>('OPENSEA_API_KEY') || '';
+    const perPage = limit || '20';
+    let url = `https://api.opensea.io/api/v2/collection/${collection}/nfts?limit=${perPage}`;
+    if (next) {
+      url += `&next=${next}`;
+    }
+
+    try {
+      const headers: Record<string, string> = { 'Accept': 'application/json' };
+      if (apiKey) headers['x-api-key'] = apiKey;
+
+      const response = await fetch(url, { headers });
+      if (!response.ok) {
+        console.error(`OpenSea proxy error: ${response.status} ${response.statusText}`);
+        return { nfts: [], next: null };
+      }
+      return await response.json();
+    } catch (error) {
+      console.error('OpenSea proxy fetch error:', error);
+      return { nfts: [], next: null };
+    }
+  }
+
+  @Get('opensea-collection/:slug')
+  @ApiOperation({ summary: 'Proxy OpenSea collection info (image, name, etc.)' })
+  @ApiResponse({ status: 200, description: 'Collection info proxied successfully' })
+  async proxyOpenSeaCollection(
+    @Param('slug') slug: string,
+  ): Promise<any> {
+    const apiKey = this.configService.get<string>('OPENSEA_API_KEY') || '';
+    const url = `https://api.opensea.io/api/v2/collections/${slug}`;
+
+    try {
+      const headers: Record<string, string> = { 'Accept': 'application/json' };
+      if (apiKey) headers['x-api-key'] = apiKey;
+
+      const response = await fetch(url, { headers });
+      if (!response.ok) {
+        console.error(`OpenSea collection proxy error: ${response.status} ${response.statusText}`);
+        return { name: slug, image_url: '' };
+      }
+      const data = await response.json();
+      return {
+        name: data.name || slug,
+        image_url: data.image_url || '',
+        description: data.description || '',
+        slug: slug,
+      };
+    } catch (error) {
+      console.error('OpenSea collection proxy fetch error:', error);
+      return { name: slug, image_url: '' };
+    }
+  }
+
+  @Get(':id')
+  @ApiOperation({ summary: 'Get a specific NFT by ID' })
+  @ApiResponse({
+    status: 200,
+    description: 'NFT retrieved successfully',
+    type: NFTGenerationResponseDto,
+  })
+  @ApiResponse({
+    status: 404,
+    description: 'NFT not found',
+  })
+  async getNFTById(@Param('id') id: string): Promise<any> {
+    return this.nftService.getNFTById(id);
+  }
+}

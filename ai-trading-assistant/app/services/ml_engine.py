@@ -1,0 +1,237 @@
+"""
+ML Engine Orchestrator Service.
+Bridges the training pipeline, inference, and ensemble with MongoDB repositories.
+"""
+import logging
+from datetime import datetime, timezone
+
+from motor.motor_asyncio import AsyncIOMotorDatabase
+
+from app.repositories.features_repo import FeaturesRepository
+from app.repositories.predictions_repo import PredictionsRepository
+from app.repositories.model_versions_repo import ModelVersionsRepository
+from app.services.ml.training import run_training_pipeline
+from app.services.ml.inference import load_model, predict_single, clear_cache
+from app.services.ml.ensemble import ensemble_predict
+
+logger = logging.getLogger(__name__)
+
+
+class MLEngineService:
+    """Orchestrates model training, inference, and prediction storage."""
+
+    def __init__(self, db: AsyncIOMotorDatabase):
+        self.db = db
+        self.features_repo = FeaturesRepository(db)
+        self.predictions_repo = PredictionsRepository(db)
+        self.model_versions_repo = ModelVersionsRepository(db)
+
+    # ── Training ─────────────────────────────────────────────
+
+    async def train(
+        self,
+        symbol: str = "HBAR/USDT",
+        timeframe: str = "1h",
+        model_types: list[str] | None = None,
+        test_size: float = 0.2,
+        lookback: int = 500,
+        threshold: float = 0.015,
+    ) -> dict:
+        """
+        Train one or more models:
+        1. Load features from MongoDB
+        2. Run training pipeline (label, split, train, evaluate)
+        3. Save model metadata to model_versions collection
+        4. Return training results
+        """
+        model_types = model_types or ["xgboost", "lightgbm"]
+
+        # Load feature docs (chronological order)
+        feature_docs = await self.features_repo.get_features(
+            symbol, timeframe, limit=lookback
+        )
+        feature_docs = list(reversed(feature_docs))  # oldest first
+
+        if len(feature_docs) < 50:
+            return {
+                "status": "insufficient_data",
+                "symbol": symbol,
+                "timeframe": timeframe,
+                "features_available": len(feature_docs),
+                "features_required": 50,
+            }
+
+        # Run training (CPU-bound, synchronous)
+        results = run_training_pipeline(
+            feature_docs, symbol, timeframe,
+            model_types, test_size, threshold,
+        )
+
+        # Save model metadata to MongoDB
+        saved_versions = []
+        for result in results:
+            # Deactivate previous versions of this model type
+            await self.model_versions_repo.deactivate_previous(
+                result["model_type"], symbol, timeframe,
+            )
+
+            version_doc = {
+                "version_id": result["version_id"],
+                "model_type": result["model_type"],
+                "symbol": symbol,
+                "timeframe": timeframe,
+                "accuracy": result["accuracy"],
+                "f1_score": result["f1_score"],
+                "precision": result["precision"],
+                "recall": result["recall"],
+                "training_samples": result["training_samples"],
+                "test_samples": result["test_samples"],
+                "feature_names": result["feature_names"],
+                "hyperparameters": result["hyperparameters"],
+                "model_path": result["model_path"],
+                "is_active": True,
+                "created_at": datetime.now(timezone.utc),
+            }
+            await self.model_versions_repo.save_version(version_doc)
+            saved_versions.append(version_doc)
+
+            # Clear cached model if it was previously loaded
+            clear_cache(result["version_id"])
+
+        return {
+            "status": "completed",
+            "symbol": symbol,
+            "timeframe": timeframe,
+            "models_trained": len(saved_versions),
+            "results": [
+                {
+                    "version_id": v["version_id"],
+                    "model_type": v["model_type"],
+                    "accuracy": v["accuracy"],
+                    "f1_score": v["f1_score"],
+                }
+                for v in saved_versions
+            ],
+        }
+
+    # ── Prediction ───────────────────────────────────────────
+
+    async def predict(
+        self,
+        symbol: str = "HBAR/USDT",
+        timeframe: str = "1h",
+        model_type: str = "ensemble",
+    ) -> dict:
+        """
+        Run inference using the latest active model(s):
+        1. Load latest features for the symbol
+        2. Load active model(s)
+        3. Run prediction (single model or ensemble)
+        4. Store prediction in MongoDB
+        """
+        # Get latest features
+        latest_features = await self.features_repo.get_latest(symbol, timeframe)
+        if not latest_features:
+            return {
+                "status": "no_features",
+                "message": "No computed features found. Run feature computation first.",
+            }
+
+        features = latest_features.get("features", {})
+
+        # Run prediction
+        if model_type == "ensemble":
+            result = await self._predict_ensemble(symbol, timeframe, features)
+        else:
+            result = await self._predict_single_model(
+                symbol, timeframe, model_type, features
+            )
+
+        if result.get("status") == "no_model":
+            return result
+
+        # Store prediction
+        prediction_doc = {
+            "timestamp": datetime.now(timezone.utc),
+            "symbol": symbol,
+            "timeframe": timeframe,
+            "prediction": result["prediction"],
+            "confidence": result["confidence"],
+            "probabilities": result["probabilities"],
+            "model_version": result.get("model_version", "ensemble"),
+            "model_type": model_type,
+            "features_snapshot": features,
+            "created_at": datetime.now(timezone.utc),
+        }
+        await self.predictions_repo.save_prediction(prediction_doc)
+
+        return {
+            "status": "predicted",
+            "symbol": symbol,
+            "timeframe": timeframe,
+            **result,
+        }
+
+    async def _predict_single_model(
+        self, symbol: str, timeframe: str, model_type: str, features: dict
+    ) -> dict:
+        """Predict using a single model type."""
+        version = await self.model_versions_repo.get_active_version(
+            model_type, symbol, timeframe
+        )
+        if not version:
+            return {
+                "status": "no_model",
+                "message": f"No active {model_type} model found. Train one first.",
+            }
+
+        model = load_model(version["model_path"], version["version_id"])
+        result = predict_single(model, features, version.get("feature_names", []))
+        result["model_version"] = version["version_id"]
+        return result
+
+    async def _predict_ensemble(
+        self, symbol: str, timeframe: str, features: dict
+    ) -> dict:
+        """Predict using ensemble of all active models."""
+        # Get all active model versions
+        all_versions = await self.model_versions_repo.get_all_versions(
+            symbol=symbol, limit=10
+        )
+        active_versions = [v for v in all_versions if v.get("is_active") and v.get("timeframe") == timeframe]
+
+        if not active_versions:
+            return {
+                "status": "no_model",
+                "message": "No active models found. Train models first.",
+            }
+
+        result = ensemble_predict(active_versions, features)
+        result["model_version"] = "ensemble"
+        return result
+
+    # ── Queries ───────────────────────────────────────────────
+
+    async def get_predictions(
+        self, symbol: str, timeframe: str = "1h",
+        model_type: str | None = None, limit: int = 50,
+    ) -> list[dict]:
+        return await self.predictions_repo.get_predictions(
+            symbol, timeframe, model_type, limit
+        )
+
+    async def get_latest_prediction(
+        self, symbol: str, timeframe: str = "1h",
+        model_type: str | None = None,
+    ) -> dict | None:
+        return await self.predictions_repo.get_latest(symbol, timeframe, model_type)
+
+    async def get_model_versions(
+        self, model_type: str | None = None, symbol: str | None = None,
+    ) -> list[dict]:
+        return await self.model_versions_repo.get_all_versions(model_type, symbol)
+
+    async def get_prediction_stats(
+        self, symbol: str, timeframe: str = "1h",
+    ) -> dict:
+        return await self.predictions_repo.get_accuracy_stats(symbol, timeframe)

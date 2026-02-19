@@ -1,0 +1,19 @@
+import { Module } from '@nestjs/common';
+import { MongooseModule } from '@nestjs/mongoose';
+import { NFTController } from './nft.controller';
+import { NFTService } from './nft.service';
+import { NFT, NFTSchema } from './schemas/nft.schema';
+import { User, UserSchema } from '../users/schemas/user.schema';
+
+@Module({
+  imports: [
+    MongooseModule.forFeature([
+      { name: NFT.name, schema: NFTSchema },
+      { name: User.name, schema: UserSchema },
+    ]),
+  ],
+  controllers: [NFTController],
+  providers: [NFTService],
+  exports: [NFTService],
+})
+export class NFTModule {}

@@ -1,0 +1,78 @@
+import json
+import logging
+from enum import Enum
+from typing import Any, Dict, List, Tuple
+
+import httpx
+
+
+logger = logging.getLogger(__name__)
+
+
+class UserIntent(str, Enum):
+    SMALL_TALK = "small_talk"
+    MARKET_ANALYSIS = "market_analysis"
+    TRADE_EXECUTION = "trade_execution"
+    EDUCATION = "education"
+    PORTFOLIO_CHECK = "portfolio_check"
+    RISK_CHECK = "risk_check"
+    CLARIFICATION = "clarification"
+
+
+class IntentClassifierService:
+    def __init__(self, ollama_url: str, ollama_model: str, enabled: bool = True):
+        self.ollama_url = ollama_url
+        self.ollama_model = ollama_model
+        self.enabled = enabled
+
+    async def classify(self, message: str, history: List[dict]) -> Tuple[UserIntent, Dict[str, Any]]:
+        if not self.enabled:
+            return self._fallback_classify(message)
+
+        system = """You are an intent classifier for a trading assistant.
+Classify the user's intent into one of:
+small_talk, market_analysis, trade_execution, education, portfolio_check, risk_check, clarification
+
+Output JSON only:
+{"intent":"market_analysis","confidence":0.9,"parameters":{"symbol":"HBAR/USDT","action":"","amount":0}}
+"""
+        context_lines = [f"{m.get('role', 'user')}: {m.get('content', '')}" for m in (history or [])[-3:]]
+        context_lines.append(f"user: {message}")
+        context = "\n".join(context_lines)
+
+        try:
+            response = await self._call_ollama(system, context)
+            data = json.loads((response or "").strip())
+            intent_raw = str(data.get("intent", UserIntent.SMALL_TALK.value))
+            intent = UserIntent(intent_raw) if intent_raw in {i.value for i in UserIntent} else UserIntent.SMALL_TALK
+            parameters = data.get("parameters", {}) if isinstance(data.get("parameters", {}), dict) else {}
+            return intent, parameters
+        except Exception as exc:
+            logger.warning("Intent classifier fallback (%s)", exc)
+            return self._fallback_classify(message)
+
+    async def _call_ollama(self, system: str, context: str) -> str:
+        payload = {
+            "model": self.ollama_model,
+            "prompt": f"{system}\n\n{context}",
+            "stream": False,
+            "options": {"temperature": 0.0, "num_predict": 200},
+        }
+        async with httpx.AsyncClient(timeout=30.0) as client:
+            resp = await client.post(f"{self.ollama_url}/api/generate", json=payload)
+            resp.raise_for_status()
+            return resp.json().get("response", "")
+
+    def _fallback_classify(self, message: str) -> Tuple[UserIntent, Dict[str, Any]]:
+        msg = (message or "").lower()
+        if any(x in msg for x in ["hi", "hello", "hey", "bonjour", "salut"]):
+            return UserIntent.SMALL_TALK, {}
+        if any(x in msg for x in ["buy", "sell", "long", "short"]):
+            return UserIntent.TRADE_EXECUTION, {}
+        if any(x in msg for x in ["portfolio", "wallet", "balance", "holdings"]):
+            return UserIntent.PORTFOLIO_CHECK, {}
+        if any(x in msg for x in ["risk", "safe", "danger"]):
+            return UserIntent.RISK_CHECK, {}
+        if any(x in msg for x in ["explain", "what is", "how does", "rsi", "macd"]):
+            return UserIntent.EDUCATION, {}
+        return UserIntent.MARKET_ANALYSIS, {}

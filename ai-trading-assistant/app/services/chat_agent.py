@@ -28,8 +28,12 @@ from app.services.embedding import EmbeddingService
 from app.services.vector_store import VectorStoreService
 from app.services.rag_query import RAGQueryService
 from app.services.rag_context_assembler import ContextAssembler
+from app.services.intent_classifier import IntentClassifierService, UserIntent
+from app.services.response_policies import get_response_policy
 from app.repositories.market_data_repo import MarketDataRepository
 from app.repositories.risk_signals_repo import RiskSignalsRepository
+from app.repositories.user_memory_repo import UserMemoryRepository
+from app.models.user_memory import SessionSummary, UserPreferences
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
 logger = logging.getLogger(__name__)
@@ -84,6 +88,12 @@ class ChatAgentService:
         self.ollama_model = settings.ollama_model
         self.ollama_enabled = settings.ollama_enabled
         self.embedding_service = EmbeddingService()
+        self.user_memory = UserMemoryRepository(db)
+        self.intent_classifier = IntentClassifierService(
+            self.ollama_url,
+            self.ollama_model,
+            enabled=self.ollama_enabled,
+        )
         self.vector_store = None
         self.rag_query_service = None
         self.context_assembler = ContextAssembler()
@@ -109,6 +119,11 @@ class ChatAgentService:
             session = await self._load_conversation(user_id, session_id)
             history = session.get("messages", [])
         history = history or []
+        user_profile = await self.user_memory.get_user_profile(user_id)
+        cross_session = await self.user_memory.get_cross_session_summary(user_id)
+        intent, intent_params = await self.intent_classifier.classify(message, history)
+        response_policy = get_response_policy(intent, user_profile)
+        await self._save_intent_to_session(user_id, session_id, intent.value)
 
         print(f"DEBUG: Processing message. Ollama enabled: {self.ollama_enabled}", flush=True)
 
@@ -116,8 +131,19 @@ class ChatAgentService:
         if self.ollama_enabled:
             try:
                 print("DEBUG: Calling _process_with_ollama...", flush=True)
-                result = await self._process_with_ollama(message, history, user_id)
+                result = await self._process_with_ollama(
+                    message,
+                    history,
+                    user_id,
+                    intent=intent,
+                    intent_params=intent_params,
+                    user_profile=user_profile,
+                    cross_session=cross_session,
+                    response_policy=response_policy,
+                )
             except Exception as e:
+                if user_profile.use_strict_mode:
+                    raise RuntimeError(f"Ollama failed in strict mode: {e}") from e
                 logger.warning("Ollama failed/offline (%s). Falling back to local.", e)
                 print(f"DEBUG: Ollama exception: {e}", flush=True)
                 notice = (
@@ -126,6 +152,11 @@ class ChatAgentService:
                 )
                 result = await self._process_locally(message, user_id, notice)
         else:
+            if user_profile.use_strict_mode:
+                raise RuntimeError(
+                    f"Ollama disabled while strict mode is enabled for user={user_id}. "
+                    "Enable Ollama or disable strict mode."
+                )
             print("DEBUG: Using local fallback...", flush=True)
             notice = (
                 f"⚠️ Ollama offline at {self.ollama_url}. "
@@ -155,11 +186,37 @@ class ChatAgentService:
             },
         )
         result["session_id"] = session_id
+        result["intent"] = intent.value
+        result["policy"] = response_policy
+
+        session_for_summary = await self._load_conversation(user_id, session_id)
+        if self._should_create_summary(session_for_summary):
+            summary_text, topics = self._generate_session_summary(session_for_summary)
+            await self.chat_sessions.update_one(
+                {"user_id": user_id, "session_id": session_id},
+                {"$set": {"summary": summary_text, "updated_at": datetime.now(timezone.utc)}},
+            )
+            await self.user_memory.create_session_summary(
+                user_id,
+                summary_text,
+                topics,
+                user_history={"message_count": len(session_for_summary.get("messages", []))},
+            )
         return result
 
     # ── Ollama Logic ──────────────────────────────────────────
 
-    async def _process_with_ollama(self, message: str, history: List[dict], user_id: str) -> Dict[str, Any]:
+    async def _process_with_ollama(
+        self,
+        message: str,
+        history: List[dict],
+        user_id: str,
+        intent: UserIntent,
+        intent_params: Dict[str, Any],
+        user_profile: UserPreferences,
+        cross_session: SessionSummary | None,
+        response_policy: Dict[str, Any],
+    ) -> Dict[str, Any]:
         """
         Use local Ollama LLM for intelligent responses.
         
@@ -170,7 +227,7 @@ class ChatAgentService:
         - ✅ Free forever
         - ✅ Multiple model options (llama, mistral, gemma, etc.)
         """
-        if self._is_greeting_only(message):
+        if intent == UserIntent.SMALL_TALK or self._is_greeting_only(message):
             raw = await self._call_ollama(
                 "You are a concise trading assistant. Reply naturally to the greeting in one short sentence. Do not call tools or output JSON.",
                 f"user: {message}",
@@ -186,7 +243,15 @@ class ChatAgentService:
                 "has_data": False,
             }
 
-        context = await self._build_context(message, history)
+        context = await self._build_context_with_memory(
+            message=message,
+            history=history,
+            intent=intent,
+            intent_params=intent_params,
+            user_profile=user_profile,
+            cross_session=cross_session,
+            response_policy=response_policy,
+        )
         sources = self._collect_sources_from_context(context)
         
         # Call local Ollama instance
@@ -408,6 +473,7 @@ class ChatAgentService:
                     "preview": preview[:100],
                     "message_count": len(messages),
                     "pinned": bool(s.get("pinned", False)),
+                    "summary": s.get("summary"),
                 }
             )
         return out
@@ -422,6 +488,8 @@ class ChatAgentService:
             "title": session.get("title") or (first_user[:40] if first_user else "New chat"),
             "updated_at": session.get("updated_at"),
             "pinned": bool(session.get("pinned", False)),
+            "summary": session.get("summary"),
+            "intent_history": session.get("intent_history", []),
             "messages": messages,
         }
 
@@ -434,6 +502,8 @@ class ChatAgentService:
             "title": (title or "New chat").strip()[:80],
             "messages": [],
             "pinned": False,
+            "summary": None,
+            "intent_history": [],
             "created_at": now,
             "updated_at": now,
         }
@@ -629,6 +699,72 @@ class ChatAgentService:
     def _extract_amount(msg: str) -> float:
         match = re.search(r'\b(\d+(\.\d+)?)\b', msg)
         return float(match.group(1)) if match else 0.0
+
+    async def _build_context_with_memory(
+        self,
+        message: str,
+        history: list,
+        intent: UserIntent,
+        intent_params: Dict[str, Any],
+        user_profile: UserPreferences,
+        cross_session: SessionSummary | None,
+        response_policy: Dict[str, Any],
+    ) -> str:
+        memory_lines: list[str] = []
+        memory_lines.append(
+            f"[User Preferences] risk={user_profile.risk_tolerance}, "
+            f"timeframe={user_profile.preferred_timeframe}, "
+            f"max_position_pct={user_profile.position_size_max_pct}, "
+            f"reasoning={user_profile.reasoning_depth}"
+        )
+        if user_profile.favorite_symbols:
+            memory_lines.append(f"[Favorite Symbols] {', '.join(user_profile.favorite_symbols[:5])}")
+        if cross_session is not None:
+            memory_lines.append(f"[Cross Session Summary] {cross_session.summary}")
+            if cross_session.key_topics:
+                memory_lines.append(f"[Cross Session Topics] {', '.join(cross_session.key_topics[:8])}")
+
+        memory_lines.append(f"[Intent] {intent.value}")
+        if intent_params:
+            memory_lines.append(f"[Intent Params] {json.dumps(intent_params)}")
+        memory_lines.append(f"[Response Policy] {json.dumps(response_policy)}")
+
+        base = await self._build_context(message, history)
+        return "\n".join(memory_lines + [base])
+
+    async def _save_intent_to_session(self, user_id: str, session_id: str, intent: str) -> None:
+        await self.chat_sessions.update_one(
+            {"user_id": user_id, "session_id": session_id},
+            {
+                "$push": {"intent_history": intent},
+                "$set": {"updated_at": datetime.now(timezone.utc)},
+            },
+            upsert=True,
+        )
+
+    @staticmethod
+    def _should_create_summary(session: dict) -> bool:
+        messages = session.get("messages", []) if isinstance(session, dict) else []
+        if not messages:
+            return False
+        return len(messages) % 12 == 0
+
+    @staticmethod
+    def _generate_session_summary(session: dict) -> tuple[str, list[str]]:
+        messages = session.get("messages", []) if isinstance(session, dict) else []
+        intent_history = session.get("intent_history", []) if isinstance(session, dict) else []
+        user_messages = [m.get("content", "") for m in messages if m.get("role") == "user"]
+        assistant_messages = [m.get("content", "") for m in messages if m.get("role") == "assistant"]
+        recent_user = " | ".join(user_messages[-3:])[:400]
+        top_intents = list(dict.fromkeys(intent_history[-8:]))
+        summary = (
+            "User focus summary: "
+            f"recent_questions={recent_user or 'n/a'}; "
+            f"primary_intents={', '.join(top_intents) if top_intents else 'market_analysis'}; "
+            f"assistant_turns={len(assistant_messages)}."
+        )
+        topics = top_intents[:5] if top_intents else ["market_analysis"]
+        return summary, topics
 
     async def _build_context(self, message: str, history: list) -> str:
         """Build context with market data injection for richer Ollama responses."""

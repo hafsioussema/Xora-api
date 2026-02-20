@@ -4,16 +4,21 @@ import { ethers, ContractFactory } from 'ethers';
 
 /**
  * On-chain deployment service
- * Handles compilation artifacts and contract deployment
+ * Handles compilation artifacts and contract deployment to Hedera
  */
 @Injectable()
 export class DeploymentService {
   private readonly logger = new Logger(DeploymentService.name);
   private providers: Map<string, ethers.Provider> = new Map();
   private signers: Map<string, ethers.Signer> = new Map();
+  private deploymentAccountPrivateKey: string;
 
   constructor(private configService: ConfigService) {
     this.initializeProviders();
+    this.deploymentAccountPrivateKey = this.configService.get<string>(
+      'HEDERA_DEPLOYMENT_ACCOUNT_PRIVATE_KEY',
+      ''
+    );
   }
 
   /**
@@ -42,7 +47,7 @@ export class DeploymentService {
   }
 
   /**
-   * Deploy contract to blockchain
+   * Deploy contract to blockchain using user's private key
    */
   async deployContract(
     abi: string,
@@ -98,6 +103,109 @@ export class DeploymentService {
       };
     } catch (error) {
       this.logger.error(`❌ Deployment failed: ${error.message}`);
+      return {
+        success: false,
+        error: error.message,
+      };
+    }
+  }
+
+  /**
+   * Deploy contract using system deployment account (testnet only)
+   * Simplified deployment for frontend - no private key handling
+   */
+  async deployContractWithServiceAccount(
+    abi: string,
+    bytecode: string,
+    constructorArgs: any[] = [],
+    network: string = 'hedera-testnet',
+  ): Promise<{
+    success: boolean;
+    contractAddress?: string;
+    transactionHash?: string;
+    explorerUrl?: string;
+    accountId?: string;
+    error?: string;
+  }> {
+    this.logger.log(`🚀 Deploying to ${network} using service account`);
+
+    if (!this.deploymentAccountPrivateKey && network === 'hedera-testnet') {
+      this.logger.warn(
+        `⚠️ No deployment account configured. Set HEDERA_DEPLOYMENT_ACCOUNT_PRIVATE_KEY to enable testnet deployments.`
+      );
+      return {
+        success: false,
+        error: 'Deployment account not configured. Please contact administrator.',
+      };
+    }
+
+    if (network !== 'hedera-testnet') {
+      return {
+        success: false,
+        error: 'Service account deployment only available on testnet',
+      };
+    }
+
+    try {
+      this.logger.log(`🔑 Creating signer with service account key...`);
+      const signer = this.getSigner(
+        this.deploymentAccountPrivateKey,
+        network
+      );
+
+      // Parse ABI and Bytecode
+      this.logger.log(`📋 Parsing ABI (length: ${typeof abi === 'string' ? abi.length : 'object'}) and Bytecode (length: ${bytecode?.length || 0})`);
+      let parsedAbi;
+      try {
+        parsedAbi = typeof abi === 'string' ? JSON.parse(abi) : abi;
+      } catch (parseError) {
+        this.logger.error(`❌ Failed to parse ABI: ${parseError.message}`);
+        return { success: false, error: `Invalid ABI format: ${parseError.message}` };
+      }
+
+      if (!bytecode || bytecode.length < 4) {
+        this.logger.error(`❌ Invalid bytecode: too short (${bytecode?.length || 0} chars)`);
+        return { success: false, error: 'Invalid bytecode: empty or too short' };
+      }
+
+      const cleanBytecode = bytecode.startsWith('0x') ? bytecode : `0x${bytecode}`;
+      this.logger.log(`✅ ABI has ${Array.isArray(parsedAbi) ? parsedAbi.length : '?'} entries, bytecode is ${cleanBytecode.length} chars`);
+
+      // Create contract factory
+      const factory = new ContractFactory(parsedAbi, cleanBytecode, signer);
+
+      // Deploy with timeout
+      this.logger.log(`📝 Sending deployment transaction to Hedera testnet...`);
+      
+      const deployPromise = async () => {
+        const contract = await factory.deploy(...constructorArgs, {
+          gasLimit: 3000000,
+        });
+        this.logger.log(`📝 Transaction sent, waiting for confirmation...`);
+        await contract.deploymentTransaction?.()?.wait();
+        const address = await contract.getAddress();
+        const txHash = contract.deploymentTransaction?.()?.hash;
+        return { address, txHash };
+      };
+
+      const timeoutPromise = new Promise<never>((_, reject) =>
+        setTimeout(() => reject(new Error('Deployment timeout: Hedera RPC did not respond within 60 seconds')), 60000)
+      );
+
+      const { address, txHash } = await Promise.race([deployPromise(), timeoutPromise]);
+
+      this.logger.log(`✅ Deployed successfully at ${address}`);
+
+      return {
+        success: true,
+        contractAddress: address,
+        transactionHash: txHash,
+        explorerUrl: `https://hashscan.io/testnet/contract/${address}`,
+        accountId: (await signer.getAddress()),
+      };
+    } catch (error) {
+      this.logger.error(`❌ Deployment failed: ${error.message}`);
+      this.logger.error(`Stack: ${error.stack}`);
       return {
         success: false,
         error: error.message,

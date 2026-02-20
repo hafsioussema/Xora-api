@@ -173,6 +173,7 @@ export class HardhatCompilerService {
               success: true,
               code: solidityCode,
               abi: JSON.stringify(artifact.abi, null, 2),
+              bytecode: artifact.bytecode || '',
               compileTime: Date.now() - startTime,
             };
           }
@@ -230,10 +231,12 @@ export class HardhatCompilerService {
 
         // Get ABI from output
         const contractOut = output.contracts[`${contractName}.sol`]?.[contractName];
+        const solcBytecode = contractOut?.evm?.bytecode?.object || '';
         return {
           success: true,
           code: solidityCode,
           abi: JSON.stringify(contractOut?.abi, null, 2),
+          bytecode: solcBytecode ? `0x${solcBytecode}` : '',
           compileTime: Date.now() - startTime,
         };
       } catch (solcErr) {

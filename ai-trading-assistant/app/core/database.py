@@ -88,6 +88,11 @@ COLLECTION_INDEXES = {
             "keys": [("model_type", ASCENDING), ("timestamp", DESCENDING)],
             "name": "idx_model_type_ts",
         },
+        {
+            "keys": [("timestamp", ASCENDING)],
+            "name": "idx_ttl_timestamp_30d",
+            "expireAfterSeconds": 2592000,
+        },
     ],
     "model_versions": [
         {
@@ -129,6 +134,11 @@ COLLECTION_INDEXES = {
             "keys": [("symbol", ASCENDING), ("type", ASCENDING), ("created_at", DESCENDING)],
             "name": "idx_symbol_type_created",
         },
+        {
+            "keys": [("timestamp", ASCENDING)],
+            "name": "idx_ttl_timestamp_30d",
+            "expireAfterSeconds": 2592000,
+        },
     ],
     "risk_signals": [
         {
@@ -138,6 +148,11 @@ COLLECTION_INDEXES = {
         {
             "keys": [("risk_level", ASCENDING), ("timestamp", DESCENDING)],
             "name": "idx_risk_level_ts",
+        },
+        {
+            "keys": [("timestamp", ASCENDING)],
+            "name": "idx_ttl_timestamp_30d",
+            "expireAfterSeconds": 2592000,
         },
     ],
     "explanations": [
@@ -149,6 +164,11 @@ COLLECTION_INDEXES = {
         {
             "keys": [("symbol", ASCENDING), ("timeframe", ASCENDING), ("timestamp", DESCENDING)],
             "name": "idx_symbol_timeframe_ts",
+        },
+        {
+            "keys": [("timestamp", ASCENDING)],
+            "name": "idx_ttl_timestamp_30d",
+            "expireAfterSeconds": 2592000,
         },
     ],
 }
@@ -181,16 +201,37 @@ async def connect_to_mongo() -> None:
                 await _db.create_collection(col_name, timeseries=ts_opts)
                 logger.info("  📦 Created time-series collection: %s", col_name)
 
+        # TTL for time-series sentiment_data (90 days).
+        # Time-series collections should use collection-level expiry.
+        try:
+            await _db.command({
+                "collMod": "sentiment_data",
+                "expireAfterSeconds": 7776000,
+            })
+            logger.info("  🧹 Applied sentiment_data TTL (90 days) via collMod.")
+        except Exception as exc:
+            logger.warning("  ⚠️ Could not apply sentiment_data TTL via collMod: %s", exc)
+
         # ── Ensure indexes ───────────────────────────────────
         for col_name, indexes in COLLECTION_INDEXES.items():
             collection = _db[col_name]
             for idx in indexes:
-                await collection.create_index(
-                    idx["keys"],
-                    unique=idx.get("unique", False),
-                    name=idx["name"],
-                    background=True,
-                )
+                create_kwargs = {
+                    "unique": idx.get("unique", False),
+                    "name": idx["name"],
+                    "background": True,
+                }
+                if "expireAfterSeconds" in idx:
+                    create_kwargs["expireAfterSeconds"] = idx["expireAfterSeconds"]
+                try:
+                    await collection.create_index(idx["keys"], **create_kwargs)
+                except Exception as exc:
+                    logger.warning(
+                        "  ⚠️ Failed to ensure index %s on %s: %s",
+                        idx["name"],
+                        col_name,
+                        exc,
+                    )
         logger.info("  📇 All indexes ensured.")
         _connected = True
 

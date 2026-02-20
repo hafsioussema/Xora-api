@@ -225,7 +225,8 @@ class RiskManagementService:
         message: str, metadata: dict,
     ) -> str:
         """Create a risk alert and return its ID."""
-        alert_id = f"alt_{datetime.now(timezone.utc).strftime('%Y%m%d%H%M%S')}_{uuid.uuid4().hex[:6]}"
+        now_utc = datetime.now(timezone.utc)
+        alert_id = f"alt_{now_utc.strftime('%Y%m%d%H%M%S')}_{uuid.uuid4().hex[:6]}"
         await self.alerts_repo.create_alert({
             "alert_id": alert_id,
             "type": alert_type,
@@ -234,7 +235,8 @@ class RiskManagementService:
             "message": message,
             "metadata": metadata,
             "acknowledged": False,
-            "created_at": datetime.now(timezone.utc),
+            "timestamp": now_utc,
+            "created_at": now_utc,
         })
         logger.warning("🚨 Alert created: %s — %s", alert_id, message)
         return alert_id

@@ -20,3 +20,6 @@ __pycache__/
 *.pyo
 ai-trading-assistant/server_log*.txt
 ai-trading-assistant/__pycache__/
+ai-trading-assistant/chroma_data/
+ai-trading-assistant/debug_output.txt
+ai-trading-assistant/test_binance_direct.py

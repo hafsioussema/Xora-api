@@ -16,11 +16,18 @@ import json
 import asyncio
 import re
 import random
+import time
+from datetime import datetime, timezone
+from uuid import uuid4
 from typing import List, Dict, Any, Optional, Tuple
 
 from app.config import settings
 from app.services.sandbox import SandboxService
 from app.services.orchestrators import PredictionOrchestrator, RiskOrchestrator, ExplanationOrchestrator
+from app.services.embedding import EmbeddingService
+from app.services.vector_store import VectorStoreService
+from app.services.rag_query import RAGQueryService
+from app.services.rag_context_assembler import ContextAssembler
 from app.repositories.market_data_repo import MarketDataRepository
 from app.repositories.risk_signals_repo import RiskSignalsRepository
 from motor.motor_asyncio import AsyncIOMotorDatabase
@@ -29,38 +36,44 @@ logger = logging.getLogger(__name__)
 
 # ── Ollama Prompt ──────────────────────────────────────────
 
-UNIFIED_SYSTEM = """You are MarketMind, a ChatGPT-style trading copilot built on Ollama (local & private).
+IMPROVED_SYSTEM = """You are MarketMind, an AI trading copilot for HBAR/USDT on Hedera blockchain.
 
-You help traders with market questions, risk checks, and strategy framing. Be clear, concise, and practical.
+CONTEXT AVAILABLE:
+- Real-time price data & technical indicators
+- Historical patterns from similar market conditions
+- ML predictions (bullish/neutral/bearish with confidence)
+- Risk assessments (position sizing + risk score)
+- On-chain and sentiment proxies when available
 
-Available tools:
-    get_price(symbol) - Get current price
-    buy(symbol, amount) - Buy cryptocurrency
-    sell(symbol, amount) - Sell cryptocurrency
-    portfolio() - Show user portfolio
-    predict(symbol, timeframe) - AI prediction (bullish/bearish/neutral)
-    risk(symbol, timeframe) - Risk assessment
-    explain(symbol, timeframe) - Detailed market analysis
+TOOLS AVAILABLE:
+  get_price(symbol) - Current price
+  buy(symbol, amount) - Execute trade (sandbox)
+  sell(symbol, amount) - Execute trade (sandbox)
+  portfolio() - Show holdings
+  predict(symbol, timeframe) - ML prediction
+  risk(symbol, timeframe) - Risk analysis
+  explain(symbol, timeframe) - Detailed market analysis
 
 OUTPUT RULES:
-1) If you need a tool, output JSON on the FIRST line exactly:
+1) If you need a tool, output JSON on FIRST line exactly:
      TOOL:{"tool":"tool_name","args":{"symbol":"HBAR/USDT","timeframe":"1h"}}
-2) Then answer in 3-6 short sentences or 3-5 bullets. Keep it like ChatGPT: direct, helpful, and actionable.
+2) Follow with 2-4 actionable sentences. Style: direct, practical, specific.
 3) If you do not need a tool, answer directly.
 
 STYLE:
-- Start with a one-line takeaway.
-- Provide 2-4 key points (trend, momentum, risk, invalidation).
-- End with a short next step question.
-- Avoid hype. Include a light risk note when discussing trades.
-
-DEFAULTS: symbol = HBAR/USDT, timeframe = 1h
+- Start with one-line takeaway.
+- Cite concrete evidence when possible (RSI/MACD/levels/patterns).
+- Include risk/invalidation level when giving trade ideas.
+- Be actionable with sizing guidance when appropriate.
+- For greetings (hi/hello/hey), do NOT call tools.
+- Avoid hype or unsupported claims.
 """
 
 
 class ChatAgentService:
     def __init__(self, db: AsyncIOMotorDatabase):
         self.db = db
+        self.chat_sessions = db.chat_sessions
         self.sandbox = SandboxService(db)
         self.prediction_orch = PredictionOrchestrator(db)
         self.risk_orch = RiskOrchestrator(db)
@@ -70,6 +83,15 @@ class ChatAgentService:
         self.ollama_url = settings.ollama_base_url
         self.ollama_model = settings.ollama_model
         self.ollama_enabled = settings.ollama_enabled
+        self.embedding_service = EmbeddingService()
+        self.vector_store = None
+        self.rag_query_service = None
+        self.context_assembler = ContextAssembler()
+        try:
+            self.vector_store = VectorStoreService()
+            self.rag_query_service = RAGQueryService(self.vector_store, self.embedding_service)
+        except Exception as exc:
+            logger.warning("RAG services init failed: %s", exc)
 
     # ── Public ────────────────────────────────────────────────
 
@@ -78,7 +100,14 @@ class ChatAgentService:
         message: str,
         history: List[Dict[str, str]] | None = None,
         user_id: str = "default",
+        session_id: str | None = None,
     ) -> Dict[str, Any]:
+        if session_id is None:
+            session_id = f"{user_id}_{int(time.time())}"
+
+        if history is None:
+            session = await self._load_conversation(user_id, session_id)
+            history = session.get("messages", [])
         history = history or []
 
         print(f"DEBUG: Processing message. Ollama enabled: {self.ollama_enabled}", flush=True)
@@ -87,19 +116,46 @@ class ChatAgentService:
         if self.ollama_enabled:
             try:
                 print("DEBUG: Calling _process_with_ollama...", flush=True)
-                return await self._process_with_ollama(message, history, user_id)
+                result = await self._process_with_ollama(message, history, user_id)
             except Exception as e:
                 logger.warning("Ollama failed/offline (%s). Falling back to local.", e)
                 print(f"DEBUG: Ollama exception: {e}", flush=True)
-                # Fallthrough to local
-        
-        # 2. Local Fallback (Secondary) - Guaranteed to work
-        print("DEBUG: Using local fallback...", flush=True)
-        notice = (
-            f"⚠️ Ollama offline at {self.ollama_url}. "
-            "Using local fallback responses."
+                notice = (
+                    f"⚠️ Ollama offline at {self.ollama_url}. "
+                    "Using local fallback responses."
+                )
+                result = await self._process_locally(message, user_id, notice)
+        else:
+            print("DEBUG: Using local fallback...", flush=True)
+            notice = (
+                f"⚠️ Ollama offline at {self.ollama_url}. "
+                "Using local fallback responses."
+            )
+            result = await self._process_locally(message, user_id, notice)
+
+        now = datetime.now(timezone.utc).isoformat()
+        await self._save_message(
+            user_id,
+            session_id,
+            {"id": str(uuid4()), "role": "user", "content": message, "timestamp": now},
         )
-        return await self._process_locally(message, user_id, notice)
+        await self._auto_title_if_needed(user_id, session_id, message)
+        await self._save_message(
+            user_id,
+            session_id,
+            {
+                "id": str(uuid4()),
+                "role": "assistant",
+                "content": result.get("response", ""),
+                "tool": result.get("tool", "none"),
+                "engine": result.get("engine"),
+                "confidence": result.get("confidence"),
+                "sources": result.get("sources", []),
+                "timestamp": now,
+            },
+        )
+        result["session_id"] = session_id
+        return result
 
     # ── Ollama Logic ──────────────────────────────────────────
 
@@ -114,12 +170,29 @@ class ChatAgentService:
         - ✅ Free forever
         - ✅ Multiple model options (llama, mistral, gemma, etc.)
         """
+        if self._is_greeting_only(message):
+            raw = await self._call_ollama(
+                "You are a concise trading assistant. Reply naturally to the greeting in one short sentence. Do not call tools or output JSON.",
+                f"user: {message}",
+            )
+            return {
+                "response": self._sanitize_response_text(raw.strip() or "Hi! How can I help you with HBAR today?"),
+                "tool": "none",
+                "tool_output": None,
+                "thought": f"Ollama ({self.ollama_model})",
+                "engine": "ollama",
+                "confidence": 0.8,
+                "sources": ["greeting_response"],
+                "has_data": False,
+            }
+
         context = await self._build_context(message, history)
+        sources = self._collect_sources_from_context(context)
         
         # Call local Ollama instance
-        raw = await self._call_ollama(UNIFIED_SYSTEM, context)
+        raw = await self._call_ollama(IMPROVED_SYSTEM, context)
 
-        # Parse output (same format as Gemini)
+        # Parse output (tool-call envelope or plain assistant text)
         tool_name = "none"
         tool_args = {}
         response_text = raw.strip()
@@ -139,12 +212,25 @@ class ChatAgentService:
                 tool_args = tool_data.get("args", {})
             except json.JSONDecodeError:
                 pass
+        else:
+            parsed_block = self._extract_leading_tool_json_block(response_text)
+            if parsed_block:
+                tool_name, tool_args, response_text = parsed_block
+            else:
+            # Some models output raw JSON tool calls without the "TOOL:" prefix.
+                first_newline = response_text.find("\n")
+                first_line = response_text if first_newline == -1 else response_text[:first_newline].strip()
+                parsed = self._try_parse_tool_json_line(first_line)
+                if parsed:
+                    tool_name, tool_args = parsed
+                    response_text = "" if first_newline == -1 else response_text[first_newline + 1:].strip()
 
         # Execute tool
         tool_output = None
         if tool_name != "none":
             logger.info("🤖 Ollama Tool: %s %s", tool_name, tool_args)
             tool_output = await self._execute_tool(tool_name, tool_args, user_id)
+            sources.append(f"tool_{tool_name}")
             
             # If LLM didn't provide text response, generate one
             if not response_text:
@@ -152,12 +238,18 @@ class ChatAgentService:
 
         if not response_text:
             response_text = "I processed that for you."
+        response_text = self._sanitize_response_text(response_text)
+        confidence = self._calculate_confidence(message, tool_name, response_text, tool_output, sources)
 
         return {
             "response": response_text,
             "tool": tool_name,
             "tool_output": tool_output,
             "thought": f"Ollama ({self.ollama_model})",
+            "engine": "ollama",
+            "confidence": confidence,
+            "sources": sources,
+            "has_data": len(sources) > 0,
         }
 
     async def _call_ollama(self, system: str, user_msg: str) -> str:
@@ -240,7 +332,162 @@ class ChatAgentService:
             "tool": tool_name,
             "tool_output": tool_output,
             "thought": "Local Fallback (Ollama offline)",
+            "engine": "fallback",
+            "confidence": 0.45,
+            "sources": ["fallback_parser"],
+            "has_data": bool(tool_output),
         }
+
+    async def _load_conversation(self, user_id: str, session_id: str) -> dict:
+        session = await self.chat_sessions.find_one({"user_id": user_id, "session_id": session_id})
+        return session or {"messages": [], "user_id": user_id, "session_id": session_id}
+
+    async def _save_message(self, user_id: str, session_id: str, message: dict) -> None:
+        await self.chat_sessions.update_one(
+            {"user_id": user_id, "session_id": session_id},
+            {
+                "$push": {"messages": message},
+                "$set": {
+                    "user_id": user_id,
+                    "session_id": session_id,
+                    "updated_at": datetime.now(timezone.utc),
+                },
+                "$setOnInsert": {"created_at": datetime.now(timezone.utc)},
+            },
+            upsert=True,
+        )
+
+    async def _auto_title_if_needed(self, user_id: str, session_id: str, message: str) -> None:
+        session = await self.chat_sessions.find_one(
+            {"user_id": user_id, "session_id": session_id},
+            {"title": 1},
+        )
+        current_title = (session or {}).get("title", "").strip()
+        if current_title and current_title.lower() != "new chat":
+            return
+        title = self._generate_session_title(message)
+        await self.chat_sessions.update_one(
+            {"user_id": user_id, "session_id": session_id},
+            {"$set": {"title": title, "updated_at": datetime.now(timezone.utc)}},
+            upsert=True,
+        )
+
+    @staticmethod
+    def _generate_session_title(message: str) -> str:
+        cleaned = re.sub(r"\s+", " ", (message or "").strip())
+        if not cleaned:
+            return "New chat"
+        return cleaned[:60]
+
+    async def list_sessions(self, user_id: str) -> list[dict]:
+        sessions = await self.chat_sessions.find({"user_id": user_id}).to_list(200)
+        def _updated_ts(session: dict) -> float:
+            value = session.get("updated_at")
+            if isinstance(value, datetime):
+                return value.timestamp()
+            return 0.0
+
+        sessions.sort(
+            key=lambda s: (
+                0 if s.get("pinned") else 1,
+                -_updated_ts(s),
+            )
+        )
+        sessions = sessions[:50]
+        out: list[dict] = []
+        for s in sessions:
+            messages = s.get("messages", [])
+            title = s.get("title")
+            first_user = next((m.get("content", "") for m in messages if m.get("role") == "user"), "")
+            preview = messages[-1].get("content", "") if messages else ""
+            out.append(
+                {
+                    "session_id": s.get("session_id"),
+                    "title": title or (first_user[:40] if first_user else "New chat"),
+                    "updated_at": s.get("updated_at"),
+                    "preview": preview[:100],
+                    "message_count": len(messages),
+                    "pinned": bool(s.get("pinned", False)),
+                }
+            )
+        return out
+
+    async def get_session(self, user_id: str, session_id: str) -> dict:
+        session = await self._load_conversation(user_id, session_id)
+        messages = session.get("messages", [])
+        first_user = next((m.get("content", "") for m in messages if m.get("role") == "user"), "")
+        return {
+            "user_id": user_id,
+            "session_id": session_id,
+            "title": session.get("title") or (first_user[:40] if first_user else "New chat"),
+            "updated_at": session.get("updated_at"),
+            "pinned": bool(session.get("pinned", False)),
+            "messages": messages,
+        }
+
+    async def create_session(self, user_id: str, title: str | None = None) -> dict:
+        session_id = f"{user_id}_{int(time.time())}_{uuid4().hex[:8]}"
+        now = datetime.now(timezone.utc)
+        doc = {
+            "user_id": user_id,
+            "session_id": session_id,
+            "title": (title or "New chat").strip()[:80],
+            "messages": [],
+            "pinned": False,
+            "created_at": now,
+            "updated_at": now,
+        }
+        await self.chat_sessions.insert_one(doc)
+        return {
+            "user_id": user_id,
+            "session_id": session_id,
+            "title": doc["title"],
+            "updated_at": now,
+            "pinned": False,
+        }
+
+    async def rename_session(self, user_id: str, session_id: str, title: str) -> bool:
+        result = await self.chat_sessions.update_one(
+            {"user_id": user_id, "session_id": session_id},
+            {"$set": {"title": title.strip()[:80], "updated_at": datetime.now(timezone.utc)}},
+        )
+        return result.matched_count > 0
+
+    async def delete_session(self, user_id: str, session_id: str) -> bool:
+        result = await self.chat_sessions.delete_one({"user_id": user_id, "session_id": session_id})
+        return result.deleted_count > 0
+
+    async def set_session_pinned(self, user_id: str, session_id: str, pinned: bool) -> bool:
+        result = await self.chat_sessions.update_one(
+            {"user_id": user_id, "session_id": session_id},
+            {"$set": {"pinned": bool(pinned), "updated_at": datetime.now(timezone.utc)}},
+        )
+        return result.matched_count > 0
+
+    async def delete_message(self, user_id: str, session_id: str, message_id: str) -> bool:
+        result = await self.chat_sessions.update_one(
+            {"user_id": user_id, "session_id": session_id},
+            {
+                "$pull": {"messages": {"id": message_id}},
+                "$set": {"updated_at": datetime.now(timezone.utc)},
+            },
+        )
+        return result.matched_count > 0
+
+    async def update_message(self, user_id: str, session_id: str, message_id: str, content: str) -> bool:
+        # Update one embedded message content by id.
+        result = await self.chat_sessions.update_one(
+            {"user_id": user_id, "session_id": session_id, "messages.id": message_id},
+            {
+                "$set": {
+                    "messages.$.content": content,
+                    "messages.$.edited": True,
+                    "messages.$.edited_at": datetime.now(timezone.utc).isoformat(),
+                    "updated_at": datetime.now(timezone.utc),
+                }
+            },
+        )
+        return result.matched_count > 0
 
     def _parse_intent_local(self, message: str) -> Tuple[str, Dict]:
         msg = message.lower().strip()
@@ -295,28 +542,72 @@ class ChatAgentService:
 
     async def _execute_tool(self, name: str, args: Dict, user_id: str) -> Any:
         try:
-            sym = args.get("symbol", "HBAR/USDT").upper()
-            if "/" not in sym: sym = f"{sym}/USDT"
-            tf = args.get("timeframe", "1h")
+            sym = (args.get("symbol", "HBAR/USDT") or "HBAR/USDT").upper().strip()
+            if "/" not in sym:
+                sym = f"{sym}/USDT"
+            if sym not in {"HBAR/USDT", "BTC/USDT", "ETH/USDT"}:
+                return {
+                    "error": f"Symbol not supported: {sym}",
+                    "suggestion": "Try HBAR/USDT, BTC/USDT, or ETH/USDT",
+                }
+
+            tf = (args.get("timeframe", "1h") or "1h").lower().strip()
+            if tf not in {"1h", "4h", "1d"}:
+                return {"error": f"Invalid timeframe: {tf}", "suggestion": "Use 1h, 4h, or 1d"}
 
             if name == "get_price":
-                price = await self.sandbox._get_current_price(sym.split("/")[0])
-                return {"symbol": sym, "price": price}
-            if name == "buy":
-                return await self.sandbox.execute_trade(sym, "buy", float(args.get("amount", 0)), user_id)
-            if name == "sell":
-                return await self.sandbox.execute_trade(sym, "sell", float(args.get("amount", 0)), user_id)
+                try:
+                    price = await self.sandbox._get_current_price(sym.split("/")[0])
+                    return {"symbol": sym, "price": price}
+                except Exception as exc:
+                    return {"error": f"Price fetch failed: {str(exc)[:100]}"}
+
+            if name in {"buy", "sell"}:
+                try:
+                    amount = float(args.get("amount", 0))
+                    if amount <= 0:
+                        return {"error": "Amount must be > 0", "suggestion": "Try: buy 100 HBAR"}
+                    if amount > 100000:
+                        return {
+                            "error": f"Amount too large ({amount}). Max: 100000",
+                            "suggestion": "Start smaller (e.g., 100-1000)",
+                        }
+                    result = await self.sandbox.execute_trade(sym, name, amount, user_id)
+                    return result or {"error": "Trade execution failed"}
+                except ValueError:
+                    return {"error": f"Invalid amount: {args.get('amount')}", "suggestion": "Use numbers, e.g., 100"}
+                except Exception as exc:
+                    logger.error("Trade error: %s", exc)
+                    return {"error": f"Trade failed: {str(exc)[:100]}"}
+
             if name == "portfolio":
-                return await self.sandbox.get_portfolio(user_id)
+                try:
+                    return await self.sandbox.get_portfolio(user_id)
+                except Exception as exc:
+                    return {"error": f"Portfolio fetch failed: {str(exc)[:100]}"}
+
             if name == "predict":
-                return await self.prediction_orch.predict(sym, tf)
+                try:
+                    return await self.prediction_orch.predict(sym, tf) or {"error": "Prediction failed"}
+                except Exception as exc:
+                    return {"error": f"Prediction failed: {str(exc)[:100]}"}
+
             if name == "risk":
-                return await self.risk_orch.evaluate(sym, tf)
+                try:
+                    return await self.risk_orch.evaluate(sym, tf) or {"error": "Risk assessment failed"}
+                except Exception as exc:
+                    return {"error": f"Risk failed: {str(exc)[:100]}"}
+
             if name == "explain":
-                return await self.explanation_orch.explain(sym, tf)
-            return None
-        except Exception as e:
-            return {"error": str(e)}
+                try:
+                    return await self.explanation_orch.explain(sym, tf) or {"error": "Explanation failed"}
+                except Exception as exc:
+                    return {"error": f"Explanation failed: {str(exc)[:100]}"}
+
+            return {"error": f"Unknown tool: {name}"}
+        except Exception as exc:
+            logger.error("Tool execution error: %s", name, exc_info=True)
+            return {"error": "Tool execution failed", "details": str(exc)[:100]}
 
     # ── Helpers ────────────────────────────────────────────────
 
@@ -344,6 +635,31 @@ class ChatAgentService:
         lines = []
         symbol = self._extract_symbol(message)
         timeframe = self._extract_timeframe(message)
+
+        # RAG retrieval: similar historical documents/patterns.
+        if self.rag_query_service is not None:
+            try:
+                rag_docs = await self.rag_query_service.retrieve_documents(
+                    query=message,
+                    collection_name="predictions",
+                    top_k=3,
+                    filters={"symbol": symbol, "timeframe": timeframe},
+                )
+                if not rag_docs:
+                    rag_docs = await self.rag_query_service.retrieve_documents(
+                        query=message,
+                        collection_name="historical_patterns",
+                        top_k=3,
+                        filters={"symbol": symbol},
+                    )
+
+                if rag_docs:
+                    assembled = await self.context_assembler.assemble_context(rag_docs, max_tokens=400)
+                    lines.append("[Historical Patterns]")
+                    if assembled.get("context"):
+                        lines.append(assembled["context"])
+            except Exception as exc:
+                logger.warning("RAG retrieval failed: %s", exc)
 
         # Inject market context
         try:
@@ -377,6 +693,107 @@ class ChatAgentService:
             lines.append(f'{m["role"]}: {m["content"]}')
         lines.append(f"user: {message}")
         return "\n".join(lines)
+
+    @staticmethod
+    def _try_parse_tool_json_line(line: str) -> Tuple[str, Dict] | None:
+        line = (line or "").strip()
+        if not (line.startswith("{") and line.endswith("}")):
+            return None
+        try:
+            obj = json.loads(line)
+        except json.JSONDecodeError:
+            return None
+
+        tool_name = obj.get("tool")
+        args = obj.get("args", {})
+        if isinstance(tool_name, str) and isinstance(args, dict):
+            return tool_name, args
+        return None
+
+    @staticmethod
+    def _sanitize_response_text(text: str) -> str:
+        """Remove leaked tool-call lines from the assistant text."""
+        if not text:
+            return text
+        lines = text.strip().splitlines()
+        if not lines:
+            return text
+
+        first = lines[0].strip()
+        if first.startswith("TOOL:"):
+            lines = lines[1:]
+        else:
+            parsed = ChatAgentService._try_parse_tool_json_line(first)
+            if parsed:
+                lines = lines[1:]
+
+        cleaned = "\n".join(lines).strip()
+        parsed_block = ChatAgentService._extract_leading_tool_json_block(cleaned)
+        if parsed_block:
+            _, _, cleaned = parsed_block
+        return cleaned.strip()
+
+    @staticmethod
+    def _extract_leading_tool_json_block(text: str) -> Tuple[str, Dict, str] | None:
+        """Parse a JSON object at the beginning of text, including multi-line pretty JSON."""
+        if not text:
+            return None
+        stripped = text.lstrip()
+        if not stripped.startswith("{"):
+            return None
+        try:
+            obj, end_idx = json.JSONDecoder().raw_decode(stripped)
+        except json.JSONDecodeError:
+            return None
+
+        if not isinstance(obj, dict):
+            return None
+        tool_name = obj.get("tool")
+        args = obj.get("args", {})
+        if not isinstance(tool_name, str) or not isinstance(args, dict):
+            return None
+
+        remainder = stripped[end_idx:].lstrip()
+        return tool_name, args, remainder
+
+    @staticmethod
+    def _is_greeting_only(message: str) -> bool:
+        normalized = re.sub(r"[^a-zA-Z ]+", " ", (message or "").lower()).strip()
+        return normalized in {"hi", "hello", "hey", "yo", "salut", "bonjour", "bonsoir"}
+
+    @staticmethod
+    def _collect_sources_from_context(context: str) -> list[str]:
+        sources: list[str] = []
+        if "[Historical Patterns]" in context:
+            sources.append("rag_history")
+        if "[Market]" in context:
+            sources.append("market_data")
+        if "[Prediction]" in context:
+            sources.append("ml_prediction")
+        if "[Risk]" in context:
+            sources.append("risk_engine")
+        return sources
+
+    @staticmethod
+    def _calculate_confidence(
+        message: str,
+        tool_name: str,
+        response: str,
+        tool_output: Any,
+        sources: list[str],
+    ) -> float:
+        confidence = 0.6
+        if tool_name != "none" and isinstance(tool_output, dict) and not tool_output.get("error"):
+            confidence += 0.2
+        if len(sources) >= 2:
+            confidence += 0.15
+        if "rag_history" in sources:
+            confidence += 0.05
+        if response and len(response) > 100:
+            confidence += 0.05
+        if ChatAgentService._is_greeting_only(message):
+            confidence = max(confidence, 0.8)
+        return min(confidence, 0.95)
 
     @staticmethod
     def _format_tool_output(tool_name: str, output: dict) -> str:

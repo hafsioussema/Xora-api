@@ -401,6 +401,7 @@ class AlertOrchestrator:
         from uuid import uuid4
 
         alert_id = f"alt_{datetime.now(timezone.utc).strftime('%Y%m%d%H%M%S')}_{uuid4().hex[:6]}"
+        now_utc = datetime.now(timezone.utc)
         alert_doc = {
             "alert_id": alert_id,
             "type": alert_type,
@@ -408,7 +409,8 @@ class AlertOrchestrator:
             "symbol": symbol,
             "message": message,
             "acknowledged": False,
-            "created_at": datetime.now(timezone.utc),
+            "timestamp": now_utc,
+            "created_at": now_utc,
         }
         await self.alerts_repo.create_alert(alert_doc)
         return alert_id

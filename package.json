@@ -22,6 +22,7 @@
   "author": "PromptChain Team",
   "license": "MIT",
   "dependencies": {
+    "@fal-ai/client": "^1.9.2",
     "@google/generative-ai": "^0.24.1",
     "@hashgraph/sdk": "^2.80.0",
     "@nestjs/common": "^11.0.0",
@@ -51,6 +52,7 @@
     "passport": "^0.6.0",
     "passport-jwt": "^4.0.0",
     "passport-local": "^1.0.0",
+    "pinata": "^2.5.5",
     "reflect-metadata": "^0.1.13",
     "rxjs": "^7.8.0",
     "siwe": "^2.3.0",

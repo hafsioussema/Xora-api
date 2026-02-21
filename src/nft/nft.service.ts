@@ -1,43 +1,99 @@
 import { Injectable, BadRequestException, InternalServerErrorException } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
+import { ConfigService } from '@nestjs/config';
 import { Model } from 'mongoose';
 import { NFT, NFTDocument } from './schemas/nft.schema';
 import { GenerateNFTDto, NFTGenerationResponseDto } from './dto/nft.dto';
 import { User } from '../users/schemas/user.schema';
+import { fal } from '@fal-ai/client';
+import {
+  Client as HederaClient,
+  AccountId,
+  PrivateKey,
+  TokenCreateTransaction,
+  TokenType,
+  TokenSupplyType,
+  TokenMintTransaction,
+  TokenId,
+} from '@hashgraph/sdk';
 
 @Injectable()
 export class NFTService {
+  private hederaClient: HederaClient | null = null;
+  private hederaOperatorId: string;
+  private hederaOperatorKey: string;
+  private hederaNftTokenId: string | null = null;
+
   constructor(
     @InjectModel(NFT.name) private nftModel: Model<NFTDocument>,
     @InjectModel(User.name) private userModel: Model<User>,
-  ) { }
+    private configService: ConfigService,
+  ) {
+    this.initFal();
+    this.initHedera();
+  }
+
+  // ═════════════════════ INIT ═════════════════════
+
+  private initFal() {
+    const falKey = this.configService.get<string>('FAL_KEY');
+    if (falKey) {
+      fal.config({ credentials: falKey });
+      console.log('[NFTService] FAL.ai configured ✓');
+    } else {
+      console.warn('[NFTService] FAL_KEY not set — image generation will use placeholders');
+    }
+  }
+
+  private initHedera() {
+    this.hederaOperatorId = this.configService.get<string>('HEDERA_OPERATOR_ID') || '';
+    this.hederaOperatorKey = this.configService.get<string>('HEDERA_OPERATOR_KEY') || '';
+    const network = this.configService.get<string>('HEDERA_NETWORK') || 'testnet';
+    this.hederaNftTokenId = this.configService.get<string>('HEDERA_NFT_TOKEN_ID') || null;
+
+    if (this.hederaOperatorId && this.hederaOperatorKey) {
+      try {
+        this.hederaClient = network === 'mainnet'
+          ? HederaClient.forMainnet()
+          : HederaClient.forTestnet();
+
+        this.hederaClient.setOperator(
+          AccountId.fromString(this.hederaOperatorId),
+          PrivateKey.fromStringECDSA(this.hederaOperatorKey),
+        );
+        console.log(`[NFTService] Hedera client configured for ${network} ✓ (operator: ${this.hederaOperatorId})`);
+      } catch (e: any) {
+        console.error('[NFTService] Failed to init Hedera client:', e.message);
+        this.hederaClient = null;
+      }
+    } else {
+      console.warn('[NFTService] HEDERA_OPERATOR_ID/KEY not set — minting disabled');
+    }
+  }
+
+  // ═════════════════════ USERS ═════════════════════
 
   async getOrCreateDefaultUser(): Promise<string> {
-    // Try to find existing default user
     let defaultUser = await this.userModel.findOne({ email: 'demo@promptchain.com' });
-
     if (!defaultUser) {
-      // Create default user if it doesn't exist
       defaultUser = new this.userModel({
         email: 'demo@promptchain.com',
         firstName: 'Demo',
         lastName: 'User',
         role: 'user',
-        password: 'demo123456', // Add required password field
-        credits: 1000, // Give demo user plenty of credits
+        password: 'demo123456',
+        credits: 1000,
       });
       await defaultUser.save();
     }
-
     return defaultUser._id.toString();
   }
 
+  // ═════════════════════ GENERATE ═════════════════════
+
   async generateNFT(userId: string, generateNFTDto: GenerateNFTDto): Promise<NFTGenerationResponseDto> {
-    // Check user credits
     const user = await this.userModel.findById(userId);
-    if (!user) {
-      throw new BadRequestException('User not found');
-    }
+    if (!user) throw new BadRequestException('User not found');
 
     const creditsNeeded = this.calculateCredits(generateNFTDto.supply, generateNFTDto.steps);
     if (user.credits < creditsNeeded) {
@@ -45,27 +101,50 @@ export class NFTService {
     }
 
     try {
-      // Generate NFT using AI service
-      const generatedNFTs = await this.generateWithAI(generateNFTDto);
-
-      // Save NFTs to database
+      const { prompt, modelId, supply, styles, steps = 1 } = generateNFTDto;
+      const count = generateNFTDto.singleImage ? 1 : supply;
       const savedNFTs = [];
-      for (const nftData of generatedNFTs) {
+
+      for (let i = 0; i < count; i++) {
+        // 1) Generate image with AI
+        const imageUrl = await this.generateImage(prompt, modelId, styles, i);
+
+        // 2) Upload to IPFS (image + metadata)
+        const { ipfsImageUrl, tokenURI } = await this.uploadToIPFS(
+          imageUrl,
+          prompt,
+          modelId,
+          styles,
+          i,
+        );
+
+        // 3) Save to DB
         const nft = new this.nftModel({
-          ...nftData,
+          prompt,
+          modelId,
+          supply: generateNFTDto.singleImage ? supply : 1,
+          styles,
+          imageUrl,
+          ipfsImageUrl,
+          tokenURI,
           userId,
-          creditsUsed: creditsNeeded / generatedNFTs.length,
+          creditsUsed: creditsNeeded / count,
+          metadata: {
+            name: `${prompt.split(' ').slice(0, 4).join(' ')} #${i + 1}`,
+            description: `AI-generated NFT using ${modelId}. Prompt: "${prompt}"`,
+            attributes: [
+              { trait_type: 'Model', value: modelId },
+              { trait_type: 'Generation', value: steps === 1 ? 'Single Step' : 'Multi Step' },
+              ...(styles.length > 0 ? [{ trait_type: 'Style', value: styles.join(', ') }] : []),
+            ],
+          },
         });
         const savedNFT = await nft.save();
         savedNFTs.push(savedNFT);
       }
 
-      // Update user credits
-      await this.userModel.findByIdAndUpdate(
-        userId,
-        { $inc: { credits: -creditsNeeded } },
-        { new: true },
-      );
+      // Deduct credits
+      await this.userModel.findByIdAndUpdate(userId, { $inc: { credits: -creditsNeeded } }, { new: true });
 
       return {
         success: true,
@@ -73,140 +152,297 @@ export class NFTService {
         creditsUsed: creditsNeeded,
         remainingCredits: user.credits - creditsNeeded,
       };
-    } catch (error) {
+    } catch (error: any) {
       console.error('NFT Generation Error:', error);
-      throw new InternalServerErrorException('Failed to generate NFT');
+      throw new InternalServerErrorException(`Failed to generate NFT: ${error.message}`);
     }
   }
 
-  async getUserNFTs(userId: string): Promise<any[]> {
-    const nfts = await this.nftModel
-      .find({ userId })
-      .sort({ createdAt: -1 })
-      .exec();
+  // ═════════════════════ AI IMAGE GEN ═════════════════════
 
+  private async generateImage(prompt: string, modelId: string, styles: string[], index: number): Promise<string> {
+    const styleStr = styles.length > 0 ? `, ${styles.join(', ')} style` : '';
+    const fullPrompt = `${prompt}${styleStr}, high quality, detailed, digital art, NFT artwork`;
+
+    // 1) Try Gemini image generation (free tier)
+    const geminiKey = this.configService.get<string>('GEMINI_API_KEY');
+    if (geminiKey) {
+      try {
+        console.log(`[NFTService] Generating with Gemini: "${fullPrompt.slice(0, 60)}..."`);
+        const geminiRes = await fetch(
+          `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash-exp-image-generation:generateContent?key=${geminiKey}`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              contents: [{ parts: [{ text: `Generate an image: ${fullPrompt}` }] }],
+              generationConfig: { responseModalities: ['TEXT', 'IMAGE'] },
+            }),
+          },
+        );
+
+        if (geminiRes.ok) {
+          const data = await geminiRes.json() as any;
+          const parts = data?.candidates?.[0]?.content?.parts || [];
+          for (const part of parts) {
+            if (part.inlineData) {
+              const b64 = part.inlineData.data;
+              const mime = part.inlineData.mimeType || 'image/png';
+              console.log(`[NFTService] ✓ Image generated with Gemini (${(b64.length / 1024).toFixed(0)} KB base64)`);
+              return `data:${mime};base64,${b64}`;
+            }
+          }
+          console.warn('[NFTService] Gemini returned no image data');
+        } else {
+          const errBody = await geminiRes.text();
+          console.warn(`[NFTService] Gemini returned ${geminiRes.status}: ${errBody.slice(0, 150)}`);
+        }
+      } catch (e: any) {
+        console.warn(`[NFTService] Gemini failed: ${e.message}`);
+      }
+    }
+
+    // 2) Fallback: Pollinations.ai (free, no API key)
+    const encodedPrompt = encodeURIComponent(fullPrompt);
+    const seed = Date.now() + index;
+    const model = modelId || 'flux';
+    const pollinationsUrl = `https://image.pollinations.ai/prompt/${encodedPrompt}?width=1024&height=1024&seed=${seed}&nologo=true&model=${model}`;
+    console.log(`[NFTService] Fallback: Pollinations.ai URL generated (model=${model})`);
+    return pollinationsUrl;
+  }
+
+  // ═════════════════════ IPFS (PINATA) ═════════════════════
+
+  private async uploadToIPFS(
+    imageUrl: string,
+    prompt: string,
+    modelId: string,
+    styles: string[],
+    index: number,
+  ): Promise<{ ipfsImageUrl: string; tokenURI: string }> {
+    const pinataJwt = this.configService.get<string>('PINATA_JWT');
+
+    if (!pinataJwt || imageUrl.startsWith('/images/')) {
+      return { ipfsImageUrl: imageUrl, tokenURI: '' };
+    }
+
+    try {
+      // 1) Get image bytes
+      let imgBuffer: Buffer | null = null;
+
+      if (imageUrl.startsWith('data:')) {
+        // Base64 data URI from Gemini
+        const b64Data = imageUrl.split(',')[1];
+        if (b64Data) {
+          imgBuffer = Buffer.from(b64Data, 'base64');
+          console.log(`[NFTService] ✓ Decoded base64 image (${(imgBuffer.length / 1024).toFixed(0)} KB)`);
+        }
+      } else {
+        // URL-based image — retry with delays for on-demand generation
+        for (let attempt = 1; attempt <= 3; attempt++) {
+          try {
+            console.log(`[NFTService] Fetching image for IPFS (attempt ${attempt}/3)...`);
+            const imgResponse = await fetch(imageUrl, { redirect: 'follow' });
+            if (imgResponse.ok) {
+              imgBuffer = Buffer.from(await imgResponse.arrayBuffer());
+              console.log(`[NFTService] ✓ Image fetched (${(imgBuffer.length / 1024).toFixed(0)} KB)`);
+              break;
+            }
+            console.warn(`[NFTService] Image fetch attempt ${attempt} returned ${imgResponse.status}`);
+          } catch (fetchErr: any) {
+            console.warn(`[NFTService] Image fetch attempt ${attempt} failed: ${fetchErr.message}`);
+          }
+          if (attempt < 3) {
+            console.log(`[NFTService] Waiting 10s for image generation...`);
+            await new Promise(r => setTimeout(r, 10000));
+          }
+        }
+      }
+
+      if (!imgBuffer || imgBuffer.length < 1000) {
+        console.warn('[NFTService] Could not fetch image for IPFS, skipping pin');
+        return { ipfsImageUrl: imageUrl, tokenURI: '' };
+      }
+
+      // 2) Pin image to IPFS via Pinata
+      const imgFormData = new FormData();
+      const imgBlob = new Blob([new Uint8Array(imgBuffer)], { type: 'image/png' });
+      imgFormData.append('file', imgBlob, `nft-${Date.now()}-${index}.png`);
+      imgFormData.append('pinataMetadata', JSON.stringify({ name: `PromptChain NFT Image #${index + 1}` }));
+
+      const imgPinRes = await fetch('https://api.pinata.cloud/pinning/pinFileToIPFS', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${pinataJwt}` },
+        body: imgFormData,
+      });
+
+      if (!imgPinRes.ok) {
+        const errText = await imgPinRes.text();
+        throw new Error(`Pinata image pin failed: ${imgPinRes.status} ${errText}`);
+      }
+
+      const imgPinData = await imgPinRes.json() as any;
+      const imageCID = imgPinData.IpfsHash;
+      const ipfsImageUrl = `ipfs://${imageCID}`;
+      console.log(`[NFTService] Image pinned to IPFS: ${imageCID}`);
+
+      // 3) Create and pin metadata JSON
+      const metadata = {
+        name: `${prompt.split(' ').slice(0, 4).join(' ')} #${index + 1}`,
+        description: `AI-generated NFT by PromptChain. Model: ${modelId}. Prompt: "${prompt}"`,
+        image: ipfsImageUrl,
+        attributes: [
+          { trait_type: 'Model', value: modelId },
+          { trait_type: 'Platform', value: 'PromptChain' },
+          ...(styles.length > 0 ? [{ trait_type: 'Style', value: styles.join(', ') }] : []),
+        ],
+      };
+
+      const metaPinRes = await fetch('https://api.pinata.cloud/pinning/pinJSONToIPFS', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${pinataJwt}`,
+        },
+        body: JSON.stringify({
+          pinataContent: metadata,
+          pinataMetadata: { name: `PromptChain NFT Metadata #${index + 1}` },
+        }),
+      });
+
+      if (!metaPinRes.ok) {
+        const errText = await metaPinRes.text();
+        throw new Error(`Pinata metadata pin failed: ${metaPinRes.status} ${errText}`);
+      }
+
+      const metaPinData = await metaPinRes.json() as any;
+      const metadataCID = metaPinData.IpfsHash;
+      const tokenURI = `ipfs://${metadataCID}`;
+      console.log(`[NFTService] Metadata pinned to IPFS: ${metadataCID}`);
+
+      return { ipfsImageUrl, tokenURI };
+    } catch (e: any) {
+      console.error('[NFTService] IPFS upload error:', e.message);
+      return { ipfsImageUrl: imageUrl, tokenURI: '' };
+    }
+  }
+
+  // ═════════════════════ HEDERA MINT ═════════════════════
+
+  async mintOnHedera(nftId: string): Promise<any> {
+    if (!this.hederaClient) {
+      throw new BadRequestException('Hedera client not configured. Set HEDERA_OPERATOR_ID and HEDERA_OPERATOR_KEY in .env');
+    }
+
+    const nft = await this.nftModel.findById(nftId).exec();
+    if (!nft) throw new BadRequestException('NFT not found');
+    if (nft.isDeployed) throw new BadRequestException('NFT already minted');
+    if (!nft.tokenURI) throw new BadRequestException('NFT has no IPFS metadata — generate with Pinata configured first');
+
+    try {
+      const tokenId = await this.getOrCreateNFTCollection();
+      const metadataBytes = Buffer.from(nft.tokenURI);
+
+      const mintTx = new TokenMintTransaction()
+        .setTokenId(TokenId.fromString(tokenId))
+        .addMetadata(metadataBytes)
+        .freezeWith(this.hederaClient);
+
+      const mintSign = await mintTx.sign(PrivateKey.fromStringECDSA(this.hederaOperatorKey));
+      const mintSubmit = await mintSign.execute(this.hederaClient);
+      const mintReceipt = await mintSubmit.getReceipt(this.hederaClient);
+
+      const serialNumber = mintReceipt.serials[0]?.toNumber() || 0;
+      const txHash = mintSubmit.transactionId.toString();
+
+      console.log(`[NFTService] Minted NFT serial #${serialNumber} on Hedera (tx: ${txHash})`);
+
+      await this.nftModel.findByIdAndUpdate(nftId, {
+        isDeployed: true,
+        transactionHash: txHash,
+        hederaTokenId: tokenId,
+        hederaSerialNumber: serialNumber,
+        contractAddress: tokenId,
+        tokenId: `${tokenId}/${serialNumber}`,
+      });
+
+      const network = this.configService.get<string>('HEDERA_NETWORK') || 'testnet';
+      const hashscanUrl = `https://hashscan.io/${network}/transaction/${txHash}`;
+
+      return {
+        success: true,
+        transactionHash: txHash,
+        hederaTokenId: tokenId,
+        serialNumber,
+        hashscanUrl,
+      };
+    } catch (e: any) {
+      console.error('[NFTService] Hedera mint error:', e.message);
+      throw new InternalServerErrorException(`Hedera mint failed: ${e.message}`);
+    }
+  }
+
+  private async getOrCreateNFTCollection(): Promise<string> {
+    if (this.hederaNftTokenId) return this.hederaNftTokenId;
+
+    console.log('[NFTService] Creating new NFT collection on Hedera...');
+
+    const supplyKey = PrivateKey.fromStringDer(this.hederaOperatorKey);
+
+    const createTx = new TokenCreateTransaction()
+      .setTokenName('PromptChain AI NFT')
+      .setTokenSymbol('PCNFT')
+      .setTokenType(TokenType.NonFungibleUnique)
+      .setSupplyType(TokenSupplyType.Infinite)
+      .setTreasuryAccountId(AccountId.fromString(this.hederaOperatorId))
+      .setSupplyKey(supplyKey.publicKey)
+      .freezeWith(this.hederaClient);
+
+    const createSign = await createTx.sign(supplyKey);
+    const createSubmit = await createSign.execute(this.hederaClient);
+    const createReceipt = await createSubmit.getReceipt(this.hederaClient);
+
+    const tokenId = createReceipt.tokenId!.toString();
+    this.hederaNftTokenId = tokenId;
+
+    console.log(`[NFTService] NFT collection created: ${tokenId} — add HEDERA_NFT_TOKEN_ID=${tokenId} to .env`);
+    return tokenId;
+  }
+
+  // ═════════════════════ QUERIES ═════════════════════
+
+  async getUserNFTs(userId: string): Promise<any[]> {
+    const nfts = await this.nftModel.find({ userId }).sort({ createdAt: -1 }).exec();
     return nfts.map(nft => this.formatNFTResponse(nft));
   }
 
   async getUserNFTsByMultipleIds(userIds: string[]): Promise<any[]> {
-    const nfts = await this.nftModel
-      .find({ userId: { $in: userIds } })
-      .sort({ createdAt: -1 })
-      .exec();
-
+    const nfts = await this.nftModel.find({ userId: { $in: userIds } }).sort({ createdAt: -1 }).exec();
     return nfts.map(nft => this.formatNFTResponse(nft));
   }
 
   async getAllNFTs(): Promise<any[]> {
-    const nfts = await this.nftModel
-      .find()
-      .sort({ createdAt: -1 })
-      .limit(50)
-      .exec();
-
+    const nfts = await this.nftModel.find().sort({ createdAt: -1 }).limit(50).exec();
     return nfts.map(nft => this.formatNFTResponse(nft));
   }
 
   async getNFTById(id: string): Promise<any> {
     const nft = await this.nftModel.findById(id).exec();
-    if (!nft) {
-      throw new BadRequestException('NFT not found');
-    }
+    if (!nft) throw new BadRequestException('NFT not found');
     return this.formatNFTResponse(nft);
   }
 
-  private async generateWithAI(generateNFTDto: GenerateNFTDto): Promise<Partial<NFT>[]> {
-    // This is where you'd integrate with actual AI services like:
-    // - DALL-E, Midjourney, Stable Diffusion, etc.
-    // For now, we'll simulate the generation process
-
-    const { prompt, modelId, supply, styles, steps = 1 } = generateNFTDto;
-    const generatedNFTs: Partial<NFT>[] = [];
-
-    // Simulate AI generation delay
-    await new Promise(resolve => setTimeout(resolve, 2000));
-
-    // Generate mock NFTs based on supply
-    for (let i = 0; i < (generateNFTDto.singleImage ? 1 : supply); i++) {
-      const imageUrl = await this.generateImage(prompt, modelId, styles, i);
-
-      generatedNFTs.push({
-        prompt,
-        modelId,
-        supply: generateNFTDto.singleImage ? supply : 1,
-        styles,
-        imageUrl,
-        metadata: {
-          name: `${prompt.split(' ').slice(0, 3).join(' ')} #${i + 1}`,
-          description: `AI-generated NFT using ${modelId} model. Prompt: "${prompt}"`,
-          attributes: [
-            {
-              trait_type: 'Model',
-              value: modelId,
-            },
-            {
-              trait_type: 'Generation',
-              value: steps === 1 ? 'Single Step' : 'Multi Step',
-            },
-            ...(styles.length > 0 ? [{
-              trait_type: 'Style',
-              value: styles.join(', '),
-            }] : []),
-          ],
-        },
-      });
-    }
-
-    return generatedNFTs;
-  }
-
-  private async generateImage(prompt: string, modelId: string, styles: string[], index: number): Promise<string> {
-    // In a real implementation, this would call an AI image generation service
-    // For demo purposes, we'll return placeholder images
-
-    // Simulate different models producing different results
-    const modelMap: { [key: string]: string } = {
-      'VeloGen': 'velogen',
-      'NebulaForge XL': 'nebulaforge',
-      'Visionary Forge': 'visionary',
-      'Dall-E': 'dalle',
-      'GPT-4o': 'gpt4o',
-    };
-
-    const modelKey = modelMap[modelId] || 'default';
-
-    // Use existing placeholder images or generate URLs
-    const placeholderImages = [
-      '/images/art1.png',
-      '/images/art2.png',
-      // Add more placeholder images as needed
-    ];
-
-    // For demo, cycle through placeholder images
-    const imageUrl = placeholderImages[index % placeholderImages.length];
-
-    // In production, this would be:
-    // const response = await axios.post('https://api.ai-service.com/generate', {
-    //   prompt,
-    //   model: modelId,
-    //   style: styles,
-    //   index,
-    // });
-    // return response.data.imageUrl;
-
-    return imageUrl;
-  }
+  // ═════════════════════ HELPERS ═════════════════════
 
   private calculateCredits(supply: number, steps: number = 1): number {
-    // Credit calculation logic
     const baseCredits = 1;
-    const supplyMultiplier = Math.min(supply / 10, 5); // Cap at 5x for large supplies
+    const supplyMultiplier = Math.min(supply / 10, 5);
     const stepsMultiplier = steps;
-
     return Math.ceil(baseCredits * supplyMultiplier * stepsMultiplier);
   }
 
   private formatNFTResponse(nft: NFTDocument): any {
+    const network = this.configService.get<string>('HEDERA_NETWORK') || 'testnet';
     return {
       id: nft._id.toString(),
       prompt: nft.prompt,
@@ -214,11 +450,18 @@ export class NFTService {
       supply: nft.supply,
       styles: nft.styles,
       imageUrl: nft.imageUrl,
+      ipfsImageUrl: nft.ipfsImageUrl || null,
+      tokenURI: nft.tokenURI || null,
       userId: nft.userId,
       isDeployed: nft.isDeployed,
-      transactionHash: nft.transactionHash,
-      contractAddress: nft.contractAddress,
-      tokenId: nft.tokenId,
+      transactionHash: nft.transactionHash || null,
+      contractAddress: nft.contractAddress || null,
+      tokenId: nft.tokenId || null,
+      hederaTokenId: nft.hederaTokenId || null,
+      hederaSerialNumber: nft.hederaSerialNumber || null,
+      hashscanUrl: nft.transactionHash
+        ? `https://hashscan.io/${network}/transaction/${nft.transactionHash}`
+        : null,
       metadata: nft.metadata,
       creditsUsed: nft.creditsUsed,
       createdAt: nft.createdAt.toISOString(),

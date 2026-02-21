@@ -277,6 +277,17 @@ export class NFTController {
     }
   }
 
+  @Post(':id/mint')
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth('JWT')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Mint an NFT on Hedera' })
+  @ApiResponse({ status: 200, description: 'NFT minted successfully on Hedera' })
+  @ApiResponse({ status: 400, description: 'Bad request — NFT not found, already minted, or missing IPFS metadata' })
+  async mintNFT(@Param('id') id: string): Promise<any> {
+    return this.nftService.mintOnHedera(id);
+  }
+
   @Get(':id')
   @ApiOperation({ summary: 'Get a specific NFT by ID' })
   @ApiResponse({

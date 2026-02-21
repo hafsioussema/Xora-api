@@ -19,6 +19,7 @@ import { SecurityAuditModule } from './security-audit/security-audit.module';
  * Module racine de l'application
  */
 import { WorkflowsModule } from './workflows/workflows.module';
+import { MarketplaceModule } from './marketplace/marketplace.module';
 
 @Module({
   imports: [
@@ -44,6 +45,7 @@ import { WorkflowsModule } from './workflows/workflows.module';
     DeploymentModule,
     OptimizationModule,
     SecurityAuditModule,
+    MarketplaceModule,
   ],
   controllers: [AppController],
   providers: [AppService],

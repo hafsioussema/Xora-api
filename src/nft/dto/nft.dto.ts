@@ -39,6 +39,10 @@ export class NFTResponseDto {
   transactionHash?: string;
   contractAddress?: string;
   tokenId?: string;
+  ipfsImageUrl?: string;
+  tokenURI?: string;
+  hederaTokenId?: string;
+  hederaSerialNumber?: number;
   metadata?: any;
   creditsUsed: number;
   createdAt: string;

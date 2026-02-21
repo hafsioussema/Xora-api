@@ -42,6 +42,10 @@ export class Workflow {
   @Prop({ default: true })
   isActive: boolean;
 
+  @ApiProperty({ example: 'success', description: 'Statut de configuration automatique du webhook (WhatsApp)' })
+  @Prop()
+  webhookConfigStatus: string;
+
   @ApiProperty({ description: 'Métadonnées (tokens, IDs de credentials, etc.)' })
   @Prop({ type: Object })
   metadata: Record<string, any>;

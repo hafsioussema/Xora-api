@@ -6,7 +6,9 @@ import { User, UserDocument } from '../users/schemas/user.schema';
 import { CreateWorkflowDto } from './dto/create-workflow.dto';
 import { TelegramAdapter } from './adapters/platforms/telegram.adapter';
 import { N8nService } from './services/n8n.service';
+import { TwilioService } from './services/twilio.service';
 import { GoogleOAuthService } from './services/google-oauth.service';
+import { randomUUID } from 'crypto';
 
 @Injectable()
 export class WorkflowsService {
@@ -17,6 +19,7 @@ export class WorkflowsService {
         @InjectModel(User.name) private userModel: Model<UserDocument>,
         private telegramAdapter: TelegramAdapter,
         private n8nService: N8nService,
+        private twilioService: TwilioService,
         private googleOAuthService: GoogleOAuthService,
     ) { }
 
@@ -37,11 +40,11 @@ export class WorkflowsService {
             let headers: string[] = [];
             let sheetTitle = `${createWorkflowDto.name} Data`;
 
-            if (templateId === 'telegram-faq') {
+            if (templateId === 'telegram-faq' || templateId === 'whatsapp-faq') {
                 headers = ['Question', 'Answer', 'Timestamp', 'User'];
-            } else if (templateId === 'telegram-lead-collector') {
+            } else if (templateId === 'telegram-lead-collector' || templateId === 'whatsapp-lead-collector') {
                 headers = ['Timestamp', 'Name', 'Email', 'Phone', 'Answer1', 'Answer2', 'Status'];
-            } else if (templateId === 'telegram-appointment') {
+            } else if (templateId === 'telegram-appointment' || templateId === 'whatsapp-appointment') {
                 metadata.GOOGLE_CALENDAR_ID = metadata.GOOGLE_CALENDAR_ID || metadata.googleCalendarId || 'primary';
                 metadata.GOOGLE_CALENDAR_CREDENTIAL_ID = googleCalendarCredId;
             }
@@ -67,11 +70,22 @@ export class WorkflowsService {
             const token = metadata?.telegramBotToken;
             if (!token) throw new Error('Telegram Bot Token is required for Telegram workflows');
             await this.telegramAdapter.getMe(token);
+        } else if (createWorkflowDto.triggerType === 'whatsapp') {
+            // Validate WhatsApp-specific fields (no API validation, just presence check)
+            const sid = metadata?.twilioAccountSid || metadata?.TWILIO_ACCOUNT_SID;
+            const auth = metadata?.twilioAuthToken || metadata?.TWILIO_AUTH_TOKEN;
+            const waNumber = metadata?.whatsappNumber || metadata?.WHATSAPP_NUMBER;
+            if (!sid || !auth) throw new Error('Twilio Account SID and Auth Token are required for WhatsApp workflows');
+            if (!waNumber) throw new Error('WhatsApp phone number is required');
         }
 
         try {
             const prompt = metadata?.prompt || 'A helpful assistant';
             const telegramToken = metadata?.telegramBotToken || '';
+            const webhookId = randomUUID();
+
+            // Merge webhookId into metadata so n8n.service uses it and we can save it
+            metadata = { ...metadata, WEBHOOK_ID: webhookId };
 
             const result = await this.n8nService.createAndDeploy(
                 createWorkflowDto.name,
@@ -88,8 +102,54 @@ export class WorkflowsService {
                 n8nActive: result.n8nActive,
                 n8nWorkflowJson: result.n8nWorkflowJson,
                 templateId: createWorkflowDto.templateId,
+                metadata, // Save the updated metadata with WEBHOOK_ID
+                webhookConfigStatus: 'pending' // Default, will update below if WhatsApp
             });
-            return createdWorkflow.save();
+            const savedWorkflow = await createdWorkflow.save();
+
+            // WhatsApp Webhook Auto-Configuration (Non-blocking)
+            if (createWorkflowDto.triggerType === 'whatsapp') {
+                const sid = metadata?.twilioAccountSid || metadata?.TWILIO_ACCOUNT_SID;
+                const auth = metadata?.twilioAuthToken || metadata?.TWILIO_AUTH_TOKEN;
+                const waNumber = metadata?.whatsappNumber || metadata?.WHATSAPP_NUMBER;
+
+                try {
+                    if (waNumber.includes('14155238886')) {
+                        // Twilio Sandbox cannot be auto-configured
+                        this.logger.log('Twilio Sandbox detected, auto-config skipped.');
+                        savedWorkflow.webhookConfigStatus = 'sandbox';
+                    } else {
+                        // 1. Find the Phone Number SID
+                        const phoneSid = await this.twilioService.getPhoneNumberSid(sid, auth, waNumber);
+
+                        if (phoneSid) {
+                            // 2. Construct webhook URL (Prioritize WEBHOOK_URL from .env)
+                            const baseUrl = process.env.WEBHOOK_URL || process.env.N8N_WEBHOOK_URL || process.env.N8N_EXTERNAL_URL || 'http://localhost:5678';
+                            // Ensure no trailing slash for consistency
+                            const normalizedBaseUrl = baseUrl.endsWith('/') ? baseUrl.slice(0, -1) : baseUrl;
+                            // n8n generic webhook path format
+                            const webhookUrl = `${normalizedBaseUrl}/webhook/webhook-${webhookId}`;
+
+                            // 3. Configure it
+                            await this.twilioService.configureIncomingWebhook(sid, auth, phoneSid, webhookUrl);
+
+                            savedWorkflow.webhookConfigStatus = 'success';
+                            this.logger.log(`Successfully auto-configured Twilio webhook for workflow ${savedWorkflow._id}`);
+                        } else {
+                            this.logger.warn(`Could not find Phone SID for number ${waNumber}`);
+                            savedWorkflow.webhookConfigStatus = 'failed';
+                        }
+                    }
+                } catch (configError: any) {
+                    this.logger.error(`Failed to auto-configure Twilio webhook: ${configError.message}`);
+                    savedWorkflow.webhookConfigStatus = 'failed';
+                }
+
+                // Save the updated status
+                await savedWorkflow.save();
+            }
+
+            return savedWorkflow;
         } catch (error: any) {
             this.logger.error('Failed to deploy n8n workflow', error?.message);
             throw new HttpException(

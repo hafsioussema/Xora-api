@@ -49,6 +49,7 @@
     "rxjs": "^7.8.0",
     "siwe": "^3.0.0",
     "swagger-ui-express": "^5.0.1",
+    "twilio": "^5.12.2",
     "uuid": "^13.0.0"
   },
   "devDependencies": {

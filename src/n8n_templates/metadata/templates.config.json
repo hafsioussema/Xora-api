@@ -356,6 +356,378 @@
                     "Guide utilisateur"
                 ]
             }
+        ],
+        "whatsapp": [
+            {
+                "id": "whatsapp-intelligent",
+                "name": "AI Assistant (Intelligent)",
+                "description": "Bot conversationnel WhatsApp avec mémoire et AI",
+                "file": "whatsapp/intelligent-assistant.json",
+                "icon": "🤖",
+                "category": "AI",
+                "difficulty": "easy",
+                "estimatedSetupTime": "5 min",
+                "variables": {
+                    "BOT_NAME": "required",
+                    "TWILIO_ACCOUNT_SID": "required",
+                    "TWILIO_AUTH_TOKEN": "required",
+                    "WHATSAPP_NUMBER": "required",
+                    "WEBHOOK_ID": "auto",
+                    "TWILIO_CREDENTIAL_ID": "auto",
+                    "GROQ_CREDENTIAL_ID": "auto",
+                    "SYSTEM_PROMPT": "required",
+                    "AI_MODEL": "optional"
+                },
+                "configFields": [
+                    {
+                        "key": "SYSTEM_PROMPT",
+                        "label": "Instructions pour l'IA",
+                        "type": "textarea",
+                        "required": true,
+                        "placeholder": "Tu es un assistant pour...",
+                        "rows": 5,
+                        "help": "Définit le comportement et la personnalité du bot"
+                    },
+                    {
+                        "key": "AI_MODEL",
+                        "label": "Modèle AI",
+                        "type": "select",
+                        "required": false,
+                        "default": "llama-3.3-70b-versatile",
+                        "options": [
+                            "llama-3.3-70b-versatile",
+                            "llama-3.1-70b-versatile",
+                            "mixtral-8x7b-32768"
+                        ]
+                    }
+                ],
+                "integrations": [
+                    "Groq",
+                    "WhatsApp",
+                    "Twilio"
+                ],
+                "useCases": [
+                    "Support client intelligent",
+                    "Assistant virtuel WhatsApp",
+                    "Chatbot conversationnel"
+                ]
+            },
+            {
+                "id": "whatsapp-faq",
+                "name": "FAQ Bot",
+                "description": "Réponses automatiques WhatsApp depuis Google Sheets",
+                "file": "whatsapp/faq-bot.json",
+                "icon": "❓",
+                "category": "Support",
+                "difficulty": "easy",
+                "estimatedSetupTime": "10 min",
+                "variables": {
+                    "BOT_NAME": "required",
+                    "TWILIO_ACCOUNT_SID": "required",
+                    "TWILIO_AUTH_TOKEN": "required",
+                    "WHATSAPP_NUMBER": "required",
+                    "WEBHOOK_ID": "auto",
+                    "TWILIO_CREDENTIAL_ID": "auto",
+                    "GOOGLE_SHEET_ID": "required",
+                    "GOOGLE_SHEETS_CREDENTIAL_ID": "auto",
+                    "SHEET_NAME": "optional",
+                    "FALLBACK_MESSAGE": "optional"
+                },
+                "configFields": [
+                    {
+                        "key": "GOOGLE_SHEET_ID",
+                        "label": "Google Sheet ID (FAQ)",
+                        "type": "googleSheet",
+                        "required": true,
+                        "requiresOAuth": true,
+                        "oauthType": "google_sheets",
+                        "help": "ID du Google Sheet (ex: 1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74OgvE2upms)"
+                    },
+                    {
+                        "key": "SHEET_NAME",
+                        "label": "Nom de l'onglet",
+                        "type": "text",
+                        "required": false,
+                        "default": "Sheet1",
+                        "placeholder": "Sheet1"
+                    },
+                    {
+                        "key": "FALLBACK_MESSAGE",
+                        "label": "Message si pas de réponse",
+                        "type": "textarea",
+                        "required": false,
+                        "default": "Désolé, je n'ai pas trouvé de réponse. Un agent va vous répondre.",
+                        "rows": 3
+                    }
+                ],
+                "integrations": [
+                    "Google Sheets",
+                    "WhatsApp",
+                    "Twilio"
+                ],
+                "useCases": [
+                    "Restaurant: menu, horaires",
+                    "E-commerce: livraison, retours",
+                    "SaaS: pricing, features"
+                ]
+            },
+            {
+                "id": "whatsapp-lead-collector",
+                "name": "Lead Collection Bot",
+                "description": "Collecte et qualifie vos leads via WhatsApp",
+                "file": "whatsapp/lead-collector.json",
+                "icon": "💰",
+                "category": "Sales",
+                "difficulty": "medium",
+                "estimatedSetupTime": "15 min",
+                "variables": {
+                    "BOT_NAME": "required",
+                    "TWILIO_ACCOUNT_SID": "required",
+                    "TWILIO_AUTH_TOKEN": "required",
+                    "WHATSAPP_NUMBER": "required",
+                    "WEBHOOK_ID": "auto",
+                    "TWILIO_CREDENTIAL_ID": "auto",
+                    "GOOGLE_SHEET_ID": "required",
+                    "GOOGLE_SHEETS_CREDENTIAL_ID": "auto",
+                    "GMAIL_CREDENTIAL_ID": "auto",
+                    "SHEET_NAME": "optional",
+                    "QUESTION_1": "required",
+                    "QUESTION_2": "required",
+                    "ADMIN_EMAIL": "required",
+                    "NOTIFICATION_EMAIL": "required"
+                },
+                "configFields": [
+                    {
+                        "key": "GOOGLE_SHEET_ID",
+                        "label": "Google Sheet ID (Leads)",
+                        "type": "googleSheet",
+                        "required": true,
+                        "requiresOAuth": true,
+                        "oauthType": "google_sheets",
+                        "help": "ID du Sheet pour stocker les leads"
+                    },
+                    {
+                        "key": "SHEET_NAME",
+                        "label": "Nom de l'onglet",
+                        "type": "text",
+                        "required": false,
+                        "default": "Sheet1"
+                    },
+                    {
+                        "key": "QUESTION_1",
+                        "label": "Question personnalisée 1",
+                        "type": "text",
+                        "required": true,
+                        "placeholder": "Quel est votre budget?",
+                        "default": "Quel est votre budget mensuel?"
+                    },
+                    {
+                        "key": "QUESTION_2",
+                        "label": "Question personnalisée 2",
+                        "type": "text",
+                        "required": true,
+                        "placeholder": "Dans combien de temps?",
+                        "default": "Dans quel délai souhaitez-vous démarrer?"
+                    },
+                    {
+                        "key": "GMAIL_AUTH",
+                        "label": "Gmail Account",
+                        "type": "googleSheet",
+                        "required": true,
+                        "requiresOAuth": true,
+                        "oauthType": "gmail",
+                        "help": "Account used to send notification emails"
+                    },
+                    {
+                        "key": "ADMIN_EMAIL",
+                        "label": "Email pour notifications",
+                        "type": "email",
+                        "required": true,
+                        "autoFill": "userEmail",
+                        "help": "Recevra un email à chaque nouveau lead"
+                    },
+                    {
+                        "key": "NOTIFICATION_EMAIL",
+                        "label": "Email expéditeur",
+                        "type": "email",
+                        "required": true,
+                        "autoFill": "userEmail"
+                    }
+                ],
+                "integrations": [
+                    "Google Sheets",
+                    "Gmail",
+                    "WhatsApp",
+                    "Twilio"
+                ],
+                "useCases": [
+                    "Immobilier: qualification acheteurs",
+                    "B2B: génération leads",
+                    "Services: collecte besoins"
+                ]
+            },
+            {
+                "id": "whatsapp-appointment",
+                "name": "Appointment Booking",
+                "description": "Prise de RDV WhatsApp avec Google Calendar",
+                "file": "whatsapp/appointment-booking.json",
+                "icon": "📅",
+                "category": "Booking",
+                "difficulty": "medium",
+                "estimatedSetupTime": "20 min",
+                "variables": {
+                    "BOT_NAME": "required",
+                    "TWILIO_ACCOUNT_SID": "required",
+                    "TWILIO_AUTH_TOKEN": "required",
+                    "WHATSAPP_NUMBER": "required",
+                    "WEBHOOK_ID": "auto",
+                    "TWILIO_CREDENTIAL_ID": "auto",
+                    "GOOGLE_CALENDAR_ID": "required",
+                    "GOOGLE_CALENDAR_CREDENTIAL_ID": "auto",
+                    "GMAIL_CREDENTIAL_ID": "auto",
+                    "SLOT_DURATION": "required",
+                    "WORK_START_HOUR": "required",
+                    "WORK_END_HOUR": "required",
+                    "NOTIFICATION_EMAIL": "required"
+                },
+                "configFields": [
+                    {
+                        "key": "GOOGLE_CALENDAR_ID",
+                        "label": "Google Calendar ID",
+                        "type": "text",
+                        "required": true,
+                        "requiresOAuth": true,
+                        "oauthType": "google_calendar",
+                        "placeholder": "primary",
+                        "default": "primary",
+                        "help": "Utilisez 'primary' pour votre calendrier principal"
+                    },
+                    {
+                        "key": "SLOT_DURATION",
+                        "label": "Durée rendez-vous (minutes)",
+                        "type": "number",
+                        "required": true,
+                        "default": 60,
+                        "min": 15,
+                        "max": 480
+                    },
+                    {
+                        "key": "WORK_START_HOUR",
+                        "label": "Heure début (0-23)",
+                        "type": "number",
+                        "required": true,
+                        "default": 9,
+                        "min": 0,
+                        "max": 23
+                    },
+                    {
+                        "key": "WORK_END_HOUR",
+                        "label": "Heure fin (0-23)",
+                        "type": "number",
+                        "required": true,
+                        "default": 18,
+                        "min": 0,
+                        "max": 23
+                    },
+                    {
+                        "key": "GMAIL_AUTH",
+                        "label": "Gmail Account",
+                        "type": "googleSheet",
+                        "required": true,
+                        "requiresOAuth": true,
+                        "oauthType": "gmail",
+                        "help": "Account used for email confirmations"
+                    },
+                    {
+                        "key": "NOTIFICATION_EMAIL",
+                        "label": "Email confirmations",
+                        "type": "email",
+                        "required": true,
+                        "autoFill": "userEmail"
+                    }
+                ],
+                "integrations": [
+                    "Google Calendar",
+                    "Gmail",
+                    "WhatsApp",
+                    "Twilio"
+                ],
+                "useCases": [
+                    "Coiffeurs / Salons",
+                    "Consultants / Coachs",
+                    "Médecins / Dentistes"
+                ]
+            },
+            {
+                "id": "whatsapp-commands",
+                "name": "Command Bot",
+                "description": "Bot WhatsApp avec commandes personnalisées",
+                "file": "whatsapp/command-bot.json",
+                "icon": "🎮",
+                "category": "Utility",
+                "difficulty": "easy",
+                "estimatedSetupTime": "5 min",
+                "variables": {
+                    "BOT_NAME": "required",
+                    "TWILIO_ACCOUNT_SID": "required",
+                    "TWILIO_AUTH_TOKEN": "required",
+                    "WHATSAPP_NUMBER": "required",
+                    "WEBHOOK_ID": "auto",
+                    "TWILIO_CREDENTIAL_ID": "auto",
+                    "COMMANDS_JSON": "required"
+                },
+                "configFields": [
+                    {
+                        "key": "commands",
+                        "label": "Commandes",
+                        "type": "commandList",
+                        "required": true,
+                        "minItems": 1,
+                        "maxItems": 20,
+                        "itemSchema": {
+                            "command": {
+                                "label": "Commande",
+                                "type": "text",
+                                "placeholder": "/prix",
+                                "pattern": "^\\/[a-z0-9_]+$",
+                                "help": "Doit commencer par /"
+                            },
+                            "description": {
+                                "label": "Description",
+                                "type": "text",
+                                "placeholder": "Voir nos tarifs"
+                            },
+                            "response": {
+                                "label": "Réponse",
+                                "type": "textarea",
+                                "rows": 3,
+                                "placeholder": "Nos tarifs: Basic 10€, Pro 50€..."
+                            }
+                        },
+                        "default": [
+                            {
+                                "command": "/prix",
+                                "description": "Voir nos tarifs",
+                                "response": "Nos tarifs:\n• Basic: 10€/mois\n• Pro: 50€/mois"
+                            },
+                            {
+                                "command": "/contact",
+                                "description": "Nous contacter",
+                                "response": "📧 Email: contact@example.com\n📱 Tel: 06..."
+                            }
+                        ]
+                    }
+                ],
+                "integrations": [
+                    "WhatsApp",
+                    "Twilio"
+                ],
+                "useCases": [
+                    "Info entreprise (prix, contact, horaires)",
+                    "Menu restaurant",
+                    "Guide utilisateur"
+                ]
+            }
         ]
     }
 }

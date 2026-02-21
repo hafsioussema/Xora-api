@@ -1,0 +1,106 @@
+{
+    "name": "{{BOT_NAME}} - Commands",
+    "nodes": [
+        {
+            "parameters": {
+                "path": "webhook-{{WEBHOOK_ID}}",
+                "responseMode": "onReceived",
+                "options": {},
+                "httpMethod": "POST"
+            },
+            "id": "whatsapp-trigger",
+            "name": "WhatsApp Trigger",
+            "type": "n8n-nodes-base.webhook",
+            "typeVersion": 1.1,
+            "position": [
+                240,
+                400
+            ],
+            "webhookId": "{{WEBHOOK_ID}}"
+        },
+        {
+            "parameters": {
+                "jsCode": "// Platform adapter - normalize WhatsApp (Twilio) input\nconst text = $input.item.json.body?.Body || $input.item.json.Body || '';\nconst chatId = $input.item.json.body?.From || $input.item.json.From || '';\n\nconst commands = {{COMMANDS_JSON}};\n\nlet response = '';\nlet found = false;\n\nfor (const cmd of commands) {\n  if (text === cmd.command || text.startsWith(cmd.command + ' ')) {\n    response = cmd.response;\n    found = true;\n    break;\n  }\n}\n\nif (!found) {\n  if (text === '/start') {\n    response = 'Bienvenue! Voici mes commandes:\\n\\n';\n    commands.forEach(cmd => {\n      response += `${cmd.command} - ${cmd.description}\\n`;\n    });\n  } else if (text === '/help') {\n    response = 'Commandes disponibles:\\n\\n';\n    commands.forEach(cmd => {\n      response += `${cmd.command} - ${cmd.description}\\n`;\n    });\n  } else {\n    response = '❌ Commande inconnue. Tapez /help pour voir les commandes.';\n  }\n}\n\nreturn {\n  json: {\n    chatId: chatId,\n    response: response\n  }\n};"
+            },
+            "id": "command-router",
+            "name": "Command Router",
+            "type": "n8n-nodes-base.code",
+            "typeVersion": 2,
+            "position": [
+                460,
+                400
+            ]
+        },
+        {
+            "parameters": {
+                "method": "POST",
+                "url": "https://api.twilio.com/2010-04-01/Accounts/{{TWILIO_ACCOUNT_SID}}/Messages.json",
+                "authentication": "genericCredentialType",
+                "genericAuthType": "httpBasicAuth",
+                "sendBody": true,
+                "contentType": "form-urlencoded",
+                "bodyParameters": {
+                    "parameters": [
+                        {
+                            "name": "From",
+                            "value": "=whatsapp:+{{ ('{{WHATSAPP_NUMBER}}').replace(/[^0-9]/g, '') }}"
+                        },
+                        {
+                            "name": "To",
+                            "value": "={{ $('WhatsApp Trigger').item.json.body.From }}"
+                        },
+                        {
+                            "name": "Body",
+                            "value": "={{$json.response}}"
+                        }
+                    ]
+                },
+                "options": {}
+            },
+            "id": "send-response",
+            "name": "Send Response",
+            "type": "n8n-nodes-base.httpRequest",
+            "typeVersion": 4.2,
+            "position": [
+                680,
+                400
+            ],
+            "credentials": {
+                "httpBasicAuth": {
+                    "id": "{{TWILIO_CREDENTIAL_ID}}",
+                    "name": "Twilio"
+                }
+            }
+        }
+    ],
+    "connections": {
+        "WhatsApp Trigger": {
+            "main": [
+                [
+                    {
+                        "node": "Command Router",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Command Router": {
+            "main": [
+                [
+                    {
+                        "node": "Send Response",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        }
+    },
+    "settings": {
+        "executionOrder": "v1"
+    },
+    "staticData": null,
+    "tags": [],
+    "triggerCount": 1
+}

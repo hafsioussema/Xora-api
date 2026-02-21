@@ -169,6 +169,43 @@ export class ContractStorageService {
   }
 
   /**
+   * Save audit result on a contract
+   */
+  async saveAuditResult(
+    contractId: string,
+    auditResult: Record<string, any>,
+  ): Promise<GeneratedContract> {
+    this.logger.log(`🔒 Saving audit result for contract: ${contractId}`);
+    return this.contractModel
+      .findByIdAndUpdate(
+        contractId,
+        { auditResult, lastAuditedAt: new Date() },
+        { new: true },
+      )
+      .exec();
+  }
+
+  /**
+   * Get contracts that have been audited
+   */
+  async getAuditedContracts(
+    limit: number = 20,
+    skip: number = 0,
+  ): Promise<{ contracts: GeneratedContract[]; total: number }> {
+    const filter = { auditResult: { $exists: true, $ne: null } };
+    const [contracts, total] = await Promise.all([
+      this.contractModel
+        .find(filter)
+        .sort({ lastAuditedAt: -1 })
+        .limit(limit)
+        .skip(skip)
+        .exec(),
+      this.contractModel.countDocuments(filter).exec(),
+    ]);
+    return { contracts, total };
+  }
+
+  /**
    * Get deployment statistics
    */
   async getDeploymentStats(userId?: string): Promise<{

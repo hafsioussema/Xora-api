@@ -8,10 +8,10 @@ import {
     IsDateString,
 } from 'class-validator';
 
-export type SupportedCurrency = 'ETH' | 'HBAR' | 'MATIC' | 'SOL' | 'BNB';
+export type SupportedCurrency = 'ETH' | 'WETH' | 'HBAR' | 'MATIC' | 'SOL' | 'BNB';
 export type SupportedChain = 'ethereum' | 'hedera' | 'polygon' | 'solana' | 'binance';
 
-const CURRENCIES: SupportedCurrency[] = ['ETH', 'HBAR', 'MATIC', 'SOL', 'BNB'];
+const CURRENCIES: SupportedCurrency[] = ['ETH', 'WETH', 'HBAR', 'MATIC', 'SOL', 'BNB'];
 const CHAINS: SupportedChain[] = ['ethereum', 'hedera', 'polygon', 'solana', 'binance'];
 
 // ─── Create Listing ───────────────────────────────────────────────────────────

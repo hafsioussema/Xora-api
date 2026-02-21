@@ -473,7 +473,7 @@ export class MarketplaceService {
                         const nfts: any[] = (await nftRes.json() as any).nfts || [];
 
                         for (const nft of nfts.slice(0, 2)) {
-                            let imageUrl = `https://ui-avatars.com/api/?name=${encodeURIComponent(token.name || 'Hedera NFT')}&background=0a2c1a&color=3ec878&size=400`;
+                            let imageUrl: string | null = null;
                             let metaName = `${token.name || 'Hedera NFT'} #${nft.serial_number}`;
 
                             // Try resolve IPFS metadata

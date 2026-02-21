@@ -4,11 +4,21 @@ import {
     Param, Query, Body,
     UseGuards, Request,
     HttpCode, HttpStatus,
+    HttpException
 } from '@nestjs/common';
-import { ApiTags, ApiOperation, ApiResponse, ApiBearerAuth, ApiQuery } from '@nestjs/swagger';
+import { ApiTags, ApiOperation, ApiResponse, ApiBearerAuth, ApiQuery, ApiBody } from '@nestjs/swagger';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { MarketplaceService } from './marketplace.service';
 import { CreateListingDto, CreateOfferDto, FilterListingsDto } from './dto/marketplace.dto';
+
+// --- Note: Using viem/ethers on frontend for big math, but safe text manipulation on backend
+// to convert 0.001 ETH -> "1000000000000000" WEI (18 decimals)
+function toWeiString(amount: number): string {
+    const str = amount.toFixed(18);
+    const [whole, fraction = ''] = str.split('.');
+    const paddedFrac = fraction.padEnd(18, '0').slice(0, 18);
+    return (BigInt(whole + paddedFrac)).toString();
+}
 
 @ApiTags('Marketplace')
 @Controller('marketplace')
@@ -57,6 +67,111 @@ export class MarketplaceController {
     async proxyImage(@Query('url') url: string, @Request() req: any, @Query() _q: any) {
         // We'll handle this inline - return redirect info
         return this.marketplaceService.getProxiedImageUrl(url);
+    }
+
+    // ══════════════════════════ REAL OPENSEA OFFERS ════════════════════════
+
+    @Post('opensea/build-offer')
+    @UseGuards(JwtAuthGuard)
+    @ApiBearerAuth('JWT')
+    @ApiOperation({ summary: 'Build an OpenSea Seaport offer payload for signing' })
+    async buildOpenSeaOffer(
+        @Request() req: any,
+        @Body() body: {
+            contractAddress: string;
+            tokenId: string;
+            offerer: string; // The user's wallet address
+            priceEth: number; // e.g. 0.01
+        }
+    ) {
+        const { contractAddress, tokenId, offerer, priceEth } = body;
+        if (!offerer || !priceEth) throw new HttpException('Missing offerer or price', 400);
+
+        const weiAmount = toWeiString(priceEth);
+        const apiKey = this.marketplaceService['configService'].get<string>('OPENSEA_API_KEY');
+        if (!apiKey) throw new HttpException('OpenSea API Key not configured', 500);
+
+        try {
+            // Build the payload per OpenSea docs
+            const res = await fetch('https://api.opensea.io/api/v2/offers/build', {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'x-api-key': apiKey,
+                },
+                body: JSON.stringify({
+                    offerer: offerer.toLowerCase(),
+                    quantity: 1,
+                    criteria: {
+                        collection: {
+                            token: contractAddress.toLowerCase(),
+                            identifiers: [tokenId]
+                        }
+                    },
+                    // Using WETH on Ethereum Mainnet
+                    protocol_address: "0x0000000000000000000000000000000000000000" // Leave blank or 0x0... OpenSea fills the specific Seaport version conduit automatically on /build
+                })
+            });
+
+            const data = await res.json();
+            if (!res.ok) {
+                throw new HttpException(data.errors?.[0] || 'OpenSea Error', res.status);
+            }
+            return data;
+        } catch (e: any) {
+            throw new HttpException(e.message, 500);
+        }
+    }
+
+    @Post('opensea/post-offer')
+    @UseGuards(JwtAuthGuard)
+    @ApiBearerAuth('JWT')
+    @ApiOperation({ summary: 'Submit a signed EIP-712 OpenSea offer' })
+    async postOpenSeaOffer(
+        @Request() req: any,
+        @Body() body: {
+            parameters: any;
+            signature: string;
+        }
+    ) {
+        const { parameters, signature } = body;
+        if (!parameters || !signature) throw new HttpException('Missing parameters or signature', 400);
+
+        const apiKey = this.marketplaceService['configService'].get<string>('OPENSEA_API_KEY');
+        if (!apiKey) throw new HttpException('OpenSea API Key not configured', 500);
+
+        try {
+            const res = await fetch('https://api.opensea.io/api/v2/offers', {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'x-api-key': apiKey,
+                },
+                body: JSON.stringify({
+                    parameters,
+                    signature,
+                    protocol_address: parameters.zone // ensure protocol matches the build payload
+                })
+            });
+
+            const data = await res.json();
+            if (!res.ok) {
+                console.error('OpenSea post error:', data);
+                throw new HttpException(data.errors?.[0] || 'OpenSea Error', res.status);
+            }
+
+            // Also save a record to our database for the 'My Offers' tab history
+            // Even though it's an external offer, users like to see it locally
+            await this.marketplaceService.createOffer(req.user.userId, {
+                listingId: `opensea-${parameters.offer[0].token}-${parameters.offer[0].identifierOrCriteria}`,
+                amount: parseFloat(parameters.consideration[0].startAmount) / 1e18,
+                currency: 'WETH'
+            });
+
+            return data;
+        } catch (e: any) {
+            throw new HttpException(e.message, 500);
+        }
     }
 
     // ══════════════════════════ LISTINGS ══════════════════════════

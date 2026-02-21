@@ -95,6 +95,15 @@ export class DeploymentController {
   }
 
   /**
+   * GET /api/deployment/networks
+   * Get supported networks and their availability (PUBLIC)
+   */
+  @Get('networks')
+  async getSupportedNetworks(): Promise<any> {
+    return this.deploymentService.getSupportedNetworks();
+  }
+
+  /**
    * GET /api/deployment/balance/:address/:network
    * Get contract balance (PROTECTED)
    */

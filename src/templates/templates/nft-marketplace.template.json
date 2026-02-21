@@ -1,0 +1,144 @@
+{
+  "id": "nft-marketplace",
+  "name": "NFT Marketplace",
+  "category": "nft",
+  "version": "1.0.0",
+  "description": "Decentralized NFT marketplace with listings, offers, and auction support",
+  "tags": [
+    "marketplace",
+    "nft",
+    "auction",
+    "listing",
+    "trade",
+    "buy",
+    "sell"
+  ],
+  "baseCode": "// SPDX-License-Identifier: MIT\npragma solidity ^0.8.20;\n\nimport \"@openzeppelin/contracts/token/ERC721/IERC721.sol\";\nimport \"@openzeppelin/contracts/token/ERC20/IERC20.sol\";\nimport \"@openzeppelin/contracts/utils/ReentrancyGuard.sol\";\nimport \"@openzeppelin/contracts/access/Ownable.sol\";\n\ncontract {{contractName}} is ReentrancyGuard, Ownable {\n    struct Listing {\n        address seller;\n        address nftContract;\n        uint256 tokenId;\n        uint256 price;\n        bool active;\n    }\n\n    struct Auction {\n        address seller;\n        address nftContract;\n        uint256 tokenId;\n        uint256 minBid;\n        uint256 highestBid;\n        address highestBidder;\n        uint256 endTime;\n        bool active;\n    }\n\n    uint256 public platformFeeBps = {{platformFeeBps}};\n    uint256 public constant BPS = 10000;\n    uint256 private _nextListingId;\n    uint256 private _nextAuctionId;\n\n    mapping(uint256 => Listing) public listings;\n    mapping(uint256 => Auction) public auctions;\n    mapping(address => uint256) public pendingWithdrawals;\n\n    event Listed(uint256 indexed listingId, address seller, address nftContract, uint256 tokenId, uint256 price);\n    event Sold(uint256 indexed listingId, address buyer, uint256 price);\n    event ListingCancelled(uint256 indexed listingId);\n    event AuctionCreated(uint256 indexed auctionId, address seller, uint256 minBid, uint256 endTime);\n    event BidPlaced(uint256 indexed auctionId, address bidder, uint256 amount);\n    event AuctionFinalized(uint256 indexed auctionId, address winner, uint256 amount);\n\n    constructor() Ownable(msg.sender) {}\n\n    function listNFT(address nftContract, uint256 tokenId, uint256 price) external nonReentrant returns (uint256) {\n        require(price > 0, \"Price must be > 0\");\n        IERC721(nftContract).transferFrom(msg.sender, address(this), tokenId);\n\n        uint256 listingId = _nextListingId++;\n        listings[listingId] = Listing(msg.sender, nftContract, tokenId, price, true);\n\n        emit Listed(listingId, msg.sender, nftContract, tokenId, price);\n        return listingId;\n    }\n\n    function buyNFT(uint256 listingId) external payable nonReentrant {\n        Listing storage listing = listings[listingId];\n        require(listing.active, \"Not active\");\n        require(msg.value >= listing.price, \"Insufficient payment\");\n\n        listing.active = false;\n        uint256 fee = (listing.price * platformFeeBps) / BPS;\n        uint256 sellerAmount = listing.price - fee;\n\n        pendingWithdrawals[listing.seller] += sellerAmount;\n        pendingWithdrawals[owner()] += fee;\n\n        IERC721(listing.nftContract).transferFrom(address(this), msg.sender, listing.tokenId);\n        emit Sold(listingId, msg.sender, listing.price);\n    }\n\n    function cancelListing(uint256 listingId) external nonReentrant {\n        Listing storage listing = listings[listingId];\n        require(listing.seller == msg.sender, \"Not seller\");\n        require(listing.active, \"Not active\");\n\n        listing.active = false;\n        IERC721(listing.nftContract).transferFrom(address(this), msg.sender, listing.tokenId);\n        emit ListingCancelled(listingId);\n    }\n\n    function createAuction(address nftContract, uint256 tokenId, uint256 minBid, uint256 duration) external nonReentrant returns (uint256) {\n        IERC721(nftContract).transferFrom(msg.sender, address(this), tokenId);\n\n        uint256 auctionId = _nextAuctionId++;\n        auctions[auctionId] = Auction(msg.sender, nftContract, tokenId, minBid, 0, address(0), block.timestamp + duration, true);\n\n        emit AuctionCreated(auctionId, msg.sender, minBid, block.timestamp + duration);\n        return auctionId;\n    }\n\n    function placeBid(uint256 auctionId) external payable nonReentrant {\n        Auction storage auction = auctions[auctionId];\n        require(auction.active, \"Not active\");\n        require(block.timestamp < auction.endTime, \"Auction ended\");\n        require(msg.value >= auction.minBid, \"Below min bid\");\n        require(msg.value > auction.highestBid, \"Bid too low\");\n\n        if (auction.highestBidder != address(0)) {\n            pendingWithdrawals[auction.highestBidder] += auction.highestBid;\n        }\n\n        auction.highestBid = msg.value;\n        auction.highestBidder = msg.sender;\n        emit BidPlaced(auctionId, msg.sender, msg.value);\n    }\n\n    function finalizeAuction(uint256 auctionId) external nonReentrant {\n        Auction storage auction = auctions[auctionId];\n        require(auction.active, \"Not active\");\n        require(block.timestamp >= auction.endTime, \"Auction not ended\");\n\n        auction.active = false;\n\n        if (auction.highestBidder != address(0)) {\n            uint256 fee = (auction.highestBid * platformFeeBps) / BPS;\n            pendingWithdrawals[auction.seller] += auction.highestBid - fee;\n            pendingWithdrawals[owner()] += fee;\n            IERC721(auction.nftContract).transferFrom(address(this), auction.highestBidder, auction.tokenId);\n            emit AuctionFinalized(auctionId, auction.highestBidder, auction.highestBid);\n        } else {\n            IERC721(auction.nftContract).transferFrom(address(this), auction.seller, auction.tokenId);\n        }\n    }\n\n    function withdrawFunds() external nonReentrant {\n        uint256 amount = pendingWithdrawals[msg.sender];\n        require(amount > 0, \"Nothing to withdraw\");\n        pendingWithdrawals[msg.sender] = 0;\n        (bool success, ) = payable(msg.sender).call{value: amount}(\"\");\n        require(success, \"Transfer failed\");\n    }\n\n    function setPlatformFee(uint256 _feeBps) external onlyOwner {\n        require(_feeBps <= 1000, \"Fee too high\");\n        platformFeeBps = _feeBps;\n    }\n}",
+  "imports": [
+    "@openzeppelin/contracts/token/ERC721/IERC721.sol",
+    "@openzeppelin/contracts/utils/ReentrancyGuard.sol",
+    "@openzeppelin/contracts/access/Ownable.sol"
+  ],
+  "parameters": [
+    {
+      "key": "contractName",
+      "label": "Contract Name",
+      "type": "string",
+      "description": "Name of the marketplace contract",
+      "required": true,
+      "pattern": "^[A-Za-z0-9]+$"
+    },
+    {
+      "key": "platformFeeBps",
+      "label": "Platform Fee (bps)",
+      "type": "number",
+      "description": "Platform fee in basis points (250 = 2.5%)",
+      "required": true,
+      "min": 0,
+      "max": 1000,
+      "defaultValue": 250
+    }
+  ],
+  "complexity": "advanced",
+  "estimatedGasUsage": "4.5M",
+  "auditStatus": "pending",
+  "lastUpdated": "2026-02-13",
+  "matchKeywords": [
+    "marketplace",
+    "nft",
+    "auction",
+    "buy",
+    "sell",
+    "listing",
+    "trade",
+    "bid",
+    "opensea"
+  ],
+  "relatedFeatures": [
+    "list",
+    "buy",
+    "auction",
+    "bid",
+    "marketplace"
+  ],
+  "features": [
+    {
+      "id": "pausable",
+      "name": "Pausable",
+      "description": "Allow contract owner to pause/unpause all transfers in case of emergency",
+      "category": "security",
+      "incompatibleWith": [],
+      "requires": [],
+      "imports": [
+        "@openzeppelin/contracts/security/Pausable.sol"
+      ],
+      "inheritances": [
+        "Pausable"
+      ],
+      "constructorCode": "",
+      "bodyCode": "    function pause() public onlyOwner {\n        _pause();\n    }\n\n    function unpause() public onlyOwner {\n        _unpause();\n    }",
+      "gasImpact": "low",
+      "securityNotes": "Only the owner can pause/unpause. Useful for emergency situations."
+    },
+    {
+      "id": "reentrancy-guard",
+      "name": "Reentrancy Guard",
+      "description": "Protect functions from reentrancy attacks using OpenZeppelin ReentrancyGuard",
+      "category": "security",
+      "incompatibleWith": [],
+      "requires": [],
+      "imports": [
+        "@openzeppelin/contracts/security/ReentrancyGuard.sol"
+      ],
+      "inheritances": [
+        "ReentrancyGuard"
+      ],
+      "constructorCode": "",
+      "bodyCode": "    // Add nonReentrant modifier to external functions that transfer funds",
+      "gasImpact": "low",
+      "securityNotes": "Prevents reentrancy attacks. Add nonReentrant modifier to vulnerable functions."
+    },
+    {
+      "id": "emergency-withdraw",
+      "name": "Emergency Withdrawal",
+      "description": "Allow owner to withdraw all funds in case of emergency",
+      "category": "security",
+      "incompatibleWith": [],
+      "requires": [],
+      "imports": [],
+      "inheritances": [],
+      "constructorCode": "",
+      "bodyCode": "    event EmergencyWithdrawal(address indexed to, uint256 amount);\n\n    function emergencyWithdraw(address payable to) external onlyOwner {\n        uint256 balance = address(this).balance;\n        require(balance > 0, \"No funds to withdraw\");\n        (bool success, ) = to.call{value: balance}(\"\");\n        require(success, \"Transfer failed\");\n        emit EmergencyWithdrawal(to, balance);\n    }",
+      "gasImpact": "none",
+      "securityNotes": "Use with caution. Consider adding a timelock to prevent abuse."
+    },
+    {
+      "id": "blacklist",
+      "name": "Address Blacklist",
+      "description": "Block specific addresses from sending or receiving tokens (compliance/security)",
+      "category": "compliance",
+      "incompatibleWith": [],
+      "requires": [],
+      "imports": [],
+      "inheritances": [],
+      "constructorCode": "",
+      "bodyCode": "    mapping(address => bool) private _blacklisted;\n\n    event AddressBlacklisted(address indexed account);\n    event AddressUnblacklisted(address indexed account);\n\n    modifier notBlacklisted(address account) {\n        require(!_blacklisted[account], \"Address is blacklisted\");\n        _;\n    }\n\n    function blacklist(address account) external onlyOwner {\n        _blacklisted[account] = true;\n        emit AddressBlacklisted(account);\n    }\n\n    function unblacklist(address account) external onlyOwner {\n        _blacklisted[account] = false;\n        emit AddressUnblacklisted(account);\n    }\n\n    function isBlacklisted(address account) public view returns (bool) {\n        return _blacklisted[account];\n    }",
+      "gasImpact": "medium",
+      "securityNotes": "Required for compliance in some jurisdictions."
+    },
+    {
+      "id": "timelock-admin",
+      "name": "Timelocked Admin Actions",
+      "description": "Add a time delay to sensitive admin operations for transparency and safety",
+      "category": "security",
+      "incompatibleWith": [],
+      "requires": [],
+      "imports": [],
+      "inheritances": [],
+      "constructorCode": "",
+      "bodyCode": "    uint256 public constant TIMELOCK_DELAY = 2 days;\n    mapping(bytes32 => uint256) public timelockQueue;\n\n    event ActionQueued(bytes32 indexed actionId, uint256 executeAfter);\n    event ActionExecuted(bytes32 indexed actionId);\n\n    function queueAction(bytes32 actionId) external onlyOwner {\n        timelockQueue[actionId] = block.timestamp + TIMELOCK_DELAY;\n        emit ActionQueued(actionId, timelockQueue[actionId]);\n    }\n\n    modifier timelocked(bytes32 actionId) {\n        require(timelockQueue[actionId] != 0, \"Action not queued\");\n        require(block.timestamp >= timelockQueue[actionId], \"Timelock not expired\");\n        delete timelockQueue[actionId];\n        emit ActionExecuted(actionId);\n        _;\n    }",
+      "gasImpact": "medium",
+      "securityNotes": "Provides users time to react to admin actions."
+    }
+  ]
+}

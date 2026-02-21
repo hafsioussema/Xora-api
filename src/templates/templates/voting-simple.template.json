@@ -1,0 +1,103 @@
+{
+  "id": "voting-simple",
+  "name": "Simple Voting Contract",
+  "category": "governance",
+  "version": "1.0.0",
+  "description": "Lightweight voting system with yes/no proposals",
+  "tags": [
+    "voting",
+    "simple",
+    "lightweight",
+    "proposal"
+  ],
+  "baseCode": "// SPDX-License-Identifier: MIT\npragma solidity ^0.8.0;\n\ncontract {{votingName}} {\n    struct Proposal {\n        string description;\n        uint256 yesVotes;\n        uint256 noVotes;\n        mapping(address => bool) hasVoted;\n        bool executed;\n    }\n\n    Proposal[] public proposals;\n    address public owner;\n    uint256 public votingDuration;\n\n    constructor(uint256 _votingDuration) {\n        owner = msg.sender;\n        votingDuration = _votingDuration;\n    }\n\n    function createProposal(string memory description) public onlyOwner {\n        Proposal storage newProposal = proposals.push();\n        newProposal.description = description;\n    }\n\n    function vote(uint256 proposalId, bool support) public {\n        Proposal storage proposal = proposals[proposalId];\n        require(!proposal.hasVoted[msg.sender], \"Already voted\");\n        proposal.hasVoted[msg.sender] = true;\n        support ? proposal.yesVotes++ : proposal.noVotes++;\n    }\n\n    modifier onlyOwner() {\n        require(msg.sender == owner, \"Only owner\");\n        _;\n    }\n}",
+  "imports": [],
+  "parameters": [
+    {
+      "key": "votingName",
+      "label": "Contract Name",
+      "type": "string",
+      "description": "Name of the voting contract",
+      "required": true,
+      "pattern": "^[A-Za-z0-9]+$"
+    },
+    {
+      "key": "votingDuration",
+      "label": "Voting Duration (seconds)",
+      "type": "number",
+      "description": "How long each proposal can be voted on",
+      "required": true,
+      "min": 1,
+      "defaultValue": 604800
+    }
+  ],
+  "complexity": "beginner",
+  "estimatedGasUsage": "1.5M",
+  "auditStatus": "reviewed",
+  "lastUpdated": "2026-02-12",
+  "matchKeywords": [
+    "voting",
+    "vote",
+    "simple",
+    "proposal",
+    "decision"
+  ],
+  "relatedFeatures": [
+    "voting",
+    "proposal"
+  ],
+  "features": [
+    {
+      "id": "pausable",
+      "name": "Pausable",
+      "description": "Allow contract owner to pause/unpause all transfers in case of emergency",
+      "category": "security",
+      "incompatibleWith": [],
+      "requires": [],
+      "imports": [
+        "@openzeppelin/contracts/security/Pausable.sol"
+      ],
+      "inheritances": [
+        "Pausable"
+      ],
+      "constructorCode": "",
+      "bodyCode": "    function pause() public onlyOwner {\n        _pause();\n    }\n\n    function unpause() public onlyOwner {\n        _unpause();\n    }",
+      "gasImpact": "low",
+      "securityNotes": "Only the owner can pause/unpause. Useful for emergency situations."
+    },
+    {
+      "id": "access-roles",
+      "name": "Role-Based Access Control",
+      "description": "Replace simple Ownable with granular role-based permissions (MINTER_ROLE, PAUSER_ROLE, etc.)",
+      "category": "access",
+      "incompatibleWith": [
+        "access-ownable2step"
+      ],
+      "requires": [],
+      "imports": [
+        "@openzeppelin/contracts/access/AccessControl.sol"
+      ],
+      "inheritances": [
+        "AccessControl"
+      ],
+      "constructorCode": "        _grantRole(DEFAULT_ADMIN_ROLE, msg.sender);",
+      "bodyCode": "    bytes32 public constant MINTER_ROLE = keccak256(\"MINTER_ROLE\");\n    bytes32 public constant PAUSER_ROLE = keccak256(\"PAUSER_ROLE\");\n    bytes32 public constant ADMIN_ROLE = keccak256(\"ADMIN_ROLE\");",
+      "gasImpact": "medium",
+      "securityNotes": "More flexible than Ownable. Each role can be granted/revoked independently."
+    },
+    {
+      "id": "timelock-admin",
+      "name": "Timelocked Admin Actions",
+      "description": "Add a time delay to sensitive admin operations for transparency and safety",
+      "category": "security",
+      "incompatibleWith": [],
+      "requires": [],
+      "imports": [],
+      "inheritances": [],
+      "constructorCode": "",
+      "bodyCode": "    uint256 public constant TIMELOCK_DELAY = 2 days;\n    mapping(bytes32 => uint256) public timelockQueue;\n\n    event ActionQueued(bytes32 indexed actionId, uint256 executeAfter);\n    event ActionExecuted(bytes32 indexed actionId);\n\n    function queueAction(bytes32 actionId) external onlyOwner {\n        timelockQueue[actionId] = block.timestamp + TIMELOCK_DELAY;\n        emit ActionQueued(actionId, timelockQueue[actionId]);\n    }\n\n    modifier timelocked(bytes32 actionId) {\n        require(timelockQueue[actionId] != 0, \"Action not queued\");\n        require(block.timestamp >= timelockQueue[actionId], \"Timelock not expired\");\n        delete timelockQueue[actionId];\n        emit ActionExecuted(actionId);\n        _;\n    }",
+      "gasImpact": "medium",
+      "securityNotes": "Provides users time to react to admin actions."
+    }
+  ]
+}

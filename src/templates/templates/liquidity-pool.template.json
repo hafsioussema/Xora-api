@@ -1,0 +1,149 @@
+{
+  "id": "liquidity-pool",
+  "name": "Simple Liquidity Pool (AMM)",
+  "category": "defi",
+  "version": "1.0.0",
+  "description": "Automated Market Maker with constant product formula (x*y=k) for token swaps",
+  "tags": [
+    "amm",
+    "defi",
+    "swap",
+    "liquidity",
+    "pool",
+    "dex",
+    "uniswap"
+  ],
+  "baseCode": "// SPDX-License-Identifier: MIT\npragma solidity ^0.8.20;\n\nimport \"@openzeppelin/contracts/token/ERC20/IERC20.sol\";\nimport \"@openzeppelin/contracts/token/ERC20/ERC20.sol\";\nimport \"@openzeppelin/contracts/utils/ReentrancyGuard.sol\";\nimport \"@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol\";\n\ncontract {{contractName}} is ERC20, ReentrancyGuard {\n    using SafeERC20 for IERC20;\n\n    IERC20 public immutable tokenA;\n    IERC20 public immutable tokenB;\n\n    uint256 public reserveA;\n    uint256 public reserveB;\n    uint256 public constant FEE_NUMERATOR = 3;\n    uint256 public constant FEE_DENOMINATOR = 1000; // 0.3% fee\n\n    event LiquidityAdded(address indexed provider, uint256 amountA, uint256 amountB, uint256 lpTokens);\n    event LiquidityRemoved(address indexed provider, uint256 amountA, uint256 amountB, uint256 lpTokens);\n    event Swap(address indexed trader, address tokenIn, uint256 amountIn, uint256 amountOut);\n\n    constructor(address _tokenA, address _tokenB) ERC20(\"{{lpTokenName}}\", \"{{lpTokenSymbol}}\") {\n        tokenA = IERC20(_tokenA);\n        tokenB = IERC20(_tokenB);\n    }\n\n    function addLiquidity(uint256 amountA, uint256 amountB) external nonReentrant returns (uint256 lpTokens) {\n        tokenA.safeTransferFrom(msg.sender, address(this), amountA);\n        tokenB.safeTransferFrom(msg.sender, address(this), amountB);\n\n        if (totalSupply() == 0) {\n            lpTokens = _sqrt(amountA * amountB);\n        } else {\n            lpTokens = _min(\n                (amountA * totalSupply()) / reserveA,\n                (amountB * totalSupply()) / reserveB\n            );\n        }\n\n        require(lpTokens > 0, \"Insufficient liquidity\");\n        _mint(msg.sender, lpTokens);\n\n        reserveA += amountA;\n        reserveB += amountB;\n\n        emit LiquidityAdded(msg.sender, amountA, amountB, lpTokens);\n    }\n\n    function removeLiquidity(uint256 lpTokens) external nonReentrant returns (uint256 amountA, uint256 amountB) {\n        require(lpTokens > 0, \"Invalid amount\");\n\n        amountA = (lpTokens * reserveA) / totalSupply();\n        amountB = (lpTokens * reserveB) / totalSupply();\n\n        _burn(msg.sender, lpTokens);\n\n        reserveA -= amountA;\n        reserveB -= amountB;\n\n        tokenA.safeTransfer(msg.sender, amountA);\n        tokenB.safeTransfer(msg.sender, amountB);\n\n        emit LiquidityRemoved(msg.sender, amountA, amountB, lpTokens);\n    }\n\n    function swapAForB(uint256 amountIn) external nonReentrant returns (uint256 amountOut) {\n        amountOut = _getAmountOut(amountIn, reserveA, reserveB);\n        tokenA.safeTransferFrom(msg.sender, address(this), amountIn);\n        tokenB.safeTransfer(msg.sender, amountOut);\n        reserveA += amountIn;\n        reserveB -= amountOut;\n        emit Swap(msg.sender, address(tokenA), amountIn, amountOut);\n    }\n\n    function swapBForA(uint256 amountIn) external nonReentrant returns (uint256 amountOut) {\n        amountOut = _getAmountOut(amountIn, reserveB, reserveA);\n        tokenB.safeTransferFrom(msg.sender, address(this), amountIn);\n        tokenA.safeTransfer(msg.sender, amountOut);\n        reserveB += amountIn;\n        reserveA -= amountOut;\n        emit Swap(msg.sender, address(tokenB), amountIn, amountOut);\n    }\n\n    function _getAmountOut(uint256 amountIn, uint256 reserveIn, uint256 reserveOut) internal pure returns (uint256) {\n        uint256 amountInWithFee = amountIn * (FEE_DENOMINATOR - FEE_NUMERATOR);\n        return (amountInWithFee * reserveOut) / (reserveIn * FEE_DENOMINATOR + amountInWithFee);\n    }\n\n    function getPrice(bool aToB) external view returns (uint256) {\n        if (aToB) return (reserveB * 1e18) / reserveA;\n        return (reserveA * 1e18) / reserveB;\n    }\n\n    function _sqrt(uint256 x) internal pure returns (uint256 y) {\n        uint256 z = (x + 1) / 2;\n        y = x;\n        while (z < y) { y = z; z = (x / z + z) / 2; }\n    }\n\n    function _min(uint256 a, uint256 b) internal pure returns (uint256) {\n        return a < b ? a : b;\n    }\n}",
+  "imports": [
+    "@openzeppelin/contracts/token/ERC20/IERC20.sol",
+    "@openzeppelin/contracts/token/ERC20/ERC20.sol",
+    "@openzeppelin/contracts/utils/ReentrancyGuard.sol"
+  ],
+  "parameters": [
+    {
+      "key": "contractName",
+      "label": "Contract Name",
+      "type": "string",
+      "description": "Name of the AMM contract",
+      "required": true,
+      "pattern": "^[A-Za-z0-9]+$"
+    },
+    {
+      "key": "lpTokenName",
+      "label": "LP Token Name",
+      "type": "string",
+      "description": "Name of the LP token",
+      "required": true
+    },
+    {
+      "key": "lpTokenSymbol",
+      "label": "LP Token Symbol",
+      "type": "string",
+      "description": "Symbol of the LP token",
+      "required": true,
+      "pattern": "^[A-Z0-9-]{1,10}$"
+    }
+  ],
+  "complexity": "advanced",
+  "estimatedGasUsage": "3.5M",
+  "auditStatus": "reviewed",
+  "lastUpdated": "2026-02-13",
+  "matchKeywords": [
+    "amm",
+    "swap",
+    "liquidity",
+    "pool",
+    "dex",
+    "exchange",
+    "uniswap",
+    "pair",
+    "trading"
+  ],
+  "relatedFeatures": [
+    "swap",
+    "liquidity",
+    "amm",
+    "trading",
+    "exchange"
+  ],
+  "features": [
+    {
+      "id": "pausable",
+      "name": "Pausable",
+      "description": "Allow contract owner to pause/unpause all transfers in case of emergency",
+      "category": "security",
+      "incompatibleWith": [],
+      "requires": [],
+      "imports": [
+        "@openzeppelin/contracts/security/Pausable.sol"
+      ],
+      "inheritances": [
+        "Pausable"
+      ],
+      "constructorCode": "",
+      "bodyCode": "    function pause() public onlyOwner {\n        _pause();\n    }\n\n    function unpause() public onlyOwner {\n        _unpause();\n    }",
+      "gasImpact": "low",
+      "securityNotes": "Only the owner can pause/unpause. Useful for emergency situations."
+    },
+    {
+      "id": "reentrancy-guard",
+      "name": "Reentrancy Guard",
+      "description": "Protect functions from reentrancy attacks using OpenZeppelin ReentrancyGuard",
+      "category": "security",
+      "incompatibleWith": [],
+      "requires": [],
+      "imports": [
+        "@openzeppelin/contracts/security/ReentrancyGuard.sol"
+      ],
+      "inheritances": [
+        "ReentrancyGuard"
+      ],
+      "constructorCode": "",
+      "bodyCode": "    // Add nonReentrant modifier to external functions that transfer funds",
+      "gasImpact": "low",
+      "securityNotes": "Prevents reentrancy attacks. Add nonReentrant modifier to vulnerable functions."
+    },
+    {
+      "id": "emergency-withdraw",
+      "name": "Emergency Withdrawal",
+      "description": "Allow owner to withdraw all funds in case of emergency",
+      "category": "security",
+      "incompatibleWith": [],
+      "requires": [],
+      "imports": [],
+      "inheritances": [],
+      "constructorCode": "",
+      "bodyCode": "    event EmergencyWithdrawal(address indexed to, uint256 amount);\n\n    function emergencyWithdraw(address payable to) external onlyOwner {\n        uint256 balance = address(this).balance;\n        require(balance > 0, \"No funds to withdraw\");\n        (bool success, ) = to.call{value: balance}(\"\");\n        require(success, \"Transfer failed\");\n        emit EmergencyWithdrawal(to, balance);\n    }",
+      "gasImpact": "none",
+      "securityNotes": "Use with caution. Consider adding a timelock to prevent abuse."
+    },
+    {
+      "id": "flash-loan-guard",
+      "name": "Flash Loan Protection",
+      "description": "Prevent flash loan attacks by requiring a minimum holding period",
+      "category": "security",
+      "incompatibleWith": [],
+      "requires": [],
+      "imports": [],
+      "inheritances": [],
+      "constructorCode": "",
+      "bodyCode": "    mapping(address => uint256) private _lastTransferBlock;\n\n    modifier noFlashLoan() {\n        require(_lastTransferBlock[msg.sender] < block.number, \"Flash loan detected\");\n        _;\n    }",
+      "gasImpact": "low",
+      "securityNotes": "Tracks last transfer block to prevent same-block manipulation."
+    },
+    {
+      "id": "timelock-admin",
+      "name": "Timelocked Admin Actions",
+      "description": "Add a time delay to sensitive admin operations for transparency and safety",
+      "category": "security",
+      "incompatibleWith": [],
+      "requires": [],
+      "imports": [],
+      "inheritances": [],
+      "constructorCode": "",
+      "bodyCode": "    uint256 public constant TIMELOCK_DELAY = 2 days;\n    mapping(bytes32 => uint256) public timelockQueue;\n\n    event ActionQueued(bytes32 indexed actionId, uint256 executeAfter);\n    event ActionExecuted(bytes32 indexed actionId);\n\n    function queueAction(bytes32 actionId) external onlyOwner {\n        timelockQueue[actionId] = block.timestamp + TIMELOCK_DELAY;\n        emit ActionQueued(actionId, timelockQueue[actionId]);\n    }\n\n    modifier timelocked(bytes32 actionId) {\n        require(timelockQueue[actionId] != 0, \"Action not queued\");\n        require(block.timestamp >= timelockQueue[actionId], \"Timelock not expired\");\n        delete timelockQueue[actionId];\n        emit ActionExecuted(actionId);\n        _;\n    }",
+      "gasImpact": "medium",
+      "securityNotes": "Provides users time to react to admin actions."
+    }
+  ]
+}

@@ -1,0 +1,155 @@
+{
+  "id": "erc1155-multi",
+  "name": "ERC1155 Multi-Token",
+  "category": "nft",
+  "version": "1.0.0",
+  "description": "ERC1155 multi-token standard supporting both fungible and non-fungible tokens in one contract",
+  "tags": [
+    "erc1155",
+    "multi-token",
+    "nft",
+    "token",
+    "gaming",
+    "batch"
+  ],
+  "baseCode": "// SPDX-License-Identifier: MIT\npragma solidity ^0.8.20;\n\nimport \"@openzeppelin/contracts/token/ERC1155/ERC1155.sol\";\nimport \"@openzeppelin/contracts/access/Ownable.sol\";\nimport \"@openzeppelin/contracts/token/ERC1155/extensions/ERC1155Supply.sol\";\n\ncontract {{contractName}} is ERC1155, Ownable, ERC1155Supply {\n    string public name = \"{{collectionName}}\";\n    string public symbol = \"{{collectionSymbol}}\";\n\n    mapping(uint256 => uint256) public maxSupply;\n    mapping(uint256 => uint256) public mintPrice;\n    mapping(uint256 => string) private _tokenURIs;\n\n    event TokenTypeCreated(uint256 indexed tokenId, uint256 maxSupply, uint256 price);\n\n    constructor() ERC1155(\"{{baseURI}}\") Ownable(msg.sender) {}\n\n    function createTokenType(\n        uint256 tokenId,\n        uint256 _maxSupply,\n        uint256 _price,\n        string memory _uri\n    ) external onlyOwner {\n        require(maxSupply[tokenId] == 0, \"Token type exists\");\n        maxSupply[tokenId] = _maxSupply;\n        mintPrice[tokenId] = _price;\n        _tokenURIs[tokenId] = _uri;\n        emit TokenTypeCreated(tokenId, _maxSupply, _price);\n    }\n\n    function mint(uint256 tokenId, uint256 amount) external payable {\n        require(maxSupply[tokenId] > 0, \"Token type not found\");\n        require(totalSupply(tokenId) + amount <= maxSupply[tokenId], \"Exceeds max supply\");\n        require(msg.value >= mintPrice[tokenId] * amount, \"Insufficient payment\");\n        _mint(msg.sender, tokenId, amount, \"\");\n    }\n\n    function mintBatch(uint256[] calldata tokenIds, uint256[] calldata amounts) external payable {\n        uint256 totalCost = 0;\n        for (uint256 i = 0; i < tokenIds.length; i++) {\n            require(totalSupply(tokenIds[i]) + amounts[i] <= maxSupply[tokenIds[i]], \"Exceeds max supply\");\n            totalCost += mintPrice[tokenIds[i]] * amounts[i];\n        }\n        require(msg.value >= totalCost, \"Insufficient payment\");\n        _mintBatch(msg.sender, tokenIds, amounts, \"\");\n    }\n\n    function ownerMint(address to, uint256 tokenId, uint256 amount) external onlyOwner {\n        require(totalSupply(tokenId) + amount <= maxSupply[tokenId], \"Exceeds max supply\");\n        _mint(to, tokenId, amount, \"\");\n    }\n\n    function uri(uint256 tokenId) public view override returns (string memory) {\n        string memory tokenURI = _tokenURIs[tokenId];\n        if (bytes(tokenURI).length > 0) return tokenURI;\n        return super.uri(tokenId);\n    }\n\n    function setURI(uint256 tokenId, string memory newURI) external onlyOwner {\n        _tokenURIs[tokenId] = newURI;\n    }\n\n    function withdraw() external onlyOwner {\n        (bool success, ) = payable(owner()).call{value: address(this).balance}(\"\");\n        require(success, \"Withdrawal failed\");\n    }\n\n    function _update(address from, address to, uint256[] memory ids, uint256[] memory values) internal override(ERC1155, ERC1155Supply) {\n        super._update(from, to, ids, values);\n    }\n}",
+  "imports": [
+    "@openzeppelin/contracts/token/ERC1155/ERC1155.sol",
+    "@openzeppelin/contracts/access/Ownable.sol",
+    "@openzeppelin/contracts/token/ERC1155/extensions/ERC1155Supply.sol"
+  ],
+  "parameters": [
+    {
+      "key": "contractName",
+      "label": "Contract Name",
+      "type": "string",
+      "description": "Name of the ERC1155 contract",
+      "required": true,
+      "pattern": "^[A-Za-z0-9]+$"
+    },
+    {
+      "key": "collectionName",
+      "label": "Collection Name",
+      "type": "string",
+      "description": "Human-readable collection name",
+      "required": true
+    },
+    {
+      "key": "collectionSymbol",
+      "label": "Collection Symbol",
+      "type": "string",
+      "description": "Collection symbol (max 5 chars)",
+      "required": true,
+      "pattern": "^[A-Z0-9]{1,5}$"
+    },
+    {
+      "key": "baseURI",
+      "label": "Base URI",
+      "type": "string",
+      "description": "Base metadata URI (e.g., ipfs://.../ or https://api.example.com/)",
+      "required": true
+    }
+  ],
+  "complexity": "intermediate",
+  "estimatedGasUsage": "3.0M",
+  "auditStatus": "reviewed",
+  "lastUpdated": "2026-02-13",
+  "matchKeywords": [
+    "erc1155",
+    "multi",
+    "token",
+    "gaming",
+    "batch",
+    "semi-fungible",
+    "items",
+    "collectible"
+  ],
+  "relatedFeatures": [
+    "mint",
+    "batch mint",
+    "multi-token",
+    "gaming items"
+  ],
+  "features": [
+    {
+      "id": "pausable",
+      "name": "Pausable",
+      "description": "Allow contract owner to pause/unpause all transfers in case of emergency",
+      "category": "security",
+      "incompatibleWith": [],
+      "requires": [],
+      "imports": [
+        "@openzeppelin/contracts/security/Pausable.sol"
+      ],
+      "inheritances": [
+        "Pausable"
+      ],
+      "constructorCode": "",
+      "bodyCode": "    function pause() public onlyOwner {\n        _pause();\n    }\n\n    function unpause() public onlyOwner {\n        _unpause();\n    }",
+      "gasImpact": "low",
+      "securityNotes": "Only the owner can pause/unpause. Useful for emergency situations."
+    },
+    {
+      "id": "reentrancy-guard",
+      "name": "Reentrancy Guard",
+      "description": "Protect functions from reentrancy attacks using OpenZeppelin ReentrancyGuard",
+      "category": "security",
+      "incompatibleWith": [],
+      "requires": [],
+      "imports": [
+        "@openzeppelin/contracts/security/ReentrancyGuard.sol"
+      ],
+      "inheritances": [
+        "ReentrancyGuard"
+      ],
+      "constructorCode": "",
+      "bodyCode": "    // Add nonReentrant modifier to external functions that transfer funds",
+      "gasImpact": "low",
+      "securityNotes": "Prevents reentrancy attacks. Add nonReentrant modifier to vulnerable functions."
+    },
+    {
+      "id": "access-roles",
+      "name": "Role-Based Access Control",
+      "description": "Replace simple Ownable with granular role-based permissions (MINTER_ROLE, PAUSER_ROLE, etc.)",
+      "category": "access",
+      "incompatibleWith": [
+        "access-ownable2step"
+      ],
+      "requires": [],
+      "imports": [
+        "@openzeppelin/contracts/access/AccessControl.sol"
+      ],
+      "inheritances": [
+        "AccessControl"
+      ],
+      "constructorCode": "        _grantRole(DEFAULT_ADMIN_ROLE, msg.sender);",
+      "bodyCode": "    bytes32 public constant MINTER_ROLE = keccak256(\"MINTER_ROLE\");\n    bytes32 public constant PAUSER_ROLE = keccak256(\"PAUSER_ROLE\");\n    bytes32 public constant ADMIN_ROLE = keccak256(\"ADMIN_ROLE\");",
+      "gasImpact": "medium",
+      "securityNotes": "More flexible than Ownable. Each role can be granted/revoked independently."
+    },
+    {
+      "id": "nft-max-supply",
+      "name": "Max Supply Cap",
+      "description": "Limit the total number of NFTs that can ever be minted",
+      "category": "security",
+      "incompatibleWith": [],
+      "requires": [],
+      "imports": [],
+      "inheritances": [],
+      "constructorCode": "",
+      "bodyCode": "    uint256 public constant MAX_SUPPLY = 10000;\n\n    modifier supplyCheck() {\n        require(totalSupply() < MAX_SUPPLY, \"Max supply reached\");\n        _;\n    }",
+      "parameters": [
+        {
+          "key": "maxSupply",
+          "label": "Maximum NFT Supply",
+          "type": "number",
+          "description": "Maximum number of NFTs that can be minted",
+          "required": true,
+          "min": 1
+        }
+      ],
+      "gasImpact": "low",
+      "securityNotes": "Guarantees collection scarcity."
+    }
+  ]
+}

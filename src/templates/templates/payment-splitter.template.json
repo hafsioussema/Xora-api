@@ -1,0 +1,112 @@
+{
+  "id": "payment-splitter",
+  "name": "Payment Splitter",
+  "category": "other",
+  "version": "1.0.0",
+  "description": "Automatically split incoming HBAR and ERC20 payments between multiple recipients based on shares",
+  "tags": [
+    "payment",
+    "split",
+    "revenue",
+    "share",
+    "royalty",
+    "distribution"
+  ],
+  "baseCode": "// SPDX-License-Identifier: MIT\npragma solidity ^0.8.20;\n\nimport \"@openzeppelin/contracts/finance/VestingWallet.sol\";\nimport \"@openzeppelin/contracts/token/ERC20/IERC20.sol\";\nimport \"@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol\";\nimport \"@openzeppelin/contracts/utils/ReentrancyGuard.sol\";\n\ncontract {{contractName}} is ReentrancyGuard {\n    using SafeERC20 for IERC20;\n\n    uint256 public totalShares;\n    uint256 public totalHBARReleased;\n    mapping(address => uint256) public shares;\n    mapping(address => uint256) public hbarReleased;\n    mapping(IERC20 => uint256) public totalTokenReleased;\n    mapping(IERC20 => mapping(address => uint256)) public tokenReleased;\n    address[] public payees;\n\n    event PayeeAdded(address account, uint256 shares);\n    event PaymentReleased(address to, uint256 amount);\n    event TokenPaymentReleased(IERC20 indexed token, address to, uint256 amount);\n    event PaymentReceived(address from, uint256 amount);\n\n    constructor(address[] memory _payees, uint256[] memory _shares) {\n        require(_payees.length == _shares.length, \"Length mismatch\");\n        require(_payees.length > 0, \"No payees\");\n\n        for (uint256 i = 0; i < _payees.length; i++) {\n            _addPayee(_payees[i], _shares[i]);\n        }\n    }\n\n    receive() external payable {\n        emit PaymentReceived(msg.sender, msg.value);\n    }\n\n    function releaseHBAR(address payable account) external nonReentrant {\n        require(shares[account] > 0, \"No shares\");\n\n        uint256 totalReceived = address(this).balance + totalHBARReleased;\n        uint256 payment = (totalReceived * shares[account]) / totalShares - hbarReleased[account];\n\n        require(payment > 0, \"Nothing to release\");\n\n        hbarReleased[account] += payment;\n        totalHBARReleased += payment;\n\n        (bool success, ) = account.call{value: payment}(\"\");\n        require(success, \"Transfer failed\");\n        emit PaymentReleased(account, payment);\n    }\n\n    function releaseToken(IERC20 token, address account) external nonReentrant {\n        require(shares[account] > 0, \"No shares\");\n\n        uint256 totalReceived = token.balanceOf(address(this)) + totalTokenReleased[token];\n        uint256 payment = (totalReceived * shares[account]) / totalShares - tokenReleased[token][account];\n\n        require(payment > 0, \"Nothing to release\");\n\n        tokenReleased[token][account] += payment;\n        totalTokenReleased[token] += payment;\n\n        token.safeTransfer(account, payment);\n        emit TokenPaymentReleased(token, account, payment);\n    }\n\n    function _addPayee(address account, uint256 _shares) private {\n        require(account != address(0), \"Zero address\");\n        require(_shares > 0, \"Zero shares\");\n        require(shares[account] == 0, \"Already has shares\");\n\n        payees.push(account);\n        shares[account] = _shares;\n        totalShares += _shares;\n        emit PayeeAdded(account, _shares);\n    }\n\n    function getPayeesCount() external view returns (uint256) {\n        return payees.length;\n    }\n\n    function pendingHBAR(address account) external view returns (uint256) {\n        if (shares[account] == 0) return 0;\n        uint256 totalReceived = address(this).balance + totalHBARReleased;\n        return (totalReceived * shares[account]) / totalShares - hbarReleased[account];\n    }\n\n    function pendingToken(IERC20 token, address account) external view returns (uint256) {\n        if (shares[account] == 0) return 0;\n        uint256 totalReceived = token.balanceOf(address(this)) + totalTokenReleased[token];\n        return (totalReceived * shares[account]) / totalShares - tokenReleased[token][account];\n    }\n}",
+  "imports": [
+    "@openzeppelin/contracts/token/ERC20/IERC20.sol",
+    "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol",
+    "@openzeppelin/contracts/utils/ReentrancyGuard.sol"
+  ],
+  "parameters": [
+    {
+      "key": "contractName",
+      "label": "Contract Name",
+      "type": "string",
+      "description": "Name of the payment splitter contract",
+      "required": true,
+      "pattern": "^[A-Za-z0-9]+$"
+    },
+    {
+      "key": "numPayees",
+      "label": "Number of Payees",
+      "type": "number",
+      "description": "Number of payment recipients",
+      "required": true,
+      "min": 2,
+      "defaultValue": 3
+    }
+  ],
+  "complexity": "intermediate",
+  "estimatedGasUsage": "2.5M",
+  "auditStatus": "reviewed",
+  "lastUpdated": "2026-02-13",
+  "matchKeywords": [
+    "payment",
+    "split",
+    "splitter",
+    "revenue",
+    "share",
+    "distribution",
+    "royalty",
+    "divide"
+  ],
+  "relatedFeatures": [
+    "split",
+    "payment",
+    "distribution",
+    "revenue share"
+  ],
+  "features": [
+    {
+      "id": "pausable",
+      "name": "Pausable",
+      "description": "Allow contract owner to pause/unpause all transfers in case of emergency",
+      "category": "security",
+      "incompatibleWith": [],
+      "requires": [],
+      "imports": [
+        "@openzeppelin/contracts/security/Pausable.sol"
+      ],
+      "inheritances": [
+        "Pausable"
+      ],
+      "constructorCode": "",
+      "bodyCode": "    function pause() public onlyOwner {\n        _pause();\n    }\n\n    function unpause() public onlyOwner {\n        _unpause();\n    }",
+      "gasImpact": "low",
+      "securityNotes": "Only the owner can pause/unpause. Useful for emergency situations."
+    },
+    {
+      "id": "reentrancy-guard",
+      "name": "Reentrancy Guard",
+      "description": "Protect functions from reentrancy attacks using OpenZeppelin ReentrancyGuard",
+      "category": "security",
+      "incompatibleWith": [],
+      "requires": [],
+      "imports": [
+        "@openzeppelin/contracts/security/ReentrancyGuard.sol"
+      ],
+      "inheritances": [
+        "ReentrancyGuard"
+      ],
+      "constructorCode": "",
+      "bodyCode": "    // Add nonReentrant modifier to external functions that transfer funds",
+      "gasImpact": "low",
+      "securityNotes": "Prevents reentrancy attacks. Add nonReentrant modifier to vulnerable functions."
+    },
+    {
+      "id": "emergency-withdraw",
+      "name": "Emergency Withdrawal",
+      "description": "Allow owner to withdraw all funds in case of emergency",
+      "category": "security",
+      "incompatibleWith": [],
+      "requires": [],
+      "imports": [],
+      "inheritances": [],
+      "constructorCode": "",
+      "bodyCode": "    event EmergencyWithdrawal(address indexed to, uint256 amount);\n\n    function emergencyWithdraw(address payable to) external onlyOwner {\n        uint256 balance = address(this).balance;\n        require(balance > 0, \"No funds to withdraw\");\n        (bool success, ) = to.call{value: balance}(\"\");\n        require(success, \"Transfer failed\");\n        emit EmergencyWithdrawal(to, balance);\n    }",
+      "gasImpact": "none",
+      "securityNotes": "Use with caution. Consider adding a timelock to prevent abuse."
+    }
+  ]
+}

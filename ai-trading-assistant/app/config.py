@@ -1,0 +1,85 @@
+"""
+Application configuration using Pydantic Settings.
+All values are loaded from environment variables / .env file.
+"""
+from pydantic_settings import BaseSettings
+from pydantic import Field
+from pathlib import Path
+
+
+class Settings(BaseSettings):
+    """Global application settings."""
+
+    # ── MongoDB ──────────────────────────────────────────────
+    mongo_uri: str = Field(
+        default="mongodb://localhost:27017",
+        validation_alias="mongodb_uri",
+        description="MongoDB connection URI",
+    )
+    mongo_db_name: str = Field(
+        default="ai_trading_assistant",
+        description="MongoDB database name",
+    )
+
+    # ── Redis (optional) ─────────────────────────────────────
+    redis_url: str = Field(
+        default="redis://localhost:6379/0",
+        description="Redis connection URL",
+    )
+
+    # ── API ──────────────────────────────────────────────────
+    api_host: str = Field(default="0.0.0.0")
+    api_port: int = Field(default=8000)
+    api_debug: bool = Field(default=False)
+
+    # ── Hedera ───────────────────────────────────────────────
+    hedera_mirror_node_url: str = Field(
+        default="https://mainnet-public.mirrornode.hedera.com",
+        description="Hedera Mirror Node base URL",
+    )
+
+    # ── External Data Sources ────────────────────────────────
+    binance_api_key: str = Field(default="")
+    binance_api_secret: str = Field(default="")
+    twitter_bearer_token: str = Field(default="")
+    cryptopanic_api_key: str = Field(default="")
+
+    # ── ML Models ────────────────────────────────────────────
+    models_dir: str = Field(
+        default="models",
+        description="Directory to store trained ML model files",
+    )
+
+    # ── LLM (optional) ───────────────────────────────────────
+    claude_api_key: str = Field(
+        default="",
+        description="Anthropic API key for optional LLM explanations",
+    )
+    ollama_base_url: str = Field(
+        default="http://localhost:11434",
+        description="Ollama API base URL (local or remote)",
+    )
+    ollama_model: str = Field(
+        default="llama3.2:latest",
+        description="Ollama model to use (e.g., llama3.2:latest, mistral, gemma2)",
+    )
+    ollama_enabled: bool = Field(
+        default=True,
+        description="Enable Ollama for chat agent (fallback to local if disabled/fails)",
+    )
+
+    # ── Scheduler ────────────────────────────────────────────
+    scheduler_enabled: bool = Field(default=True)
+    data_collection_interval_minutes: int = Field(default=5)
+
+    model_config = {
+        "env_file": str(Path(__file__).parent.parent.parent / ".env"),
+        "env_file_encoding": "utf-8",
+        # Allow extra fields in .env (like comments or unused vars)
+        "extra": "ignore", 
+        "protected_namespaces": (),
+    }
+
+
+# Singleton instance
+settings = Settings()

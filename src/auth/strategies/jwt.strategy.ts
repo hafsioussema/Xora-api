@@ -11,6 +11,7 @@ import { ConfigService } from '@nestjs/config';
 export class JwtStrategy extends PassportStrategy(Strategy) {
   constructor(private configService: ConfigService) {
     const jwtSecret = configService.get<string>('JWT_SECRET') || process.env.JWT_SECRET || 'your-secret-key';
+
     console.log(`[JWT Strategy] Secret configuré: ${jwtSecret ? '✓ Défini' : '✗ Non défini'}`);
 
     super({
@@ -24,6 +25,10 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
    * Valider le payload du JWT
    */
   async validate(payload: any) {
-    return { userId: payload.sub, email: payload.email, role: payload.role };
+    return { 
+      userId: payload.sub || payload.userId, 
+      email: payload.email, 
+      role: payload.role 
+    };
   }
 }

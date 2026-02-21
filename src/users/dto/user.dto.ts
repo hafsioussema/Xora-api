@@ -156,7 +156,7 @@ export class RefreshTokenDto {
  */
 export class Web3NonceRequestDto {
   @ApiProperty({
-    description: 'Adresse du wallet Ethereum',
+    description: 'Adresse du wallet Hedera',
     example: '0x742d35Cc6634C0532925a3b844Bc9e7595f0bEb',
   })
   walletAddress: string;
@@ -185,13 +185,25 @@ export class Web3NonceResponseDto {
 export class Web3VerifyDto {
   @ApiProperty({
     description: 'Message SIWE signé complet',
-    example: 'localhost wants you to sign in with your Ethereum account...',
+    example: 'localhost wants you to sign in with your Hedera account...',
   })
+  @IsString()
+  @IsNotEmpty()
   message: string;
 
   @ApiProperty({
     description: 'Signature du message par le wallet',
     example: '0x...',
   })
+  @IsString()
+  @IsNotEmpty()
   signature: string;
+
+  @ApiPropertyOptional({
+    description: 'Clé publique secp256k1 pour HashPack via WalletConnect (optionnelle)',
+    example: 'A3x...',
+  })
+  @IsString()
+  @IsOptional()
+  publicKey?: string;
 }

@@ -117,6 +117,21 @@ export class ContractStorageService {
   }
 
   /**
+   * Update contract Solidity source code
+   */
+  async updateContractCode(
+    contractId: string,
+    solidityCode: string,
+    contractName?: string,
+  ): Promise<GeneratedContract> {
+    const update: Record<string, any> = { solidityCode };
+    if (contractName) update.contractName = contractName;
+    return this.contractModel
+      .findByIdAndUpdate(contractId, update, { new: true })
+      .exec();
+  }
+
+  /**
    * Update contract status
    */
   async updateContractStatus(

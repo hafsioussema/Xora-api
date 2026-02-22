@@ -26,8 +26,8 @@ export class Workflow {
   @Prop({ default: false })
   n8nActive: boolean;
 
-  @ApiProperty({ enum: ['telegram', 'whatsapp', 'manual', 'n8n-import'], description: 'Type de trigger' })
-  @Prop({ required: true, enum: ['telegram', 'whatsapp', 'manual', 'n8n-import'] })
+  @ApiProperty({ enum: ['telegram', 'whatsapp', 'discord', 'manual', 'n8n-import'], description: 'Type de trigger' })
+  @Prop({ required: true, enum: ['telegram', 'whatsapp', 'discord', 'manual', 'n8n-import'] })
   triggerType: string;
 
   @ApiProperty({ example: 'telegram-lead-collector', description: 'ID du template source' })
@@ -41,6 +41,10 @@ export class Workflow {
   @ApiProperty({ example: true, description: 'Statut global du bot' })
   @Prop({ default: true })
   isActive: boolean;
+
+  @ApiProperty({ example: 'success', description: 'Statut de configuration automatique du webhook (WhatsApp)' })
+  @Prop()
+  webhookConfigStatus: string;
 
   @ApiProperty({ description: 'Métadonnées (tokens, IDs de credentials, etc.)' })
   @Prop({ type: Object })

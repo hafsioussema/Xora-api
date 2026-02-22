@@ -1,0 +1,284 @@
+{
+    "nodes": [
+        {
+            "parameters": {
+                "path": "webhook-{{WEBHOOK_ID}}",
+                "responseMode": "onReceived",
+                "options": {},
+                "httpMethod": "POST"
+            },
+            "id": "whatsapp-trigger",
+            "name": "WhatsApp Trigger",
+            "type": "n8n-nodes-base.webhook",
+            "typeVersion": 1.1,
+            "position": [
+                240,
+                400
+            ],
+            "webhookId": "{{WEBHOOK_ID}}"
+        },
+        {
+            "parameters": {
+                "jsCode": "// Platform adapter - normalize WhatsApp (Twilio) input\nconst body = $input.item.json.body || $input.item.json;\nconst chatId = body.From || '';\nconst text = body.Body || '';\nconst userId = (body.WaId || body.From || '').toString();\n\n// Get static data (reference, not copy!)\nconst staticData = $getWorkflowStaticData('global');\n\n// Initialize users object if doesn't exist\nif (!staticData.users) {\n  staticData.users = {};\n}\n\n// Initialize this user's state if doesn't exist\nif (!staticData.users[userId]) {\n  staticData.users[userId] = {\n    step: 'start',\n    data: {}\n  };\n}\n\n// Get user state (reference!)\nconst userState = staticData.users[userId];\nlet response = '';\nlet nextStep = userState.step;\n\nswitch(userState.step) {\n  case 'start':\n    if (text === '/start' || text.toLowerCase().includes('bonjour') || text.toLowerCase().includes('hello') || text.toLowerCase().includes('hi')) {\n      response = '👋 Bonjour! Pour commencer, quel est votre nom?';\n      nextStep = 'ask_name';\n    }\n    break;\n  case 'ask_name':\n    userState.data.name = text;\n    response = `Enchanté ${text}! 😊 Quelle est votre adresse email?`;\n    nextStep = 'ask_email';\n    break;\n  case 'ask_email':\n    if (text.includes('@')) {\n      userState.data.email = text;\n      response = 'Parfait! Et votre numéro de téléphone?';\n      nextStep = 'ask_phone';\n    } else {\n      response = '⚠️ Email invalide. Veuillez entrer un email valide:';\n    }\n    break;\n  case 'ask_phone':\n    userState.data.phone = text;\n    response = 'Quel est votre budget mensuel?';\n    nextStep = 'ask_custom_1';\n    break;\n  case 'ask_custom_1':\n    userState.data.answer1 = text;\n    response = 'Dans quel délai souhaitez-vous démarrer?';\n    nextStep = 'ask_custom_2';\n    break;\n  case 'ask_custom_2':\n    userState.data.answer2 = text;\n    response = '✅ Merci! Vos informations ont été enregistrées. Notre équipe vous contactera bientôt!';\n    nextStep = 'complete';\n    break;\n  case 'complete':\n    response = 'Merci! Nous avons déjà vos informations.';\n    break;\n    \n  default:\n    response = 'Tapez /start pour commencer';\n    nextStep = 'start';\n}\n\n// Update state (automatic save because it's a reference!)\nuserState.step = nextStep;\n\nreturn {\n  json: {\n    chatId: chatId,\n    response: response,\n    step: nextStep,\n    userData: userState.data,\n    isComplete: nextStep === 'complete'\n  }\n};"
+            },
+            "id": "conversation-state",
+            "name": "Conversation State",
+            "type": "n8n-nodes-base.code",
+            "typeVersion": 2,
+            "position": [
+                464,
+                400
+            ]
+        },
+        {
+            "parameters": {
+                "method": "POST",
+                "url": "https://api.twilio.com/2010-04-01/Accounts/{{TWILIO_ACCOUNT_SID}}/Messages.json",
+                "authentication": "genericCredentialType",
+                "genericAuthType": "httpBasicAuth",
+                "sendBody": true,
+                "contentType": "form-urlencoded",
+                "bodyParameters": {
+                    "parameters": [
+                        {
+                            "name": "From",
+                            "value": "=whatsapp:+{{ ('{{WHATSAPP_NUMBER}}').replace(/[^0-9]/g, '') }}"
+                        },
+                        {
+                            "name": "To",
+                            "value": "={{ $('WhatsApp Trigger').item.json.body.From }}"
+                        },
+                        {
+                            "name": "Body",
+                            "value": "={{$json.response}}"
+                        }
+                    ]
+                },
+                "options": {}
+            },
+            "id": "send-response",
+            "name": "Send Response",
+            "type": "n8n-nodes-base.httpRequest",
+            "typeVersion": 4.2,
+            "position": [
+                688,
+                400
+            ],
+            "credentials": {
+                "httpBasicAuth": {
+                    "id": "{{TWILIO_CREDENTIAL_ID}}",
+                    "name": "Twilio"
+                }
+            }
+        },
+        {
+            "parameters": {
+                "conditions": {
+                    "boolean": [
+                        {
+                            "value1": "={{ $('Conversation State').item.json.isComplete }}",
+                            "value2": true
+                        }
+                    ]
+                }
+            },
+            "id": "check-complete",
+            "name": "Lead Complete?",
+            "type": "n8n-nodes-base.if",
+            "typeVersion": 1,
+            "position": [
+                1112,
+                400
+            ]
+        },
+        {
+            "parameters": {
+                "operation": "append",
+                "documentId": {
+                    "__rl": true,
+                    "value": "{{GOOGLE_SHEET_ID}}",
+                    "mode": "id"
+                },
+                "sheetName": {
+                    "__rl": true,
+                    "value": "gid=0",
+                    "mode": "list",
+                    "cachedResultName": "{{SHEET_NAME}}",
+                    "cachedResultUrl": "https://docs.google.com/spreadsheets/d/{{GOOGLE_SHEET_ID}}/edit#gid=0"
+                },
+                "columns": {
+                    "mappingMode": "defineBelow",
+                    "value": {
+                        "Timestamp": "={{ $now }}",
+                        "Name": "={{ $('Conversation State').item.json.userData.name }}",
+                        "Email": "={{ $('Conversation State').item.json.userData.email }}",
+                        "Phone": "={{ $('Conversation State').item.json.userData.phone }}",
+                        "Answer1": "={{ $('Conversation State').item.json.userData.answer1 }}",
+                        "Answer2": "={{ $('Conversation State').item.json.userData.answer2 }}",
+                        "Status": "={{ $('Conversation State').item.json.step }}"
+                    },
+                    "matchingColumns": [],
+                    "schema": [
+                        {
+                            "id": "Timestamp",
+                            "displayName": "Timestamp",
+                            "required": false,
+                            "defaultMatch": false,
+                            "display": true,
+                            "type": "string",
+                            "canBeUsedToMatch": true
+                        },
+                        {
+                            "id": "Name",
+                            "displayName": "Name",
+                            "required": false,
+                            "defaultMatch": false,
+                            "display": true,
+                            "type": "string",
+                            "canBeUsedToMatch": true
+                        },
+                        {
+                            "id": "Email",
+                            "displayName": "Email",
+                            "required": false,
+                            "defaultMatch": false,
+                            "display": true,
+                            "type": "string",
+                            "canBeUsedToMatch": true
+                        },
+                        {
+                            "id": "Phone",
+                            "displayName": "Phone",
+                            "required": false,
+                            "defaultMatch": false,
+                            "display": true,
+                            "type": "string",
+                            "canBeUsedToMatch": true
+                        },
+                        {
+                            "id": "Answer1",
+                            "displayName": "Answer1",
+                            "required": false,
+                            "defaultMatch": false,
+                            "display": true,
+                            "type": "string",
+                            "canBeUsedToMatch": true
+                        },
+                        {
+                            "id": "Answer2",
+                            "displayName": "Answer2",
+                            "required": false,
+                            "defaultMatch": false,
+                            "display": true,
+                            "type": "string",
+                            "canBeUsedToMatch": true
+                        },
+                        {
+                            "id": "Status",
+                            "displayName": "Status",
+                            "required": false,
+                            "defaultMatch": false,
+                            "display": true,
+                            "type": "string",
+                            "canBeUsedToMatch": true
+                        }
+                    ],
+                    "attemptToConvertTypes": false,
+                    "convertFieldsToString": false
+                },
+                "options": {}
+            },
+            "id": "save-lead",
+            "name": "Save to Sheet",
+            "type": "n8n-nodes-base.googleSheets",
+            "typeVersion": 4,
+            "position": [
+                1320,
+                304
+            ],
+            "credentials": {
+                "googleSheetsOAuth2Api": {
+                    "id": "{{GOOGLE_SHEETS_CREDENTIAL_ID}}",
+                    "name": "Google Sheets Credential"
+                }
+            }
+        },
+        {
+            "parameters": {
+                "sendTo": "{{LEAD_EMAIL_RECIPIENT}}",
+                "subject": "=🎯 Nouveau Lead: {{ $('Conversation State').item.json.userData.name }}",
+                "message": "=<h2>Nouveau Lead</h2><p><strong>Nom:</strong> {{ $('Conversation State').item.json.userData.name }}</p><p><strong>Email:</strong>{{ $('Conversation State').item.json.userData.email }}</p><p><strong>Téléphone:</strong>{{ $('Conversation State').item.json.userData.phone }}</p><h3>Réponses:</h3><p><strong>Quel est votre budget mensuel?</strong><br></p>{{ $('Conversation State').item.json.userData.answer1 }}<p><strong>Dans quel délai souhaitez-vous démarrer?</strong><br>{{ $('Conversation State').item.json.userData.answer2 }}</p>",
+                "options": {}
+            },
+            "id": "send-notification",
+            "name": "Email Notification",
+            "type": "n8n-nodes-base.gmail",
+            "typeVersion": 2.1,
+            "position": [
+                1320,
+                512
+            ],
+            "credentials": {
+                "gmailOAuth2": {
+                    "id": "{{GMAIL_CREDENTIAL_ID}}",
+                    "name": "Gmail Credential"
+                }
+            }
+        }
+    ],
+    "connections": {
+        "WhatsApp Trigger": {
+            "main": [
+                [
+                    {
+                        "node": "Conversation State",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Conversation State": {
+            "main": [
+                [
+                    {
+                        "node": "Send Response",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Send Response": {
+            "main": [
+                [
+                    {
+                        "node": "Lead Complete?",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Lead Complete?": {
+            "main": [
+                [
+                    {
+                        "node": "Save to Sheet",
+                        "type": "main",
+                        "index": 0
+                    },
+                    {
+                        "node": "Email Notification",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        }
+    },
+    "pinData": {},
+    "meta": {
+        "instanceId": "fbd83b5a7f4b3574bfabbc1e374a4877da5a3e214dc191186ec44d238c066345"
+    }
+}

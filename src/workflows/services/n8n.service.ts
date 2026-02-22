@@ -202,6 +202,42 @@ export class N8nService {
     }
 
     /**
+     * Creates an HTTP Basic Auth credential in n8n for Twilio API.
+     * @param accountSid Twilio Account SID (used as username)
+     * @param authToken Twilio Auth Token (used as password)
+     * @param name Label for this credential in n8n
+     * @returns The credential ID created in n8n
+     */
+    async createTwilioCredential(accountSid: string, authToken: string, name: string): Promise<string> {
+        if (!this.n8nApiKey) {
+            this.logger.warn('N8N_API_KEY not set — cannot create Twilio credential');
+            return 'mock-twilio-cred-id';
+        }
+
+        try {
+            const response = await axios.post(
+                `${this.n8nUrl}/credentials`,
+                {
+                    name: `Twilio - ${name} - ${Date.now()}`,
+                    type: 'httpBasicAuth',
+                    data: {
+                        user: accountSid,
+                        password: authToken,
+                    },
+                },
+                { headers: this.headers },
+            );
+
+            const credentialId = response.data.id;
+            this.logger.log(`Twilio credential created in n8n: ${credentialId}`);
+            return credentialId;
+        } catch (error) {
+            this.logger.error('Failed to create Twilio credential in n8n', error?.message);
+            throw error;
+        }
+    }
+
+    /**
      * Generates an n8n workflow JSON by loading a template and replacing variables.
      */
     async generateWorkflow(templateId: string, config: any): Promise<Record<string, any>> {
@@ -246,6 +282,16 @@ export class N8nService {
             'telegram-appointment': ' - Appointment Booking',
             'telegram-commands': ' - Command Bot',
             'telegram-intelligent': ' - AI Assistant',
+            'whatsapp-lead-collector': ' - WA Lead Collector',
+            'whatsapp-faq': ' - WA FAQ Bot',
+            'whatsapp-appointment': ' - WA Appointment',
+            'whatsapp-commands': ' - WA Command Bot',
+            'whatsapp-intelligent': ' - WA AI Assistant',
+            'discord-lead-collector': ' - Discord Lead Collector',
+            'discord-faq': ' - Discord FAQ Bot',
+            'discord-appointment': ' - Discord Appointment',
+            'discord-commands': ' - Discord Command Bot',
+            'discord-intelligent': ' - Discord AI Assistant',
         };
         return suffixMap[templateId] || '';
     }
@@ -305,60 +351,92 @@ export class N8nService {
 
     /**
      * Full pipeline: create credential → generate JSON → deploy & activate.
+     * Supports Telegram (native) and WhatsApp (Twilio) platforms.
      * @param botName Name of the bot
      * @param prompt AI system prompt
-     * @param telegramToken Telegram Bot Token
-     * @param templateId Optional template ID (default: telegram/intelligent-assistant)
+     * @param telegramToken Telegram Bot Token (empty for WhatsApp)
+     * @param templateId Template ID (e.g. 'telegram-intelligent' or 'whatsapp-intelligent')
+     * @param metadata Platform-specific metadata
      */
     async createAndDeploy(
         botName: string,
         prompt: string,
         telegramToken: string,
-        templateId: string = 'telegram/intelligent-assistant',
+        templateId: string = 'telegram-intelligent',
         metadata: Record<string, any> = {}
     ): Promise<{ n8nWorkflowId: string; n8nActive: boolean; n8nCredentialId: string; n8nWorkflowJson: any }> {
 
-        // Step 1: Create Telegram credential
-        const telegramCredId = await this.createTelegramCredential(telegramToken, botName);
+        const isWhatsApp = templateId.startsWith('whatsapp-');
+        const isDiscord = templateId.startsWith('discord-');
 
-        // Step 2: Create Groq credential
+        // Step 1: Create platform credential
+        let platformCredId: string = '';
+        if (isWhatsApp) {
+            const twilioSid = metadata.twilioAccountSid || metadata.TWILIO_ACCOUNT_SID;
+            const twilioAuth = metadata.twilioAuthToken || metadata.TWILIO_AUTH_TOKEN;
+            if (!twilioSid || !twilioAuth) {
+                throw new Error('Twilio Account SID and Auth Token are required for WhatsApp workflows');
+            }
+            platformCredId = await this.createTwilioCredential(twilioSid, twilioAuth, botName);
+        } else if (isDiscord) {
+            platformCredId = metadata.DISCORD_CREDENTIAL_ID || '';
+        } else {
+            platformCredId = await this.createTelegramCredential(telegramToken, botName);
+        }
+
+        // Step 2: Create Groq credential (used by both platforms)
         const groqCredId = await this.createGroqCredential();
 
-        // Step 3: Prepare config for template
+        // Helper function to safely escape strings that will be injected directly inside JSON string quotes
+        const escapeJson = (str: string) => String(str || '')
+            .replace(/\\/g, '\\\\')
+            .replace(/\n/g, '\\\\n')
+            .replace(/"/g, '\\"');
+
         const commands = metadata.commands || [
             { command: '/ping', description: 'Test the bot', response: 'Pong!' },
             { command: '/hello', description: 'Greeting', response: 'Hello there!' }
         ];
 
-        const config = {
+        const config: Record<string, any> = {
             ...metadata,
-            BOT_NAME: botName,
-            BOT_NAME_DISPLAY: botName,
-            BOT_TOKEN: telegramToken,
-            // Double escape newlines for n8n JSON parsing: \n -> \\n -> \\\\n
-            SYSTEM_PROMPT: prompt
-                .replace(/\\/g, '\\\\')
-                .replace(/\n/g, '\\\\n')
-                .replace(/"/g, '\\"'),
-            TELEGRAM_CREDENTIAL_ID: telegramCredId,
+            BOT_NAME: escapeJson(botName),
+            BOT_NAME_DISPLAY: escapeJson(botName),
+            // Double escape newlines for n8n JSON parsing
+            SYSTEM_PROMPT: escapeJson(prompt),
             GROQ_CREDENTIAL_ID: groqCredId,
             GOOGLE_SHEETS_CREDENTIAL_ID: metadata.googleSheetsCredId || metadata.googleSheetsCredentialsId || '',
             GOOGLE_CALENDAR_CREDENTIAL_ID: metadata.GOOGLE_CALENDAR_CREDENTIAL_ID || metadata.googleCalendarCredId || metadata.googleSheetsCredId || '',
-            GMAIL_CREDENTIAL_ID: metadata.gmailCredId || metadata.googleSheetsCredId || '', // Use Gmail specific cred if available
+            GMAIL_CREDENTIAL_ID: metadata.gmailCredId || metadata.googleSheetsCredId || '',
             AI_MODEL: 'llama-3.3-70b-versatile',
-            WEBHOOK_ID: randomUUID(),
-            // Serialize commands and escape for JSON string injection
-            COMMANDS_JSON: JSON.stringify(commands)
-                .replace(/\\/g, '\\\\') // Escape backslashes first
-                .replace(/"/g, '\\"'),  // Escape quotes
-            FALLBACK_MESSAGE: metadata.fallbackMessage || metadata.FALLBACK_MESSAGE || "Désolé, je n'ai pas trouvé de réponse. Un agent va vous répondre.",
+            WEBHOOK_ID: metadata.WEBHOOK_ID || randomUUID(),
+            COMMANDS_JSON: escapeJson(JSON.stringify(commands)),
+            FALLBACK_MESSAGE: escapeJson(metadata.fallbackMessage || metadata.FALLBACK_MESSAGE || "Désolé, je n'ai pas trouvé de réponse. Un agent va vous répondre."),
             LEAD_EMAIL_RECIPIENT: metadata.ADMIN_EMAIL || metadata.recipient || metadata.LEAD_EMAIL_RECIPIENT || 'admin@example.com',
             SLOT_DURATION: metadata.SLOT_DURATION || metadata.slotDuration || 60,
             WORK_START_HOUR: metadata.WORK_START_HOUR || metadata.workStartHour || 9,
             WORK_END_HOUR: metadata.WORK_END_HOUR || metadata.workEndHour || 18,
             NOTIFICATION_EMAIL: metadata.NOTIFICATION_EMAIL || metadata.notificationEmail || metadata.ADMIN_EMAIL || 'admin@example.com',
             GOOGLE_CALENDAR_ID: metadata.GOOGLE_CALENDAR_ID || metadata.googleCalendarId || 'primary',
+            PUBLIC_KEY: metadata.PUBLIC_KEY || metadata.discordPublicKey || '',
         };
+
+        // Platform-specific variables
+        if (isWhatsApp) {
+            config.TWILIO_CREDENTIAL_ID = platformCredId;
+            config.TWILIO_ACCOUNT_SID = metadata.twilioAccountSid || metadata.TWILIO_ACCOUNT_SID;
+            config.WHATSAPP_NUMBER = metadata.whatsappNumber || metadata.WHATSAPP_NUMBER || '';
+            config.PLATFORM = 'whatsapp';
+        } else if (isDiscord) {
+            config.BOT_TOKEN = metadata.BOT_TOKEN || telegramToken;
+            config.APPLICATION_ID = metadata.APPLICATION_ID || metadata.applicationId || '';
+            config.DISCORD_CREDENTIAL_ID = platformCredId;
+            config.PLATFORM = 'discord';
+        } else {
+            config.BOT_TOKEN = telegramToken;
+            config.TELEGRAM_CREDENTIAL_ID = platformCredId;
+            config.PLATFORM = 'telegram';
+        }
 
         // Step 4: Generate the workflow JSON
         const workflowJson = await this.generateWorkflow(templateId, config);
@@ -366,8 +444,8 @@ export class N8nService {
         // Step 5: Deploy & activate
         const { id, active } = await this.deployWorkflow(workflowJson);
 
+
         // Step 6: Fetch the full deployed workflow JSON for storage in DB
-        // This is crucial for bidirectional sync
         let fullN8nJson = workflowJson;
         try {
             fullN8nJson = await this.getWorkflow(id);
@@ -378,7 +456,7 @@ export class N8nService {
         return {
             n8nWorkflowId: id,
             n8nActive: active,
-            n8nCredentialId: telegramCredId,
+            n8nCredentialId: platformCredId,
             n8nWorkflowJson: fullN8nJson,
         };
     }

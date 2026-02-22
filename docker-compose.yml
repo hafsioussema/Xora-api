@@ -13,9 +13,18 @@ services:
       - WEBHOOK_URL=${WEBHOOK_URL}
       - GENERIC_TIMEZONE=Europe/Paris
       - N8N_TRUST_PROXY=true
+      - NODE_FUNCTION_ALLOW_BUILTIN=*
+      - NODE_FUNCTION_ALLOW_EXTERNAL=*
     volumes:
       - n8n_data:/home/node/.n8n
     restart: unless-stopped
+    # ✅ FIX 1: Ajouter DNS publics
+    dns:
+      - 8.8.8.8
+      - 8.8.4.4
+    # ✅ FIX 2: Ajouter network bridge explicite
+    networks:
+      - n8n_network
 
   ngrok:
     image: ngrok/ngrok:latest
@@ -23,10 +32,17 @@ services:
     environment:
       - NGROK_AUTHTOKEN=${NGROK_AUTHTOKEN}
     ports:
-      - "4040:4040" # Dashboard
+      - "4040:4040"
     restart: unless-stopped
     depends_on:
       - n8n
+    networks:
+      - n8n_network
+
+# ✅ FIX 3: Définir network explicitement
+networks:
+  n8n_network:
+    driver: bridge
 
 volumes:
   n8n_data:

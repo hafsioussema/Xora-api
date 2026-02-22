@@ -1,0 +1,440 @@
+{
+    "name": "{{BOT_NAME}} - Lead Collector",
+    "nodes": [
+        {
+            "parameters": {
+                "httpMethod": "POST",
+                "path": "discord-webhook-{{WEBHOOK_ID}}",
+                "responseMode": "responseNode",
+                "options": {
+                    "rawBody": true
+                }
+            },
+            "id": "discord-webhook",
+            "name": "Discord Webhook",
+            "type": "n8n-nodes-base.webhook",
+            "typeVersion": 1.1,
+            "position": [
+                240,
+                400
+            ],
+            "webhookId": "{{WEBHOOK_ID}}"
+        },
+        {
+            "parameters": {
+                "jsCode": "const chatId = $input.item.json.message.chat.id;\nconst text = $input.item.json.message.text;\nconst userId = $input.item.json.message.from.id.toString();\n\n// Get static data (reference, not copy!)\nconst staticData = $getWorkflowStaticData('global');\n\n// Initialize users object if doesn't exist\nif (!staticData.users) {\n  staticData.users = {};\n}\n\n// Initialize this user's state if doesn't exist\nif (!staticData.users[userId]) {\n  staticData.users[userId] = {\n    step: 'start',\n    data: {}\n  };\n}\n\n// Get user state (reference!)\nconst userState = staticData.users[userId];\nlet response = '';\nlet nextStep = userState.step;\n\nswitch(userState.step) {\n  case 'start':\n    if (text === '/start' || text.toLowerCase().includes('bonjour')) {\n      response = '👋 Bonjour! Pour commencer, quel est votre nom?';\n      nextStep = 'ask_name';\n    }\n    break;\n  case 'ask_name':\n    userState.data.name = text;\n    response = `Enchanté ${text}! 😊 Quelle est votre adresse email?`;\n    nextStep = 'ask_email';\n    break;\n  case 'ask_email':\n    if (text.includes('@')) {\n      userState.data.email = text;\n      response = 'Parfait! Et votre numéro de téléphone?';\n      nextStep = 'ask_phone';\n    } else {\n      response = '⚠️ Email invalide. Veuillez entrer un email valide:';\n    }\n    break;\n  case 'ask_phone':\n    userState.data.phone = text;\n    response = 'Quel est votre budget mensuel?';\n    nextStep = 'ask_custom_1';\n    break;\n  case 'ask_custom_1':\n    userState.data.answer1 = text;\n    response = 'Dans quel délai souhaitez-vous démarrer?';\n    nextStep = 'ask_custom_2';\n    break;\n  case 'ask_custom_2':\n    userState.data.answer2 = text;\n    response = '✅ Merci! Vos informations ont été enregistrées. Notre équipe vous contactera bientôt!';\n    nextStep = 'complete';\n    break;\n  case 'complete':\n    response = 'Merci! Nous avons déjà vos informations.';\n    break;\n    \n  default:\n    response = 'Tapez /start pour commencer';\n    nextStep = 'start';\n}\n\n// Update state (automatic save because it's a reference!)\nuserState.step = nextStep;\n\nreturn {\n  json: {\n    chatId: chatId,\n    response: response,\n    step: nextStep,\n    userData: userState.data,\n    isComplete: nextStep === 'complete'\n  }\n};"
+            },
+            "id": "conversation-state",
+            "name": "Conversation State",
+            "type": "n8n-nodes-base.code",
+            "typeVersion": 2,
+            "position": [
+                464,
+                400
+            ]
+        },
+        {
+            "parameters": {
+                "resource": "message",
+                "operation": "send",
+                "guildId": {
+                    "__rl": true,
+                    "value": "={{ $('Normalize Input').item.json.message.chat.guild || $json.guildId || $json.message?.chat?.guild }}",
+                    "mode": "id"
+                },
+                "channelId": {
+                    "__rl": true,
+                    "value": "={{ $('Normalize Input').item.json.message.chat.id || $json.chatId || $json.message?.chat?.id }}",
+                    "mode": "id"
+                },
+                "content": "={{$json.response}}",
+                "options": {}
+            },
+            "id": "send-response",
+            "name": "Send Response",
+            "type": "n8n-nodes-base.discord",
+            "typeVersion": 2,
+            "position": [
+                688,
+                400
+            ],
+            "credentials": {
+                "discordBotApi": {
+                    "id": "{{DISCORD_CREDENTIAL_ID}}",
+                    "name": "{{BOT_NAME}}"
+                }
+            }
+        },
+        {
+            "parameters": {
+                "conditions": {
+                    "boolean": [
+                        {
+                            "value1": "={{ $('Conversation State').item.json.isComplete }}",
+                            "value2": true
+                        }
+                    ]
+                }
+            },
+            "id": "check-complete",
+            "name": "Lead Complete?",
+            "type": "n8n-nodes-base.if",
+            "typeVersion": 1,
+            "position": [
+                912,
+                400
+            ]
+        },
+        {
+            "parameters": {
+                "operation": "append",
+                "documentId": {
+                    "__rl": true,
+                    "value": "{{GOOGLE_SHEET_ID}}",
+                    "mode": "id"
+                },
+                "sheetName": {
+                    "__rl": true,
+                    "value": "gid=0",
+                    "mode": "list",
+                    "cachedResultName": "{{SHEET_NAME}}",
+                    "cachedResultUrl": "https://docs.google.com/spreadsheets/d/{{GOOGLE_SHEET_ID}}/edit#gid=0"
+                },
+                "columns": {
+                    "mappingMode": "defineBelow",
+                    "value": {
+                        "Timestamp": "={{ $now }}",
+                        "Name": "={{ $('Conversation State').item.json.userData.name }}",
+                        "Email": "={{ $('Conversation State').item.json.userData.email }}",
+                        "Phone": "={{ $('Conversation State').item.json.userData.phone }}",
+                        "Answer1": "={{ $('Conversation State').item.json.userData.answer1 }}",
+                        "Answer2": "={{ $('Conversation State').item.json.userData.answer2 }}",
+                        "Status": "={{ $('Conversation State').item.json.step }}"
+                    },
+                    "matchingColumns": [],
+                    "schema": [
+                        {
+                            "id": "Timestamp",
+                            "displayName": "Timestamp",
+                            "required": false,
+                            "defaultMatch": false,
+                            "display": true,
+                            "type": "string",
+                            "canBeUsedToMatch": true
+                        },
+                        {
+                            "id": "Name",
+                            "displayName": "Name",
+                            "required": false,
+                            "defaultMatch": false,
+                            "display": true,
+                            "type": "string",
+                            "canBeUsedToMatch": true
+                        },
+                        {
+                            "id": "Email",
+                            "displayName": "Email",
+                            "required": false,
+                            "defaultMatch": false,
+                            "display": true,
+                            "type": "string",
+                            "canBeUsedToMatch": true
+                        },
+                        {
+                            "id": "Phone",
+                            "displayName": "Phone",
+                            "required": false,
+                            "defaultMatch": false,
+                            "display": true,
+                            "type": "string",
+                            "canBeUsedToMatch": true
+                        },
+                        {
+                            "id": "Answer1",
+                            "displayName": "Answer1",
+                            "required": false,
+                            "defaultMatch": false,
+                            "display": true,
+                            "type": "string",
+                            "canBeUsedToMatch": true
+                        },
+                        {
+                            "id": "Answer2",
+                            "displayName": "Answer2",
+                            "required": false,
+                            "defaultMatch": false,
+                            "display": true,
+                            "type": "string",
+                            "canBeUsedToMatch": true
+                        },
+                        {
+                            "id": "Status",
+                            "displayName": "Status",
+                            "required": false,
+                            "defaultMatch": false,
+                            "display": true,
+                            "type": "string",
+                            "canBeUsedToMatch": true
+                        }
+                    ],
+                    "attemptToConvertTypes": false,
+                    "convertFieldsToString": false
+                },
+                "options": {}
+            },
+            "id": "save-lead",
+            "name": "Save to Sheet",
+            "type": "n8n-nodes-base.googleSheets",
+            "typeVersion": 4,
+            "position": [
+                1120,
+                304
+            ],
+            "credentials": {
+                "googleSheetsOAuth2Api": {
+                    "id": "{{GOOGLE_SHEETS_CREDENTIAL_ID}}",
+                    "name": "Google Sheets Credential"
+                }
+            }
+        },
+        {
+            "parameters": {
+                "sendTo": "{{LEAD_EMAIL_RECIPIENT}}",
+                "subject": "=🎯 Nouveau Lead: {{ $('Conversation State').item.json.userData.name }}",
+                "message": "=<h2>Nouveau Lead</h2><p><strong>Nom:</strong> {{ $('Conversation State').item.json.userData.name }}</p><p><strong>Email:</strong>{{ $('Conversation State').item.json.userData.email }}</p><p><strong>Téléphone:</strong>{{ $('Conversation State').item.json.userData.phone }}</p><h3>Réponses:</h3><p><strong>Quel est votre budget mensuel?</strong><br></p>{{ $('Conversation State').item.json.userData.answer1 }}<p><strong>Dans quel délai souhaitez-vous démarrer?</strong><br>{{ $('Conversation State').item.json.userData.answer2 }}</p>",
+                "options": {}
+            },
+            "id": "send-notification",
+            "name": "Email Notification",
+            "type": "n8n-nodes-base.gmail",
+            "typeVersion": 2.1,
+            "position": [
+                1120,
+                512
+            ],
+            "webhookId": "1afc31bd-02b5-4b07-a4bf-689d5d1abc16",
+            "credentials": {
+                "gmailOAuth2": {
+                    "id": "{{GMAIL_CREDENTIAL_ID}}",
+                    "name": "Gmail Credential"
+                }
+            }
+        },
+        {
+            "parameters": {
+                "jsCode": "const crypto = require('crypto');\n\nconst RAW_BODY = $input.item.json.body;\nconst SIGNATURE = $input.item.json.headers['x-signature-ed25519'];\nconst TIMESTAMP = $input.item.json.headers['x-signature-timestamp'];\nconst PUBLIC_KEY = \"{{PUBLIC_KEY}}\"; // Injected by PromptChain\n\nif (!SIGNATURE || !TIMESTAMP || !RAW_BODY) {\n  return [{ json: { verified: false, error: \"Missing headers or body\" } }];\n}\n\ntry {\n  const prefix = '302a300506032b6570032100'; // DER prefix for Ed25519\n  const publicKey = crypto.createPublicKey({\n    key: Buffer.from(prefix + PUBLIC_KEY, 'hex'),\n    format: 'der',\n    type: 'spki'\n  });\n\n  const message = Buffer.from(TIMESTAMP + (typeof RAW_BODY === 'string' ? RAW_BODY : JSON.stringify(RAW_BODY)));\n  \n  const isVerified = crypto.verify(\n    null,\n    message,\n    publicKey,\n    Buffer.from(SIGNATURE, 'hex')\n  );\n\n  return [{ json: { verified: isVerified, body: typeof RAW_BODY === 'string' ? JSON.parse(RAW_BODY) : RAW_BODY } }];\n} catch (e) {\n  return [{ json: { verified: false, error: e.message } }];\n}"
+            },
+            "id": "verify-signature",
+            "name": "Verify Discord Signature",
+            "type": "n8n-nodes-base.code",
+            "typeVersion": 2,
+            "position": [
+                490,
+                400
+            ]
+        },
+        {
+            "parameters": {
+                "conditions": {
+                    "boolean": [
+                        {
+                            "value1": "={{ $json.verified }}",
+                            "value2": true
+                        }
+                    ]
+                }
+            },
+            "id": "if-verified",
+            "name": "Is Signature Verified?",
+            "type": "n8n-nodes-base.if",
+            "typeVersion": 1,
+            "position": [
+                740,
+                400
+            ]
+        },
+        {
+            "parameters": {
+                "respondWith": "text",
+                "responseBody": "invalid request signature",
+                "options": {
+                    "responseCode": 401
+                }
+            },
+            "id": "respond-401",
+            "name": "Respond 401",
+            "type": "n8n-nodes-base.respondToWebhook",
+            "typeVersion": 1,
+            "position": [
+                740,
+                650
+            ]
+        },
+        {
+            "parameters": {
+                "jsCode": "const msg = $input.item.json.body || {};\n\n// If Discord is Ping-ing us, respond with PONG\nif (msg.type === 1) {\n  return {\n    json: {\n      isPong: true,\n      message: null\n    }\n  };\n}\n\n// Otherwise, it's a real interaction. We must ACK it (type 5).\nlet text = msg.data && msg.data.options ? msg.data.options[0].value : '';\nif (!text && msg.data && msg.data.name) text = msg.data.name;\n\nlet userId = msg.member?.user?.id || msg.user?.id || '';\nlet chatId = msg.channel_id || '';\nlet guildId = msg.guild_id || '';\nlet username = msg.member?.user?.username || msg.user?.username || 'User';\n\nreturn {\n  json: {\n    isPong: false,\n    message: { \n        text: text, \n        from: { id: userId, first_name: username, username: username, last_name: '' },\n        chat: { id: chatId, guild: guildId }\n    },\n    raw: msg\n  }\n};"
+            },
+            "id": "normalize-input",
+            "name": "Normalize Input",
+            "type": "n8n-nodes-base.code",
+            "typeVersion": 2,
+            "position": [
+                990,
+                350
+            ]
+        },
+        {
+            "parameters": {
+                "conditions": {
+                    "boolean": [
+                        {
+                            "value1": "={{ $json.isPong }}",
+                            "value2": true
+                        }
+                    ]
+                }
+            },
+            "id": "is-pong",
+            "name": "Is PONG?",
+            "type": "n8n-nodes-base.if",
+            "typeVersion": 1,
+            "position": [
+                1240,
+                350
+            ]
+        },
+        {
+            "parameters": {
+                "respondWith": "json",
+                "responseBody": "={{ $json.isPong ? { type: 1 } : { type: 5 } }}",
+                "options": {}
+            },
+            "id": "respond-discord",
+            "name": "Respond to Discord",
+            "type": "n8n-nodes-base.respondToWebhook",
+            "typeVersion": 1,
+            "position": [
+                1490,
+                350
+            ]
+        }
+    ],
+    "connections": {
+        "Conversation State": {
+            "main": [
+                [
+                    {
+                        "node": "Send Response",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Send Response": {
+            "main": [
+                [
+                    {
+                        "node": "Lead Complete?",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Lead Complete?": {
+            "main": [
+                [
+                    {
+                        "node": "Save to Sheet",
+                        "type": "main",
+                        "index": 0
+                    },
+                    {
+                        "node": "Email Notification",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Discord Webhook": {
+            "main": [
+                [
+                    {
+                        "node": "Verify Discord Signature",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Verify Discord Signature": {
+            "main": [
+                [
+                    {
+                        "node": "Is Signature Verified?",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Is Signature Verified?": {
+            "main": [
+                [
+                    {
+                        "node": "Normalize Input",
+                        "type": "main",
+                        "index": 0
+                    }
+                ],
+                [
+                    {
+                        "node": "Respond 401",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Normalize Input": {
+            "main": [
+                [
+                    {
+                        "node": "Is PONG?",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Is PONG?": {
+            "main": [
+                [
+                    {
+                        "node": "Respond to Discord",
+                        "type": "main",
+                        "index": 0
+                    }
+                ],
+                [
+                    {
+                        "node": "Respond to Discord",
+                        "type": "main",
+                        "index": 0
+                    },
+                    {
+                        "node": "Conversation State",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        }
+    },
+    "pinData": {},
+    "meta": {
+        "instanceId": "fbd83b5a7f4b3574bfabbc1e374a4877da5a3e214dc191186ec44d238c066345"
+    }
+}

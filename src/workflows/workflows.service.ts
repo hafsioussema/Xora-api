@@ -7,6 +7,7 @@ import { CreateWorkflowDto } from './dto/create-workflow.dto';
 import { TelegramAdapter } from './adapters/platforms/telegram.adapter';
 import { N8nService } from './services/n8n.service';
 import { TwilioService } from './services/twilio.service';
+import { DiscordService } from './services/discord.service';
 import { GoogleOAuthService } from './services/google-oauth.service';
 import { randomUUID } from 'crypto';
 
@@ -20,6 +21,7 @@ export class WorkflowsService {
         private telegramAdapter: TelegramAdapter,
         private n8nService: N8nService,
         private twilioService: TwilioService,
+        private discordService: DiscordService,
         private googleOAuthService: GoogleOAuthService,
     ) { }
 
@@ -40,11 +42,11 @@ export class WorkflowsService {
             let headers: string[] = [];
             let sheetTitle = `${createWorkflowDto.name} Data`;
 
-            if (templateId === 'telegram-faq' || templateId === 'whatsapp-faq') {
+            if (templateId === 'telegram-faq' || templateId === 'whatsapp-faq' || templateId === 'discord-faq') {
                 headers = ['Question', 'Answer', 'Timestamp', 'User'];
-            } else if (templateId === 'telegram-lead-collector' || templateId === 'whatsapp-lead-collector') {
+            } else if (templateId === 'telegram-lead-collector' || templateId === 'whatsapp-lead-collector' || templateId === 'discord-lead-collector') {
                 headers = ['Timestamp', 'Name', 'Email', 'Phone', 'Answer1', 'Answer2', 'Status'];
-            } else if (templateId === 'telegram-appointment' || templateId === 'whatsapp-appointment') {
+            } else if (templateId === 'telegram-appointment' || templateId === 'whatsapp-appointment' || templateId === 'discord-appointment') {
                 metadata.GOOGLE_CALENDAR_ID = metadata.GOOGLE_CALENDAR_ID || metadata.googleCalendarId || 'primary';
                 metadata.GOOGLE_CALENDAR_CREDENTIAL_ID = googleCalendarCredId;
             }
@@ -59,6 +61,16 @@ export class WorkflowsService {
                     metadata.SHEET_NAME = sheetName;
                 } catch (error) {
                     this.logger.error(`Automated sheet creation failed: ${error.message}`);
+                    if (error.message?.includes('re-authenticate') || error.message?.includes('invalid_grant')) {
+                        throw new HttpException(
+                            'Google account token expired. Please reconnect your Google account in the workflow creation form.',
+                            HttpStatus.BAD_REQUEST,
+                        );
+                    }
+                    throw new HttpException(
+                        `Failed to create Google Sheet: ${error.message}`,
+                        HttpStatus.BAD_REQUEST,
+                    );
                 }
             }
         }
@@ -71,17 +83,49 @@ export class WorkflowsService {
             if (!token) throw new Error('Telegram Bot Token is required for Telegram workflows');
             await this.telegramAdapter.getMe(token);
         } else if (createWorkflowDto.triggerType === 'whatsapp') {
-            // Validate WhatsApp-specific fields (no API validation, just presence check)
             const sid = metadata?.twilioAccountSid || metadata?.TWILIO_ACCOUNT_SID;
             const auth = metadata?.twilioAuthToken || metadata?.TWILIO_AUTH_TOKEN;
             const waNumber = metadata?.whatsappNumber || metadata?.WHATSAPP_NUMBER;
             if (!sid || !auth) throw new Error('Twilio Account SID and Auth Token are required for WhatsApp workflows');
             if (!waNumber) throw new Error('WhatsApp phone number is required');
+        } else if (createWorkflowDto.triggerType === 'discord') {
+            const token = metadata?.botToken || metadata?.BOT_TOKEN || metadata?.discordBotToken;
+            const appId = metadata?.applicationId || metadata?.APPLICATION_ID || metadata?.discordApplicationId;
+            const publicKey = metadata?.discordPublicKey || metadata?.publicKey || metadata?.PUBLIC_KEY;
+
+            if (!token) throw new Error('Discord Bot Token is required for Discord workflows');
+            if (!appId) throw new Error('Discord Application ID is required');
+            if (!publicKey) throw new Error('Discord Public Key is required for Signature Verification');
+
+            const isValid = await this.discordService.validateBotToken(token);
+            if (!isValid) throw new HttpException('Invalid Discord bot token', HttpStatus.BAD_REQUEST);
+
+            const botInfo = await this.discordService.getBotInfo(token);
+
+            // Register /chat slash command for the interactions endpoint to work
+            await this.discordService.registerChatCommand(appId, token);
+
+            const inviteUrl = this.discordService.generateInviteUrl(appId);
+
+            const discordCredId = await this.discordService.createDiscordCredential(
+                token,
+                `Discord - ${createWorkflowDto.name} - ${Date.now()}`
+            );
+
+            metadata = {
+                ...metadata,
+                BOT_TOKEN: token,
+                APPLICATION_ID: appId,
+                PUBLIC_KEY: publicKey,
+                DISCORD_CREDENTIAL_ID: discordCredId,
+                _botInfo: botInfo,
+                _inviteUrl: inviteUrl
+            };
         }
 
         try {
             const prompt = metadata?.prompt || 'A helpful assistant';
-            const telegramToken = metadata?.telegramBotToken || '';
+            const telegramToken = metadata?.telegramBotToken || metadata?.botToken || '';
             const webhookId = randomUUID();
 
             // Merge webhookId into metadata so n8n.service uses it and we can save it
@@ -103,7 +147,7 @@ export class WorkflowsService {
                 n8nWorkflowJson: result.n8nWorkflowJson,
                 templateId: createWorkflowDto.templateId,
                 metadata, // Save the updated metadata with WEBHOOK_ID
-                webhookConfigStatus: 'pending' // Default, will update below if WhatsApp
+                webhookConfigStatus: 'pending'
             });
             const savedWorkflow = await createdWorkflow.save();
 

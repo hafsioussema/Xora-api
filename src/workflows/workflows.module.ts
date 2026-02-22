@@ -11,6 +11,7 @@ import { GroqProvider } from './adapters/ai/groq.provider';
 import { TelegramAdapter } from './adapters/platforms/telegram.adapter';
 import { N8nService } from './services/n8n.service';
 import { TwilioService } from './services/twilio.service';
+import { DiscordService } from './services/discord.service';
 import { GoogleOAuthService } from './services/google-oauth.service';
 import { GoogleAuthController } from './controllers/google-auth.controller';
 import { EncryptionService } from '../common/services/encryption.service';
@@ -30,10 +31,11 @@ import { EncryptionService } from '../common/services/encryption.service';
         TelegramAdapter,
         N8nService,
         TwilioService,
+        DiscordService,
         GoogleOAuthService,
         EncryptionService,
     ],
-    exports: [GroqProvider, TelegramAdapter, N8nService, TwilioService, GoogleOAuthService],
+    exports: [GroqProvider, TelegramAdapter, N8nService, TwilioService, DiscordService, GoogleOAuthService],
 })
 
 export class WorkflowsModule { }

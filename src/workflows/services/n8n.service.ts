@@ -287,6 +287,11 @@ export class N8nService {
             'whatsapp-appointment': ' - WA Appointment',
             'whatsapp-commands': ' - WA Command Bot',
             'whatsapp-intelligent': ' - WA AI Assistant',
+            'discord-lead-collector': ' - Discord Lead Collector',
+            'discord-faq': ' - Discord FAQ Bot',
+            'discord-appointment': ' - Discord Appointment',
+            'discord-commands': ' - Discord Command Bot',
+            'discord-intelligent': ' - Discord AI Assistant',
         };
         return suffixMap[templateId] || '';
     }
@@ -362,9 +367,10 @@ export class N8nService {
     ): Promise<{ n8nWorkflowId: string; n8nActive: boolean; n8nCredentialId: string; n8nWorkflowJson: any }> {
 
         const isWhatsApp = templateId.startsWith('whatsapp-');
+        const isDiscord = templateId.startsWith('discord-');
 
         // Step 1: Create platform credential
-        let platformCredId: string;
+        let platformCredId: string = '';
         if (isWhatsApp) {
             const twilioSid = metadata.twilioAccountSid || metadata.TWILIO_ACCOUNT_SID;
             const twilioAuth = metadata.twilioAuthToken || metadata.TWILIO_AUTH_TOKEN;
@@ -372,6 +378,8 @@ export class N8nService {
                 throw new Error('Twilio Account SID and Auth Token are required for WhatsApp workflows');
             }
             platformCredId = await this.createTwilioCredential(twilioSid, twilioAuth, botName);
+        } else if (isDiscord) {
+            platformCredId = metadata.DISCORD_CREDENTIAL_ID || '';
         } else {
             platformCredId = await this.createTelegramCredential(telegramToken, botName);
         }
@@ -379,7 +387,12 @@ export class N8nService {
         // Step 2: Create Groq credential (used by both platforms)
         const groqCredId = await this.createGroqCredential();
 
-        // Step 3: Prepare config for template
+        // Helper function to safely escape strings that will be injected directly inside JSON string quotes
+        const escapeJson = (str: string) => String(str || '')
+            .replace(/\\/g, '\\\\')
+            .replace(/\n/g, '\\\\n')
+            .replace(/"/g, '\\"');
+
         const commands = metadata.commands || [
             { command: '/ping', description: 'Test the bot', response: 'Pong!' },
             { command: '/hello', description: 'Greeting', response: 'Hello there!' }
@@ -387,29 +400,25 @@ export class N8nService {
 
         const config: Record<string, any> = {
             ...metadata,
-            BOT_NAME: botName,
-            BOT_NAME_DISPLAY: botName,
+            BOT_NAME: escapeJson(botName),
+            BOT_NAME_DISPLAY: escapeJson(botName),
             // Double escape newlines for n8n JSON parsing
-            SYSTEM_PROMPT: prompt
-                .replace(/\\/g, '\\\\')
-                .replace(/\n/g, '\\\\n')
-                .replace(/"/g, '\\"'),
+            SYSTEM_PROMPT: escapeJson(prompt),
             GROQ_CREDENTIAL_ID: groqCredId,
             GOOGLE_SHEETS_CREDENTIAL_ID: metadata.googleSheetsCredId || metadata.googleSheetsCredentialsId || '',
             GOOGLE_CALENDAR_CREDENTIAL_ID: metadata.GOOGLE_CALENDAR_CREDENTIAL_ID || metadata.googleCalendarCredId || metadata.googleSheetsCredId || '',
             GMAIL_CREDENTIAL_ID: metadata.gmailCredId || metadata.googleSheetsCredId || '',
             AI_MODEL: 'llama-3.3-70b-versatile',
             WEBHOOK_ID: metadata.WEBHOOK_ID || randomUUID(),
-            COMMANDS_JSON: JSON.stringify(commands)
-                .replace(/\\/g, '\\\\') // Escape backslashes first
-                .replace(/"/g, '\\"'),  // Escape quotes
-            FALLBACK_MESSAGE: metadata.fallbackMessage || metadata.FALLBACK_MESSAGE || "Désolé, je n'ai pas trouvé de réponse. Un agent va vous répondre.",
+            COMMANDS_JSON: escapeJson(JSON.stringify(commands)),
+            FALLBACK_MESSAGE: escapeJson(metadata.fallbackMessage || metadata.FALLBACK_MESSAGE || "Désolé, je n'ai pas trouvé de réponse. Un agent va vous répondre."),
             LEAD_EMAIL_RECIPIENT: metadata.ADMIN_EMAIL || metadata.recipient || metadata.LEAD_EMAIL_RECIPIENT || 'admin@example.com',
             SLOT_DURATION: metadata.SLOT_DURATION || metadata.slotDuration || 60,
             WORK_START_HOUR: metadata.WORK_START_HOUR || metadata.workStartHour || 9,
             WORK_END_HOUR: metadata.WORK_END_HOUR || metadata.workEndHour || 18,
             NOTIFICATION_EMAIL: metadata.NOTIFICATION_EMAIL || metadata.notificationEmail || metadata.ADMIN_EMAIL || 'admin@example.com',
             GOOGLE_CALENDAR_ID: metadata.GOOGLE_CALENDAR_ID || metadata.googleCalendarId || 'primary',
+            PUBLIC_KEY: metadata.PUBLIC_KEY || metadata.discordPublicKey || '',
         };
 
         // Platform-specific variables
@@ -417,9 +426,16 @@ export class N8nService {
             config.TWILIO_CREDENTIAL_ID = platformCredId;
             config.TWILIO_ACCOUNT_SID = metadata.twilioAccountSid || metadata.TWILIO_ACCOUNT_SID;
             config.WHATSAPP_NUMBER = metadata.whatsappNumber || metadata.WHATSAPP_NUMBER || '';
+            config.PLATFORM = 'whatsapp';
+        } else if (isDiscord) {
+            config.BOT_TOKEN = metadata.BOT_TOKEN || telegramToken;
+            config.APPLICATION_ID = metadata.APPLICATION_ID || metadata.applicationId || '';
+            config.DISCORD_CREDENTIAL_ID = platformCredId;
+            config.PLATFORM = 'discord';
         } else {
             config.BOT_TOKEN = telegramToken;
             config.TELEGRAM_CREDENTIAL_ID = platformCredId;
+            config.PLATFORM = 'telegram';
         }
 
         // Step 4: Generate the workflow JSON
@@ -427,6 +443,7 @@ export class N8nService {
 
         // Step 5: Deploy & activate
         const { id, active } = await this.deployWorkflow(workflowJson);
+
 
         // Step 6: Fetch the full deployed workflow JSON for storage in DB
         let fullN8nJson = workflowJson;

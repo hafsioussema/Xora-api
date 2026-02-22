@@ -11,11 +11,15 @@ from fastapi.responses import JSONResponse
 
 from app.config import settings
 from app.core.database import connect_to_mongo, close_mongo_connection, get_database, is_connected
-from app.core.redis import connect_to_redis, close_redis_connection
+from app.core.redis import connect_to_redis, close_redis_connection, get_redis as get_redis_client
 from app.core.exceptions import AppException
 from app.core.logging_config import configure_logging
+from app.middleware.auth import AuthTokenMiddleware
 from app.tasks.scheduler import start_scheduler, stop_scheduler
 from app.services.vector_store import VectorStoreService
+from app.services.service_container import service_container
+from app.services.rag_ingestion import RAGIngestionService
+from app.services.embedding import EmbeddingService
 from app.services.websocket_manager import get_ws_manager
 from app.services.realtime_orchestrator import get_realtime_orchestrator
 from app.routers import (
@@ -44,6 +48,23 @@ async def lifespan(application: FastAPI):
 
     db = get_database()
     application.state.db = db
+    application.state.redis = get_redis_client()
+    application.state.service_container = service_container
+    if db is not None:
+        try:
+            await db.chat_sessions.create_index(
+                [("user_id", 1), ("session_id", 1)],
+                unique=True,
+                name="user_session_compound",
+            )
+            logger.info("chat_sessions compound index ensured on (user_id, session_id)")
+        except Exception as exc:
+            logger.warning("Failed to ensure chat_sessions index: %s", exc)
+    if db is not None:
+        await service_container.initialize(db)
+        logger.info("Service container initialized")
+    else:
+        logger.warning("Service container skipped: no MongoDB connection")
 
     try:
         vector_store = VectorStoreService()
@@ -53,6 +74,19 @@ async def lifespan(application: FastAPI):
     except Exception as exc:
         application.state.vector_store = None
         logger.warning("Vector store initialization failed: %s", exc)
+
+    # Initial RAG ingestion at startup so vector store isn't empty
+    if db is not None and application.state.vector_store is not None:
+        try:
+            ingestion = RAGIngestionService(
+                db=db,
+                vector_store=application.state.vector_store,
+                embedding_service=EmbeddingService(),
+            )
+            summary = await ingestion.ingest_all(limit_per_collection=500)
+            logger.info("Startup RAG ingestion completed", extra=summary)
+        except Exception as exc:
+            logger.warning("Startup RAG ingestion failed (non-fatal): %s", exc)
 
     if is_connected():
         start_scheduler()
@@ -89,6 +123,7 @@ async def lifespan(application: FastAPI):
         logger.error("Error shutting down real-time services: %s", exc)
 
     stop_scheduler()
+    await service_container.close_all()
     await close_redis_connection()
     await close_mongo_connection()
     logger.info("AI Trading Assistant API shut down")
@@ -111,6 +146,7 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+app.add_middleware(AuthTokenMiddleware)
 
 
 @app.exception_handler(AppException)

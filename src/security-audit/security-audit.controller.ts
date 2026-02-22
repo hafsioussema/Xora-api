@@ -12,6 +12,9 @@ class AuditContractDto {
   @IsOptional()
   @IsString()
   contractName?: string;
+
+  @IsOptional()
+  forceRefresh?: boolean;
 }
 
 @ApiTags('Security Audit')
@@ -30,7 +33,7 @@ export class SecurityAuditController {
   @ApiOperation({ summary: 'Run a full security audit on Solidity code' })
   @ApiResponse({ status: 201, description: 'The security audit result.' })
   async auditContract(@Body() dto: AuditContractDto): Promise<SecurityAuditResult> {
-    return this.securityAuditService.auditContract(dto.code, dto.contractName);
+    return this.securityAuditService.auditContract(dto.code, dto.contractName, dto.forceRefresh ?? false);
   }
 
   @Post('audit/:contractId')

@@ -341,7 +341,7 @@ export class VisualEditorService {
     this.logger.log(`✏️ AI Edit: "${instruction.instruction.substring(0, 60)}..."`);
 
     const selectionContext = instruction.selection
-      ? `\nFOCUS on lines ${instruction.selection.startLine}-${instruction.selection.endLine} of the code.`
+      ? `\nFOCUS ONLY on lines ${instruction.selection.startLine}-${instruction.selection.endLine} of the code. Do NOT change any other lines.`
       : '';
 
     const prompt = `You are an expert Solidity developer. The user wants to MODIFY an existing smart contract.
@@ -354,12 +354,17 @@ ${instruction.code}
 USER INSTRUCTION: "${instruction.instruction}"${selectionContext}
 
 RULES:
-1. Return the COMPLETE modified Solidity code (not just the changed parts)
-2. Keep the contract COMPILABLE with Solidity ^0.8.20
-3. Preserve all existing functionality unless the instruction explicitly asks to remove something
-4. Follow Solidity best practices (events for state changes, access control, etc.)
-5. Do NOT add import statements or external libraries unless already present
-6. Include NatSpec comments for new functions/events
+1. Return the COMPLETE modified Solidity code (the ENTIRE file, not just the changed parts)
+2. The output MUST contain every single line from the original code — only modify the lines directly related to the user instruction
+3. CRITICAL: Do NOT fix, improve, or change anything else in the contract beyond what the instruction asks. Leave all other code EXACTLY as-is, character for character.
+4. Keep the contract COMPILABLE with Solidity ^0.8.20
+5. Preserve all existing functionality unless the instruction explicitly asks to remove something
+6. Follow Solidity best practices (events for state changes, access control, etc.)
+7. Do NOT add import statements or external libraries unless already present
+8. Include NatSpec comments for new functions/events
+9. CRITICAL: interfaces, libraries, and abstract contracts MUST be declared OUTSIDE the main contract body — never nested inside a contract { ... } block
+10. CRITICAL: the output must be a single valid .sol file — if you need to add an interface or library, place it before or after the main contract, never inside it
+11. The returned code MUST have approximately the same number of lines as the original (plus/minus a few lines for the fix). NEVER return a truncated or partial contract.
 
 Return your response in this EXACT JSON format:
 {

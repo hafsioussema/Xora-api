@@ -1,6 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { GoogleGenerativeAI, GenerativeModel } from '@google/generative-ai';
+import * as crypto from 'crypto';
 
 /**
  * Vulnerability found by the audit
@@ -52,6 +53,8 @@ export class SecurityAuditService {
   private ollamaModel: string;
   private aiProvider: 'gemini' | 'ollama' | 'mock';
   private readonly logger = new Logger(SecurityAuditService.name);
+  // Cache: codeHash -> audit result (avoids re-auditing identical code)
+  private readonly auditCache = new Map<string, SecurityAuditResult>();
 
   constructor(private configService: ConfigService) {
     this.aiProvider = this.configService.get<string>('AI_PROVIDER', 'ollama') as any;
@@ -67,7 +70,12 @@ export class SecurityAuditService {
         this.genAI = new GoogleGenerativeAI(apiKey);
         this.model = this.genAI.getGenerativeModel({
           model: 'gemini-2.0-flash',
-          generationConfig: { responseMimeType: 'application/json' },
+          generationConfig: {
+            responseMimeType: 'application/json',
+            temperature: 0,       // deterministic — same code always gives same result
+            topP: 1,
+            topK: 1,
+          },
         });
       }
     }
@@ -78,8 +86,19 @@ export class SecurityAuditService {
   /**
    * Run a full security audit on Solidity code
    */
-  async auditContract(solidityCode: string, contractName?: string): Promise<SecurityAuditResult> {
+  async auditContract(solidityCode: string, contractName?: string, forceRefresh = false): Promise<SecurityAuditResult> {
     this.logger.log(`🔒 Starting security audit for ${contractName || 'contract'}...`);
+
+    // Return cached result for identical code (unless forceRefresh is requested)
+    const codeHash = crypto.createHash('sha256').update(solidityCode).digest('hex').slice(0, 16);
+    if (!forceRefresh && this.auditCache.has(codeHash)) {
+      this.logger.log(`📦 Cache hit for ${contractName || 'contract'} (hash: ${codeHash}) — returning cached result`);
+      return this.auditCache.get(codeHash)!;
+    }
+    if (forceRefresh && this.auditCache.has(codeHash)) {
+      this.auditCache.delete(codeHash);
+      this.logger.log(`🔄 Cache invalidated for ${contractName || 'contract'} (hash: ${codeHash}) — forcing fresh audit`);
+    }
 
     if (!solidityCode) {
       this.logger.warn('No solidity code provided for audit');
@@ -113,9 +132,15 @@ export class SecurityAuditService {
 
       const result = this.validateAndBuildResult(rawResult, linesOfCode, contractName);
       this.logger.log(`✅ Audit complete: Score ${result.overallScore}/100 (${result.badge})`);
+      this.auditCache.set(codeHash, result);
       return result;
     } catch (error: any) {
-      this.logger.error(`Audit error: ${error.message}`);
+      const is429 = error?.message?.includes('429');
+      if (is429) {
+        this.logger.error(`Gemini rate limit (429) exhausted after retries — falling back to static analysis.`);
+      } else {
+        this.logger.error(`Audit error: ${error.message}`);
+      }
       this.logger.log('Falling back to static analysis...');
       return this.getStaticAudit(solidityCode, contractName);
     }
@@ -176,12 +201,25 @@ Return ONLY valid JSON:
 }`;
   }
 
-  private async auditWithGemini(prompt: string): Promise<any> {
-    const result = await this.model.generateContent(prompt);
-    const response = result.response;
-    const text = response.text();
-    if (!text) throw new Error('Empty response from Gemini');
-    return JSON.parse(text);
+  private async auditWithGemini(prompt: string, retries = 4, delayMs = 10000): Promise<any> {
+    for (let attempt = 1; attempt <= retries; attempt++) {
+      try {
+        const result = await this.model.generateContent(prompt);
+        const response = result.response;
+        const text = response.text();
+        if (!text) throw new Error('Empty response from Gemini');
+        return JSON.parse(text);
+      } catch (err: any) {
+        const is429 = err?.message?.includes('429') || err?.status === 429;
+        if (is429 && attempt < retries) {
+          const wait = delayMs * attempt; // 10s, 20s, 30s
+          this.logger.warn(`Gemini 429 rate limit — retry ${attempt}/${retries - 1} in ${wait / 1000}s...`);
+          await new Promise(resolve => setTimeout(resolve, wait));
+        } else {
+          throw err;
+        }
+      }
+    }
   }
 
   private async auditWithOllama(prompt: string): Promise<any> {

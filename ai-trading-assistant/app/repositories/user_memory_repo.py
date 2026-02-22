@@ -2,6 +2,7 @@ from datetime import datetime, timezone
 from typing import List, Optional
 
 from motor.motor_asyncio import AsyncIOMotorDatabase
+from pydantic import ValidationError
 
 from app.models.user_memory import SessionSummary, UserPreferences
 
@@ -16,7 +17,11 @@ class UserMemoryRepository:
         profile = await self.user_preferences.find_one({"user_id": user_id})
         if profile:
             profile.pop("_id", None)
-            return UserPreferences(**profile)
+            try:
+                return UserPreferences(**profile)
+            except ValidationError:
+                # Graceful fallback for legacy/incomplete profile docs.
+                return UserPreferences(user_id=user_id)
         return UserPreferences(user_id=user_id)
 
     async def save_user_profile(self, profile: UserPreferences) -> None:
@@ -32,7 +37,15 @@ class UserMemoryRepository:
         if not summary:
             return None
         summary.pop("_id", None)
-        return SessionSummary(**summary)
+        summary.setdefault("updated_at", datetime.now(timezone.utc))
+        summary.setdefault("key_topics", [])
+        summary.setdefault("user_history", {})
+        if "summary" not in summary:
+            return None
+        try:
+            return SessionSummary(**summary)
+        except ValidationError:
+            return None
 
     async def create_session_summary(
         self,

@@ -1,5 +1,6 @@
 import json
 import logging
+import re
 from enum import Enum
 from typing import Any, Dict, List, Tuple
 
@@ -65,14 +66,19 @@ Output JSON only:
 
     def _fallback_classify(self, message: str) -> Tuple[UserIntent, Dict[str, Any]]:
         msg = (message or "").lower()
-        if any(x in msg for x in ["hi", "hello", "hey", "bonjour", "salut"]):
+        normalized = re.sub(r"[^a-z0-9 ]+", " ", msg)
+        tokens = [t for t in normalized.split() if t]
+        greeting_tokens = {"hi", "hello", "hey", "bonjour", "salut"}
+        if tokens and all(t in greeting_tokens for t in tokens):
             return UserIntent.SMALL_TALK, {}
-        if any(x in msg for x in ["buy", "sell", "long", "short"]):
+        if any(x in tokens for x in ["buy", "sell", "long", "short"]):
             return UserIntent.TRADE_EXECUTION, {}
-        if any(x in msg for x in ["portfolio", "wallet", "balance", "holdings"]):
+        if any(x in tokens for x in ["portfolio", "wallet", "balance", "holdings"]):
             return UserIntent.PORTFOLIO_CHECK, {}
-        if any(x in msg for x in ["risk", "safe", "danger"]):
+        if any(x in tokens for x in ["risk", "safe", "danger"]):
             return UserIntent.RISK_CHECK, {}
-        if any(x in msg for x in ["explain", "what is", "how does", "rsi", "macd"]):
+        if any(x in tokens for x in ["explain", "rsi", "macd"]):
+            return UserIntent.EDUCATION, {}
+        if "what is" in msg or "how does" in msg:
             return UserIntent.EDUCATION, {}
         return UserIntent.MARKET_ANALYSIS, {}

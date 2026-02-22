@@ -67,6 +67,40 @@ class Settings(BaseSettings):
         default=True,
         description="Enable Ollama for chat agent (fallback to local if disabled/fails)",
     )
+    embedding_model_name: str = Field(
+        default="all-MiniLM-L6-v2",
+        description="Sentence-transformers model used for RAG embeddings",
+    )
+    rag_chunk_size_tokens: int = Field(
+        default=400,
+        description="Approximate chunk size (token-like words) for RAG ingestion",
+    )
+    rag_chunk_overlap_tokens: int = Field(
+        default=60,
+        description="Chunk overlap (token-like words) for RAG ingestion",
+    )
+    rag_retention_days: int = Field(
+        default=30,
+        description="Expiry horizon for RAG vector documents in days",
+    )
+    scheduler_rag_ingestion_enabled: bool = Field(
+        default=True,
+        description="Enable RAG ingestion during periodic scheduler runs",
+    )
+
+    # Authentication / Authorization
+    auth_enabled: bool = Field(
+        default=True,
+        description="Require authenticated user context on protected endpoints",
+    )
+    auth_validate_url: str = Field(
+        default="http://localhost:3001/api/users/me",
+        description="NestJS endpoint used to validate access tokens and resolve authenticated user",
+    )
+    auth_cache_ttl_seconds: int = Field(
+        default=300,
+        description="Token validation cache TTL (Redis)",
+    )
 
     # ── Scheduler ────────────────────────────────────────────
     scheduler_enabled: bool = Field(default=True)

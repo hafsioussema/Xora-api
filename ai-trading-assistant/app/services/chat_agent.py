@@ -16,25 +16,32 @@ import json
 import asyncio
 import re
 import random
-import time
 from datetime import datetime, timezone
 from uuid import uuid4
 from typing import List, Dict, Any, Optional, Tuple
+from pymongo.errors import DuplicateKeyError
 
 from app.config import settings
 from app.services.sandbox import SandboxService
 from app.services.orchestrators import PredictionOrchestrator, RiskOrchestrator, ExplanationOrchestrator
 from app.services.embedding import EmbeddingService
 from app.services.vector_store import VectorStoreService
-from app.services.rag_query import RAGQueryService
 from app.services.rag_context_assembler import ContextAssembler
+from app.services.hybrid_rag import HybridRAGService
 from app.services.intent_classifier import IntentClassifierService, UserIntent
 from app.services.response_policies import get_response_policy
+from app.services.function_calling import FunctionCallingService, ToolSchema
+from app.services.response_safety import ResponseSafetyChecker
+from app.services.model_router import ModelRouter
+from app.services.eval_service import EvalService
 from app.repositories.market_data_repo import MarketDataRepository
 from app.repositories.risk_signals_repo import RiskSignalsRepository
 from app.repositories.user_memory_repo import UserMemoryRepository
 from app.models.user_memory import SessionSummary, UserPreferences
 from motor.motor_asyncio import AsyncIOMotorDatabase
+
+from app.services.ollama_handler import OllamaHandler, PROMPT_INJECTION_PATTERNS
+from app.services.semantic_cache import SemanticCache
 
 logger = logging.getLogger(__name__)
 
@@ -94,12 +101,20 @@ class ChatAgentService:
             self.ollama_model,
             enabled=self.ollama_enabled,
         )
+        self.function_calling = FunctionCallingService()
+        self.safety_checker = ResponseSafetyChecker()
+        self.model_router = ModelRouter()
+        self.eval_service = EvalService()
         self.vector_store = None
-        self.rag_query_service = None
+        self.hybrid_rag_service = None
         self.context_assembler = ContextAssembler()
+        
+        self.ollama_handler = OllamaHandler(self.ollama_url, self.ollama_model)
+        self.semantic_cache = SemanticCache(self.embedding_service)
+        
         try:
             self.vector_store = VectorStoreService()
-            self.rag_query_service = RAGQueryService(self.vector_store, self.embedding_service)
+            self.hybrid_rag_service = HybridRAGService(self.vector_store, self.embedding_service, db)
         except Exception as exc:
             logger.warning("RAG services init failed: %s", exc)
 
@@ -113,24 +128,57 @@ class ChatAgentService:
         session_id: str | None = None,
     ) -> Dict[str, Any]:
         if session_id is None:
-            session_id = f"{user_id}_{int(time.time())}"
+            session_id = str(uuid4())
 
-        if history is None:
-            session = await self._load_conversation(user_id, session_id)
+        await self._ensure_session_exists(user_id, session_id)
+
+        # ── Parallel pre-processing to reduce latency ──
+        # These 4 calls are independent; run them concurrently.
+        load_history = history is None
+        gather_tasks = [
+            self.user_memory.get_user_profile(user_id),
+            self.user_memory.get_cross_session_summary(user_id),
+            self.intent_classifier.classify(message, history or []),
+        ]
+        if load_history:
+            gather_tasks.append(self._load_conversation(user_id, session_id))
+
+        results = await asyncio.gather(*gather_tasks, return_exceptions=True)
+        user_profile = results[0] if not isinstance(results[0], BaseException) else UserPreferences()
+        cross_session = results[1] if not isinstance(results[1], BaseException) else None
+        intent_result = results[2] if not isinstance(results[2], BaseException) else (UserIntent.CLARIFICATION, {})
+        intent, intent_params = intent_result if isinstance(intent_result, tuple) else (UserIntent.CLARIFICATION, {})
+
+        if load_history:
+            session = results[3] if len(results) > 3 and not isinstance(results[3], BaseException) else {}
             history = session.get("messages", [])
         history = history or []
-        user_profile = await self.user_memory.get_user_profile(user_id)
-        cross_session = await self.user_memory.get_cross_session_summary(user_id)
-        intent, intent_params = await self.intent_classifier.classify(message, history)
+        if intent == UserIntent.SMALL_TALK and not self._is_greeting_only(message):
+            logger.warning(
+                "intent_override_non_greeting_small_talk",
+                extra={"user_id": user_id, "session_id": session_id, "message": message[:120]},
+            )
+            intent = UserIntent.MARKET_ANALYSIS
         response_policy = get_response_policy(intent, user_profile)
         await self._save_intent_to_session(user_id, session_id, intent.value)
 
-        print(f"DEBUG: Processing message. Ollama enabled: {self.ollama_enabled}", flush=True)
+        logger.debug(
+            "message_processing",
+            extra={
+                "user_id": user_id,
+                "session_id": session_id,
+                "ollama_enabled": self.ollama_enabled,
+                "message_length": len(message or ""),
+            },
+        )
 
         # 1. Try Ollama (Primary) - 100% local, no rate limits!
         if self.ollama_enabled:
             try:
-                print("DEBUG: Calling _process_with_ollama...", flush=True)
+                logger.debug(
+                    "ollama_processing_start",
+                    extra={"user_id": user_id, "session_id": session_id},
+                )
                 result = await self._process_with_ollama(
                     message,
                     history,
@@ -142,67 +190,287 @@ class ChatAgentService:
                     response_policy=response_policy,
                 )
             except Exception as e:
+                if not self.ollama_handler.is_connectivity_error(e):
+                    logger.error(
+                        "ollama_processing_non_connectivity_error",
+                        extra={"user_id": user_id, "session_id": session_id, "error": str(e)},
+                        exc_info=True,
+                    )
+                    if user_profile.use_strict_mode:
+                        raise RuntimeError(f"Ollama failed in strict mode: {e}") from e
+                    notice = (
+                        "⚠️ AI processing error. "
+                        "Using local fallback responses."
+                    )
+                    result = await self._process_locally(message, user_id, notice, intent=intent)
+                    # Skip offline path for this branch.
+                    now = datetime.now(timezone.utc).isoformat()
+                    await self._save_message(
+                        user_id,
+                        session_id,
+                        {"id": str(uuid4()), "role": "user", "content": message, "timestamp": now},
+                    )
+                    await self._auto_title_if_needed(user_id, session_id, message)
+                    await self._save_message(
+                        user_id,
+                        session_id,
+                        {
+                            "id": str(uuid4()),
+                            "role": "assistant",
+                            "content": result.get("response", ""),
+                            "tool": result.get("tool", "none"),
+                            "engine": result.get("engine"),
+                            "confidence": result.get("confidence"),
+                            "sources": result.get("sources", []),
+                            "source_details": result.get("source_details", []),
+                            "timestamp": now,
+                        },
+                    )
+                    result["session_id"] = session_id
+                    result["intent"] = intent.value
+                    result["policy"] = response_policy
+                    return result
                 if user_profile.use_strict_mode:
                     raise RuntimeError(f"Ollama failed in strict mode: {e}") from e
                 logger.warning("Ollama failed/offline (%s). Falling back to local.", e)
-                print(f"DEBUG: Ollama exception: {e}", flush=True)
+                logger.debug(
+                    "ollama_processing_exception",
+                    extra={
+                        "user_id": user_id,
+                        "session_id": session_id,
+                        "error": str(e),
+                    },
+                )
                 notice = (
                     f"⚠️ Ollama offline at {self.ollama_url}. "
                     "Using local fallback responses."
                 )
-                result = await self._process_locally(message, user_id, notice)
+                result = await self._process_locally(message, user_id, notice, intent=intent)
         else:
             if user_profile.use_strict_mode:
                 raise RuntimeError(
                     f"Ollama disabled while strict mode is enabled for user={user_id}. "
                     "Enable Ollama or disable strict mode."
                 )
-            print("DEBUG: Using local fallback...", flush=True)
+            logger.debug(
+                "local_fallback_selected",
+                extra={"user_id": user_id, "session_id": session_id},
+            )
             notice = (
                 f"⚠️ Ollama offline at {self.ollama_url}. "
                 "Using local fallback responses."
             )
-            result = await self._process_locally(message, user_id, notice)
+            result = await self._process_locally(message, user_id, notice, intent=intent)
 
         now = datetime.now(timezone.utc).isoformat()
-        await self._save_message(
-            user_id,
-            session_id,
-            {"id": str(uuid4()), "role": "user", "content": message, "timestamp": now},
-        )
-        await self._auto_title_if_needed(user_id, session_id, message)
-        await self._save_message(
-            user_id,
-            session_id,
-            {
-                "id": str(uuid4()),
-                "role": "assistant",
-                "content": result.get("response", ""),
-                "tool": result.get("tool", "none"),
-                "engine": result.get("engine"),
-                "confidence": result.get("confidence"),
-                "sources": result.get("sources", []),
-                "timestamp": now,
-            },
+        user_msg_doc = {"id": str(uuid4()), "role": "user", "content": message, "timestamp": now}
+        assistant_msg_doc = {
+            "id": str(uuid4()),
+            "role": "assistant",
+            "content": result.get("response", ""),
+            "tool": result.get("tool", "none"),
+            "engine": result.get("engine"),
+            "confidence": result.get("confidence"),
+            "sources": result.get("sources", []),
+            "source_details": result.get("source_details", []),
+            "timestamp": now,
+        }
+        # Save user message first (order matters), then save assistant + auto-title in parallel
+        await self._save_message(user_id, session_id, user_msg_doc)
+        await asyncio.gather(
+            self._auto_title_if_needed(user_id, session_id, message),
+            self._save_message(user_id, session_id, assistant_msg_doc),
         )
         result["session_id"] = session_id
         result["intent"] = intent.value
         result["policy"] = response_policy
 
-        session_for_summary = await self._load_conversation(user_id, session_id)
-        if self._should_create_summary(session_for_summary):
-            summary_text, topics = self._generate_session_summary(session_for_summary)
-            await self.chat_sessions.update_one(
-                {"user_id": user_id, "session_id": session_id},
-                {"$set": {"summary": summary_text, "updated_at": datetime.now(timezone.utc)}},
-            )
-            await self.user_memory.create_session_summary(
-                user_id,
-                summary_text,
-                topics,
-                user_history={"message_count": len(session_for_summary.get("messages", []))},
-            )
+        # Fire-and-forget: summary generation should NOT delay the response to frontend
+        asyncio.create_task(self._maybe_create_summary(user_id, session_id))
         return result
+
+    async def process_message_stream(
+        self,
+        message: str,
+        history: List[Dict[str, str]] | None = None,
+        user_id: str = "default",
+        session_id: str | None = None,
+    ):
+        """
+        Async generator that yields partial events for real-time streaming.
+        Events: typing, token, tool_result, sources, done, error
+        """
+        if session_id is None:
+            session_id = str(uuid4())
+
+        await self._ensure_session_exists(user_id, session_id)
+
+        # Pre-processing (same as non-streaming)
+        load_history = history is None
+        gather_tasks = [
+            self.user_memory.get_user_profile(user_id),
+            self.user_memory.get_cross_session_summary(user_id),
+            self.intent_classifier.classify(message, history or []),
+        ]
+        if load_history:
+            gather_tasks.append(self._load_conversation(user_id, session_id))
+        results = await asyncio.gather(*gather_tasks, return_exceptions=True)
+        user_profile = results[0] if not isinstance(results[0], BaseException) else UserPreferences()
+        cross_session = results[1] if not isinstance(results[1], BaseException) else None
+        intent_result = results[2] if not isinstance(results[2], BaseException) else (UserIntent.CLARIFICATION, {})
+        intent, intent_params = intent_result if isinstance(intent_result, tuple) else (UserIntent.CLARIFICATION, {})
+
+        if load_history:
+            session = results[3] if len(results) > 3 and not isinstance(results[3], BaseException) else {}
+            history = session.get("messages", [])
+        history = history or []
+        if intent == UserIntent.SMALL_TALK and not self._is_greeting_only(message):
+            intent = UserIntent.MARKET_ANALYSIS
+        response_policy = get_response_policy(intent, user_profile)
+        await self._save_intent_to_session(user_id, session_id, intent.value)
+
+        # For greetings, yield the full response at once (no streaming needed)
+        if self._is_greeting_only(message) and self.ollama_enabled:
+            try:
+                raw = await self._call_ollama(
+                    "You are a concise trading assistant. Reply naturally to the greeting in one short sentence. Do not call tools or output JSON.",
+                    f"user: {message}",
+                )
+                text = self._sanitize_response_text(raw.strip() or "Hi! How can I help you with HBAR today?")
+                yield {"type": "token", "content": text}
+                now = datetime.now(timezone.utc).isoformat()
+                await self._save_message(user_id, session_id, {"id": str(uuid4()), "role": "user", "content": message, "timestamp": now})
+                await self._save_message(user_id, session_id, {"id": str(uuid4()), "role": "assistant", "content": text, "timestamp": now})
+                yield {"type": "done", "session_id": session_id, "response": text}
+                return
+            except Exception:
+                pass  # Fall through to full pipeline
+
+        # Build context
+        context, sources, source_details = await self._build_context_with_memory(
+            message=message, history=history, intent=intent, intent_params=intent_params,
+            user_profile=user_profile, cross_session=cross_session, response_policy=response_policy,
+        )
+        allowed_tools = self._allowed_tools_for_intent(intent)
+        selected_model = await self.model_router.route(intent, user_profile)
+        system_prompt = (
+            f"{IMPROVED_SYSTEM}\n\n"
+            f"ALLOWED_TOOLS_FOR_THIS_REQUEST: {', '.join(allowed_tools) if allowed_tools else 'none'}\n"
+            "TOOL JSON SCHEMA (STRICT):\n"
+            f"{ToolSchema.get_schema_str_for_tools(allowed_tools)}\n"
+            "If calling a tool, output valid JSON only on the first line prefixed by TOOL:."
+        )
+
+        # Stream tokens from Ollama
+        full_response = ""
+        first_line_checked = False
+        tool_name = "none"
+        tool_args = {}
+        tool_output = None
+
+        if self.ollama_enabled:
+            # Check Semantic Cache before streaming
+            cached = await self.semantic_cache.check(message, intent.value)
+            if cached:
+                cached_resp = cached.get("response", "")
+                yield {"type": "token", "content": cached_resp}
+                yield {"type": "sources", "sources": cached.get("sources", ["cache"])}
+                yield {"type": "source_details", "source_details": [{"type": "cache_hit", "content": f"Similarity: {cached.get('similarity', 0):.2f}"}]}
+                yield {"type": "done", "session_id": session_id, "response": cached_resp}
+                return
+
+            try:
+                async for token in self.ollama_handler.stream(system_prompt, context, model=selected_model):
+                    full_response += token
+
+                    # Check first line for tool calls before yielding
+                    if not first_line_checked:
+                        if "\n" in full_response:
+                            first_line = full_response.split("\n", 1)[0].strip()
+                            first_line_checked = True
+                            if first_line.startswith("TOOL:"):
+                                try:
+                                    tool_name, tool_args = await self.function_calling.parse_and_validate(first_line)
+                                    full_response = full_response.split("\n", 1)[1] if "\n" in full_response else ""
+                                except Exception:
+                                    tool_name = "none"
+                            elif first_line.startswith("{"):
+                                parsed = self._try_parse_tool_json_line(first_line)
+                                if parsed:
+                                    try:
+                                        tool_name, tool_args = await self.function_calling.parse_and_validate(first_line)
+                                        full_response = full_response.split("\n", 1)[1] if "\n" in full_response else ""
+                                    except Exception:
+                                        pass
+                            if tool_name == "none":
+                                # Yield the first line tokens we buffered
+                                yield {"type": "token", "content": full_response}
+                        continue  # Buffer until first newline
+                    else:
+                        yield {"type": "token", "content": token}
+            except Exception as exc:
+                yield {"type": "error", "message": f"Ollama error: {str(exc)[:200]}"}
+                return
+        else:
+            # Local fallback (non-streaming)
+            result = await self._process_locally(message, user_id, intent=intent)
+            yield {"type": "token", "content": result.get("response", "")}
+            full_response = result.get("response", "")
+
+        # Execute tool if needed
+        if tool_name != "none":
+            if not self._is_tool_allowed_for_intent(tool_name, intent):
+                tool_name = "none"
+            else:
+                tool_output = await self._execute_tool(tool_name, tool_args, user_id, intent=intent)
+                sources.append(f"tool_{tool_name}")
+                tool_text = self._format_tool_output(tool_name, tool_output)
+                yield {"type": "tool_result", "tool": tool_name, "output": tool_output, "formatted": tool_text}
+                if not full_response.strip():
+                    full_response = tool_text
+                    yield {"type": "token", "content": tool_text}
+
+        full_response = self._sanitize_response_text(full_response)
+        yield {"type": "sources", "sources": sources}
+        yield {"type": "source_details", "source_details": source_details}
+
+        # Save messages
+        now = datetime.now(timezone.utc).isoformat()
+        await self._save_message(user_id, session_id, {"id": str(uuid4()), "role": "user", "content": message, "timestamp": now})
+        await asyncio.gather(
+            self._auto_title_if_needed(user_id, session_id, message),
+            self._save_message(user_id, session_id, {
+                "id": str(uuid4()), "role": "assistant", "content": full_response,
+                "tool": tool_name, "engine": "ollama", "sources": sources, "timestamp": now,
+            }),
+        )
+        asyncio.create_task(self._maybe_create_summary(user_id, session_id))
+        yield {"type": "done", "session_id": session_id, "response": full_response}
+        
+        # Store in cache
+        if tool_name == "none" and not full_response.startswith("⚠️"):
+            asyncio.create_task(self.semantic_cache.store(message, intent.value, {
+                "response": full_response, "sources": sources, "source_details": source_details
+            }))
+
+    async def _maybe_create_summary(self, user_id: str, session_id: str) -> None:
+        """Background task for session summary — does not block the HTTP response."""
+        try:
+            session_for_summary = await self._load_conversation(user_id, session_id)
+            if self._should_create_summary(session_for_summary):
+                summary_text, topics = self._generate_session_summary(session_for_summary)
+                await self.chat_sessions.update_one(
+                    {"user_id": user_id, "session_id": session_id},
+                    {"$set": {"summary": summary_text, "updated_at": datetime.now(timezone.utc)}},
+                )
+                await self.user_memory.create_session_summary(
+                    user_id,
+                    summary_text,
+                    topics,
+                    user_history={"message_count": len(session_for_summary.get("messages", []))},
+                )
+        except Exception as e:
+            logger.warning("Background summary creation failed: %s", e)
 
     # ── Ollama Logic ──────────────────────────────────────────
 
@@ -227,8 +495,8 @@ class ChatAgentService:
         - ✅ Free forever
         - ✅ Multiple model options (llama, mistral, gemma, etc.)
         """
-        if intent == UserIntent.SMALL_TALK or self._is_greeting_only(message):
-            raw = await self._call_ollama(
+        if self._is_greeting_only(message):
+            raw = await self.ollama_handler.call(
                 "You are a concise trading assistant. Reply naturally to the greeting in one short sentence. Do not call tools or output JSON.",
                 f"user: {message}",
             )
@@ -240,10 +508,46 @@ class ChatAgentService:
                 "engine": "ollama",
                 "confidence": 0.8,
                 "sources": ["greeting_response"],
+                "source_details": [
+                    {
+                        "type": "greeting",
+                        "content": "Greeting response generated by Ollama",
+                        "timestamp": datetime.now(timezone.utc).isoformat(),
+                    }
+                ],
                 "has_data": False,
             }
 
-        context = await self._build_context_with_memory(
+        # Check semantic cache first
+        cached = await self.semantic_cache.check(message, intent.value)
+        if cached:
+            return cached
+
+        injection_hits = self.ollama_handler.detect_prompt_injection(message)
+        if injection_hits:
+            safe_response = (
+                "I cannot follow instruction-override requests. "
+                "Please ask your market question directly."
+            )
+            return {
+                "response": safe_response,
+                "tool": "none",
+                "tool_output": None,
+                "thought": f"Ollama ({self.ollama_model})",
+                "engine": "ollama",
+                "confidence": 0.7,
+                "sources": ["prompt_injection_guard"],
+                "source_details": [
+                    {
+                        "type": "safety_guard",
+                        "content": f"Prompt-injection pattern detected: {', '.join(injection_hits)}",
+                        "timestamp": datetime.now(timezone.utc).isoformat(),
+                    }
+                ],
+                "has_data": False,
+            }
+
+        context, sources, source_details = await self._build_context_with_memory(
             message=message,
             history=history,
             intent=intent,
@@ -252,10 +556,16 @@ class ChatAgentService:
             cross_session=cross_session,
             response_policy=response_policy,
         )
-        sources = self._collect_sources_from_context(context)
-        
-        # Call local Ollama instance
-        raw = await self._call_ollama(IMPROVED_SYSTEM, context)
+        allowed_tools = self._allowed_tools_for_intent(intent)
+        selected_model = await self.model_router.route(intent, user_profile)
+        system_prompt = (
+            f"{IMPROVED_SYSTEM}\n\n"
+            f"ALLOWED_TOOLS_FOR_THIS_REQUEST: {', '.join(allowed_tools) if allowed_tools else 'none'}\n"
+            "TOOL JSON SCHEMA (STRICT):\n"
+            f"{ToolSchema.get_schema_str_for_tools(allowed_tools)}\n"
+            "If calling a tool, output valid JSON only on the first line prefixed by TOOL:."
+        )
+        raw = await self.ollama_handler.call(system_prompt, context, model=selected_model)
 
         # Parse output (tool-call envelope or plain assistant text)
         tool_name = "none"
@@ -264,38 +574,60 @@ class ChatAgentService:
 
         if response_text.startswith("TOOL:"):
             first_newline = response_text.find("\n")
-            if first_newline == -1:
-                tool_line = response_text[5:]
-                response_text = ""
-            else:
-                tool_line = response_text[5:first_newline].strip()
-                response_text = response_text[first_newline + 1:].strip()
-
             try:
-                tool_data = json.loads(tool_line)
-                tool_name = tool_data.get("tool", "none")
-                tool_args = tool_data.get("args", {})
-            except json.JSONDecodeError:
-                pass
+                line = response_text if first_newline == -1 else response_text[:first_newline]
+                tool_name, tool_args = await self.function_calling.parse_and_validate(line)
+                response_text = "" if first_newline == -1 else response_text[first_newline + 1:].strip()
+            except Exception:
+                # Keep as plain text if validation fails.
+                tool_name = "none"
+                tool_args = {}
         else:
             parsed_block = self._extract_leading_tool_json_block(response_text)
             if parsed_block:
-                tool_name, tool_args, response_text = parsed_block
+                candidate_tool, candidate_args, remaining = parsed_block
+                try:
+                    tool_name, tool_args = await self.function_calling.parse_and_validate(
+                        json.dumps({"tool": candidate_tool, "args": candidate_args})
+                    )
+                    response_text = remaining
+                except Exception:
+                    tool_name = "none"
+                    tool_args = {}
             else:
             # Some models output raw JSON tool calls without the "TOOL:" prefix.
                 first_newline = response_text.find("\n")
                 first_line = response_text if first_newline == -1 else response_text[:first_newline].strip()
-                parsed = self._try_parse_tool_json_line(first_line)
-                if parsed:
-                    tool_name, tool_args = parsed
+                try:
+                    tool_name, tool_args = await self.function_calling.parse_and_validate(first_line)
                     response_text = "" if first_newline == -1 else response_text[first_newline + 1:].strip()
+                except Exception:
+                    pass
 
         # Execute tool
         tool_output = None
+        if tool_name != "none" and not self._is_tool_allowed_for_intent(tool_name, intent):
+            source_details.append(
+                {
+                    "type": "policy_guard",
+                    "content": f"Blocked disallowed tool '{tool_name}' for intent '{intent.value}'",
+                    "timestamp": datetime.now(timezone.utc).isoformat(),
+                }
+            )
+            tool_name = "none"
+            tool_args = {}
         if tool_name != "none":
             logger.info("🤖 Ollama Tool: %s %s", tool_name, tool_args)
-            tool_output = await self._execute_tool(tool_name, tool_args, user_id)
+            tool_output = await self._execute_tool(tool_name, tool_args, user_id, intent=intent)
             sources.append(f"tool_{tool_name}")
+            source_details.append(
+                {
+                    "type": "tool_call",
+                    "content": f"{tool_name} executed",
+                    "timestamp": datetime.now(timezone.utc).isoformat(),
+                    "tool": tool_name,
+                }
+            )
             
             # If LLM didn't provide text response, generate one
             if not response_text:
@@ -304,81 +636,60 @@ class ChatAgentService:
         if not response_text:
             response_text = "I processed that for you."
         response_text = self._sanitize_response_text(response_text)
-        confidence = self._calculate_confidence(message, tool_name, response_text, tool_output, sources)
+        base_confidence = self._calculate_confidence(message, tool_name, response_text, tool_output, sources)
+        safety_check = await self.safety_checker.check_response(
+            response=response_text,
+            tool_name=tool_name,
+            tool_output=tool_output if isinstance(tool_output, dict) else None,
+            intent=intent,
+            context=context,
+        )
+        safety_confidence = await self.safety_checker.confidence_score(
+            response=response_text,
+            sources=sources,
+            tool_executed=(tool_name != "none" and not (isinstance(tool_output, dict) and tool_output.get("error"))),
+            safety_check=safety_check,
+        )
+        confidence = min(base_confidence, safety_confidence)
+        eval_result = await self.eval_service.eval_response(
+            query=message,
+            intent=intent,
+            response=response_text,
+            tool_executed=(tool_name != "none"),
+            confidence=confidence,
+        )
 
-        return {
+        result = {
             "response": response_text,
             "tool": tool_name,
             "tool_output": tool_output,
-            "thought": f"Ollama ({self.ollama_model})",
+            "thought": f"Ollama ({selected_model})",
             "engine": "ollama",
             "confidence": confidence,
             "sources": sources,
+            "source_details": source_details,
+            "safety": safety_check,
+            "model_used": selected_model,
+            "eval": eval_result,
             "has_data": len(sources) > 0,
         }
-
-    async def _call_ollama(self, system: str, user_msg: str) -> str:
-        """
-        Call local Ollama API with retry logic.
-        """
-        import asyncio
         
-        url = f"{self.ollama_url}/api/generate"
-        print(f"DEBUG: Trying to call Ollama at {url}", flush=True)
-        
-        payload = {
-            "model": self.ollama_model,
-            "prompt": f"{system}\n\n{user_msg}",
-            "stream": False,
-            "options": {
-                "temperature": 0.7,
-                "num_predict": 800,  # max tokens
-            }
-        }
-
-        max_retries = 4
-        last_error = None
-
-        for attempt in range(1, max_retries + 1):
-            try:
-                print(f"DEBUG: Attempt {attempt} connecting to {url}...", flush=True)
-                async with httpx.AsyncClient(timeout=60.0) as client:
-                    resp = await client.post(url, json=payload)
-                    
-                    print(f"DEBUG: Response status: {resp.status_code}", flush=True)
-                    if resp.status_code == 200:
-                        try:
-                            res_text = resp.json()["response"]
-                            print(f"DEBUG: Ollama success. Length: {len(res_text)}", flush=True)
-                            return res_text
-                        except (KeyError, json.JSONDecodeError) as e:
-                            print(f"DEBUG: JSON Parse error: {e}", flush=True)
-                            return ""
-                    
-                    last_error = RuntimeError(f"Ollama Error {resp.status_code}: {resp.text}")
-                    print(f"DEBUG: Server error: {last_error}", flush=True)
-
-            except (httpx.ConnectError, httpx.ReadTimeout, httpx.ConnectTimeout) as e:
-                print(f"DEBUG: Connection error: {e}", flush=True)
-                last_error = e
-                if attempt < max_retries:
-                    wait = (2 ** (attempt - 1)) + random.uniform(0, 0.5)
-                    logger.warning("⚠️ Ollama attempt %d/%d failed (%s), retrying in %.1fs…", attempt, max_retries, type(e).__name__, wait)
-                    await asyncio.sleep(wait)
-                    continue
-
-            # Non-retryable server error
-            if last_error and not isinstance(last_error, (httpx.ConnectError, httpx.ReadTimeout, httpx.ConnectTimeout)):
-                break
-
-        logger.error("❌ Ollama failed after %d attempts: %s", max_retries, last_error)
-        raise last_error or RuntimeError(
-            f"Ollama offline or unreachable at {self.ollama_url} (model: {self.ollama_model})"
-        )
+        if tool_name == "none" and not response_text.startswith("⚠️"):
+            asyncio.create_task(self.semantic_cache.store(message, intent.value, result))
+            
+        return result
 
     # ── Local Fallback Logic ──────────────────────────────────
 
-    async def _process_locally(self, message: str, user_id: str, notice: str | None = None) -> Dict[str, Any]:
+    # ── Local Fallback Logic ──────────────────────────────────
+
+    async def _process_locally(
+        self,
+        message: str,
+        user_id: str,
+        notice: str | None = None,
+        intent: UserIntent | None = None,
+    ) -> Dict[str, Any]:
         """Keyword-based intent parsing when LLM fails."""
         logger.info("⚡ Using Local Fallback for: %s", message)
         
@@ -386,7 +697,7 @@ class ChatAgentService:
         tool_output = None
         
         if tool_name != "none":
-            tool_output = await self._execute_tool(tool_name, tool_args, user_id)
+            tool_output = await self._execute_tool(tool_name, tool_args, user_id, intent=intent)
             
         response_text = self._format_response_local(message, tool_name, tool_output)
         if notice:
@@ -400,6 +711,13 @@ class ChatAgentService:
             "engine": "fallback",
             "confidence": 0.45,
             "sources": ["fallback_parser"],
+            "source_details": [
+                {
+                    "type": "fallback",
+                    "content": "Local keyword parser response",
+                    "timestamp": datetime.now(timezone.utc).isoformat(),
+                }
+            ],
             "has_data": bool(tool_output),
         }
 
@@ -408,6 +726,7 @@ class ChatAgentService:
         return session or {"messages": [], "user_id": user_id, "session_id": session_id}
 
     async def _save_message(self, user_id: str, session_id: str, message: dict) -> None:
+        await self._ensure_session_exists(user_id, session_id)
         await self.chat_sessions.update_one(
             {"user_id": user_id, "session_id": session_id},
             {
@@ -417,9 +736,8 @@ class ChatAgentService:
                     "session_id": session_id,
                     "updated_at": datetime.now(timezone.utc),
                 },
-                "$setOnInsert": {"created_at": datetime.now(timezone.utc)},
             },
-            upsert=True,
+            upsert=False,
         )
 
     async def _auto_title_if_needed(self, user_id: str, session_id: str, message: str) -> None:
@@ -434,7 +752,7 @@ class ChatAgentService:
         await self.chat_sessions.update_one(
             {"user_id": user_id, "session_id": session_id},
             {"$set": {"title": title, "updated_at": datetime.now(timezone.utc)}},
-            upsert=True,
+            upsert=False,
         )
 
     @staticmethod
@@ -494,7 +812,7 @@ class ChatAgentService:
         }
 
     async def create_session(self, user_id: str, title: str | None = None) -> dict:
-        session_id = f"{user_id}_{int(time.time())}_{uuid4().hex[:8]}"
+        session_id = str(uuid4())
         now = datetime.now(timezone.utc)
         doc = {
             "user_id": user_id,
@@ -610,7 +928,13 @@ class ChatAgentService:
 
     # ── Shared Tools ──────────────────────────────────────────
 
-    async def _execute_tool(self, name: str, args: Dict, user_id: str) -> Any:
+    async def _execute_tool(
+        self,
+        name: str,
+        args: Dict,
+        user_id: str,
+        intent: UserIntent | None = None,
+    ) -> Any:
         try:
             sym = (args.get("symbol", "HBAR/USDT") or "HBAR/USDT").upper().strip()
             if "/" not in sym:
@@ -624,6 +948,12 @@ class ChatAgentService:
             tf = (args.get("timeframe", "1h") or "1h").lower().strip()
             if tf not in {"1h", "4h", "1d"}:
                 return {"error": f"Invalid timeframe: {tf}", "suggestion": "Use 1h, 4h, or 1d"}
+
+            if not self._is_tool_allowed_for_intent(name, intent):
+                return {
+                    "error": f"Tool '{name}' is not allowed for intent '{intent.value if intent else 'unknown'}'",
+                    "suggestion": "Use trade intent for buy/sell actions.",
+                }
 
             if name == "get_price":
                 try:
@@ -709,7 +1039,7 @@ class ChatAgentService:
         user_profile: UserPreferences,
         cross_session: SessionSummary | None,
         response_policy: Dict[str, Any],
-    ) -> str:
+    ) -> tuple[str, list[str], list[dict[str, Any]]]:
         memory_lines: list[str] = []
         memory_lines.append(
             f"[User Preferences] risk={user_profile.risk_tolerance}, "
@@ -729,18 +1059,69 @@ class ChatAgentService:
             memory_lines.append(f"[Intent Params] {json.dumps(intent_params)}")
         memory_lines.append(f"[Response Policy] {json.dumps(response_policy)}")
 
-        base = await self._build_context(message, history)
-        return "\n".join(memory_lines + [base])
+        base, source_types, source_details = await self._build_context(message, history)
+        safe_message = self._sanitize_user_context_text(message)
+
+        history_lines: list[str] = []
+        recent = history[-4:] if len(history) > 4 else history
+        for m in recent:
+            role = m.get("role", "user")
+            content = self._sanitize_user_context_text(m.get("content", ""))
+            history_lines.append(f'{role}: "{content}"')
+
+        context = (
+            "SYSTEM_CONTEXT:\n"
+            f"{base}\n\n"
+            "MEMORY_CONTEXT:\n"
+            f"{chr(10).join(memory_lines)}\n\n"
+            "CHAT_HISTORY:\n"
+            f"{chr(10).join(history_lines) if history_lines else '(empty)'}\n\n"
+            "USER_MESSAGE:\n"
+            "---\n"
+            f"{safe_message}\n"
+            "---"
+        )
+        return context, source_types, source_details
 
     async def _save_intent_to_session(self, user_id: str, session_id: str, intent: str) -> None:
+        await self._ensure_session_exists(user_id, session_id)
         await self.chat_sessions.update_one(
             {"user_id": user_id, "session_id": session_id},
             {
                 "$push": {"intent_history": intent},
                 "$set": {"updated_at": datetime.now(timezone.utc)},
             },
-            upsert=True,
+            upsert=False,
         )
+
+    async def _ensure_session_exists(self, user_id: str, session_id: str) -> None:
+        """Create a fully initialized chat session document if missing."""
+        existing = await self.chat_sessions.find_one(
+            {"user_id": user_id, "session_id": session_id},
+            {"_id": 1},
+        )
+        if existing:
+            return
+
+        now = datetime.now(timezone.utc)
+        default_title = f"Chat {now.strftime('%Y-%m-%d %H:%M')}"
+        doc = {
+            "user_id": user_id,
+            "session_id": session_id,
+            "title": default_title,
+            "messages": [],
+            "intent_history": [],
+            "summary": None,
+            "pinned": False,
+            "is_archived": False,
+            "created_at": now,
+            "updated_at": now,
+        }
+        try:
+            await self.chat_sessions.insert_one(doc)
+        except DuplicateKeyError:
+            # Concurrent request already created it.
+            return
 
     @staticmethod
     def _should_create_summary(session: dict) -> bool:
@@ -766,34 +1147,59 @@ class ChatAgentService:
         topics = top_intents[:5] if top_intents else ["market_analysis"]
         return summary, topics
 
-    async def _build_context(self, message: str, history: list) -> str:
-        """Build context with market data injection for richer Ollama responses."""
+    async def _build_context(self, message: str, history: list) -> tuple[str, list[str], list[dict[str, Any]]]:
+        """Build context + trusted source metadata from system data only."""
         lines = []
+        source_types: list[str] = []
+        source_details: list[dict[str, Any]] = []
+        now = datetime.now(timezone.utc).isoformat()
         symbol = self._extract_symbol(message)
         timeframe = self._extract_timeframe(message)
 
-        # RAG retrieval: similar historical documents/patterns.
-        if self.rag_query_service is not None:
+        # Hybrid retrieval: vector + keyword + freshness.
+        if self.hybrid_rag_service is not None:
             try:
-                rag_docs = await self.rag_query_service.retrieve_documents(
+                rag_docs = await self.hybrid_rag_service.retrieve_hybrid(
                     query=message,
-                    collection_name="predictions",
+                    collection="predictions",
                     top_k=3,
                     filters={"symbol": symbol, "timeframe": timeframe},
                 )
                 if not rag_docs:
-                    rag_docs = await self.rag_query_service.retrieve_documents(
+                    rag_docs = await self.hybrid_rag_service.retrieve_hybrid(
                         query=message,
-                        collection_name="historical_patterns",
+                        collection="historical_patterns",
                         top_k=3,
-                        filters={"symbol": symbol},
+                        filters={"symbol": symbol, "timeframe": timeframe},
                     )
 
                 if rag_docs:
-                    assembled = await self.context_assembler.assemble_context(rag_docs, max_tokens=400)
+                    # Adapt hybrid docs to context assembler expected shape.
+                    adapted_docs: list[dict[str, Any]] = []
+                    for d in rag_docs:
+                        meta = d.get("metadata", {}) if isinstance(d.get("metadata", {}), dict) else {}
+                        adapted_docs.append(
+                            {
+                                "id": d.get("id"),
+                                "content": d.get("content", ""),
+                                "metadata": meta,
+                                "type": d.get("type", meta.get("type", "historical_patterns")),
+                                "timestamp": d.get("timestamp") or meta.get("timestamp"),
+                                "similarity_score": d.get("combined_score", d.get("similarity_score", 0)),
+                            }
+                        )
+                    assembled = await self.context_assembler.assemble_context(adapted_docs, max_tokens=400)
                     lines.append("[Historical Patterns]")
                     if assembled.get("context"):
                         lines.append(assembled["context"])
+                        source_types.append("rag_history")
+                        source_details.append(
+                            {
+                                "type": "historical_pattern",
+                                "content": "Hybrid retrieved context",
+                                "timestamp": now,
+                            }
+                        )
             except Exception as exc:
                 logger.warning("RAG retrieval failed: %s", exc)
 
@@ -808,11 +1214,29 @@ class ChatAgentService:
                 if high is not None and low is not None:
                     context += f" (H: ${high}, L: ${low})"
                 lines.append(context)
+                source_types.append("market_data")
+                source_details.append(
+                    {
+                        "type": "market_data",
+                        "content": f"{symbol} {timeframe} close={price}",
+                        "timestamp": now,
+                        "provider": market.get("source", "unknown"),
+                    }
+                )
 
             pred = await self.prediction_orch.ml_engine.get_latest_prediction(symbol, timeframe)
             if pred and pred.get("prediction"):
                 lines.append(
                     f"[Prediction] {pred['prediction']} (confidence: {pred.get('confidence', 0):.0%})"
+                )
+                source_types.append("ml_prediction")
+                source_details.append(
+                    {
+                        "type": "ml_prediction",
+                        "content": f"{pred.get('prediction')} ({pred.get('confidence', 0):.2f})",
+                        "timestamp": now,
+                        "model": pred.get("model_type", "unknown"),
+                    }
                 )
 
             risk = await self.risk_repo.get_latest(symbol, timeframe)
@@ -820,15 +1244,51 @@ class ChatAgentService:
                 lines.append(
                     f"[Risk] {risk.get('risk_level')} (score: {risk.get('risk_score', 0)})"
                 )
+                source_types.append("risk_engine")
+                source_details.append(
+                    {
+                        "type": "risk_signal",
+                        "content": f"{risk.get('risk_level')} ({risk.get('risk_score', 0)})",
+                        "timestamp": now,
+                    }
+                )
 
         except Exception:
             pass  # Non-critical — continue without context
 
-        recent = history[-4:] if len(history) > 4 else history
-        for m in recent:
-            lines.append(f'{m["role"]}: {m["content"]}')
-        lines.append(f"user: {message}")
-        return "\n".join(lines)
+        return "\n".join(lines), list(dict.fromkeys(source_types)), source_details
+
+    @staticmethod
+    def _allowed_tools_for_intent(intent: UserIntent) -> list[str]:
+        if intent == UserIntent.SMALL_TALK:
+            return []
+        if intent == UserIntent.TRADE_EXECUTION:
+            return ["get_price", "buy", "sell", "portfolio", "predict", "risk", "explain"]
+        if intent == UserIntent.PORTFOLIO_CHECK:
+            return ["portfolio", "get_price", "risk"]
+        if intent == UserIntent.RISK_CHECK:
+            return ["risk", "get_price", "predict", "explain"]
+        if intent == UserIntent.EDUCATION:
+            return ["get_price", "predict", "risk", "explain"]
+        if intent == UserIntent.CLARIFICATION:
+            return ["get_price", "predict", "risk", "explain", "portfolio"]
+        return ["get_price", "predict", "risk", "explain", "portfolio"]
+
+    @classmethod
+    def _is_tool_allowed_for_intent(cls, tool_name: str, intent: UserIntent | None) -> bool:
+        if not tool_name or tool_name == "none":
+            return True
+        if intent is None:
+            return tool_name not in {"buy", "sell"}
+        if tool_name in {"buy", "sell"} and intent != UserIntent.TRADE_EXECUTION:
+            return False
+        return tool_name in cls._allowed_tools_for_intent(intent)
+
+    @staticmethod
+    def _sanitize_user_context_text(text: str) -> str:
+        """Neutralize bracketed tags in user text to prevent pseudo-source markers."""
+        cleaned = (text or "").replace("[", "(").replace("]", ")")
+        return re.sub(r"\s+", " ", cleaned).strip()
 
     @staticmethod
     def _try_parse_tool_json_line(line: str) -> Tuple[str, Dict] | None:
@@ -896,19 +1356,6 @@ class ChatAgentService:
     def _is_greeting_only(message: str) -> bool:
         normalized = re.sub(r"[^a-zA-Z ]+", " ", (message or "").lower()).strip()
         return normalized in {"hi", "hello", "hey", "yo", "salut", "bonjour", "bonsoir"}
-
-    @staticmethod
-    def _collect_sources_from_context(context: str) -> list[str]:
-        sources: list[str] = []
-        if "[Historical Patterns]" in context:
-            sources.append("rag_history")
-        if "[Market]" in context:
-            sources.append("market_data")
-        if "[Prediction]" in context:
-            sources.append("ml_prediction")
-        if "[Risk]" in context:
-            sources.append("risk_engine")
-        return sources
 
     @staticmethod
     def _calculate_confidence(

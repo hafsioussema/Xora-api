@@ -83,14 +83,23 @@ async def _collect_compute_predict_explain_risk_alert():
             logger.info("pipeline_step", step=6, action="check_alerts", symbol=symbol)
             await alert_orch.check_and_broadcast(symbol, "1h")
 
-            logger.info("pipeline_step", step=7, action="rag_ingestion", symbol=symbol)
-            ingestion_service = RAGIngestionService(
-                db=db,
-                vector_store=VectorStoreService(),
-                embedding_service=EmbeddingService(),
-            )
-            ingestion_summary = await ingestion_service.ingest_all(limit_per_collection=1000)
-            logger.info("RAG ingestion completed", **ingestion_summary)
+            if settings.scheduler_rag_ingestion_enabled:
+                logger.info("pipeline_step", step=7, action="rag_ingestion", symbol=symbol)
+                ingestion_service = RAGIngestionService(
+                    db=db,
+                    vector_store=VectorStoreService(),
+                    embedding_service=EmbeddingService(),
+                )
+                ingestion_summary = await ingestion_service.ingest_all(limit_per_collection=1000)
+                logger.info("RAG ingestion completed", **ingestion_summary)
+            else:
+                logger.info(
+                    "pipeline_step_skipped",
+                    step=7,
+                    action="rag_ingestion",
+                    symbol=symbol,
+                    reason="scheduler_rag_ingestion_enabled=false",
+                )
 
             logger.info("pipeline_completed", symbol=symbol)
 

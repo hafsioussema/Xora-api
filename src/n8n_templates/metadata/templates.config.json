@@ -1051,6 +1051,11 @@
                                 "type": "text",
                                 "placeholder": "/help"
                             },
+                            "description": {
+                                "label": "Description",
+                                "type": "text",
+                                "placeholder": "What this command does"
+                            },
                             "response": {
                                 "label": "Response",
                                 "type": "textarea",
@@ -1062,10 +1067,12 @@
                         "default": [
                             {
                                 "command": "/help",
+                                "description": "Show available commands",
                                 "response": "Available commands: /help, /info, /contact"
                             },
                             {
                                 "command": "/info",
+                                "description": "About this bot",
                                 "response": "I am a Discord bot created with PromptChain."
                             }
                         ]

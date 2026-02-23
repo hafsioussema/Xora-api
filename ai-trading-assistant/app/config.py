@@ -104,7 +104,7 @@ class Settings(BaseSettings):
 
     # ── Scheduler ────────────────────────────────────────────
     scheduler_enabled: bool = Field(default=True)
-    data_collection_interval_minutes: int = Field(default=5)
+    data_collection_interval_minutes: int = Field(default=15)
 
     model_config = {
         "env_file": str(Path(__file__).parent.parent.parent / ".env"),

@@ -3,6 +3,7 @@ FastAPI application factory.
 Wires up lifecycle hooks, middleware, exception handlers, and routers.
 """
 import logging
+import asyncio
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
@@ -33,6 +34,8 @@ from app.routers import (
     portfolio,
     streaming,
     chat,
+    sandbox,
+    strategies,
 )
 
 configure_logging(debug=settings.api_debug)
@@ -76,17 +79,21 @@ async def lifespan(application: FastAPI):
         logger.warning("Vector store initialization failed: %s", exc)
 
     # Initial RAG ingestion at startup so vector store isn't empty
+    # Run in background to prevent blocking API startup (which causes 5-minute Network Errors on frontend)
     if db is not None and application.state.vector_store is not None:
-        try:
-            ingestion = RAGIngestionService(
-                db=db,
-                vector_store=application.state.vector_store,
-                embedding_service=EmbeddingService(),
-            )
-            summary = await ingestion.ingest_all(limit_per_collection=500)
-            logger.info("Startup RAG ingestion completed", extra=summary)
-        except Exception as exc:
-            logger.warning("Startup RAG ingestion failed (non-fatal): %s", exc)
+        async def run_rag_ingestion():
+            try:
+                ingestion = RAGIngestionService(
+                    db=db,
+                    vector_store=application.state.vector_store,
+                    embedding_service=EmbeddingService(),
+                )
+                summary = await ingestion.ingest_all(limit_per_collection=500)
+                logger.info("Startup RAG ingestion completed", extra=summary)
+            except Exception as exc:
+                logger.warning("Startup RAG ingestion failed (non-fatal): %s", exc)
+        
+        asyncio.create_task(run_rag_ingestion())
 
     if is_connected():
         start_scheduler()
@@ -164,6 +171,8 @@ app.include_router(monitoring.router)
 app.include_router(portfolio.router)
 app.include_router(streaming.router)
 app.include_router(chat.router)
+app.include_router(sandbox.router)
+app.include_router(strategies.router)
 
 
 @app.get("/", tags=["Root"])

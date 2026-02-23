@@ -5,6 +5,8 @@ data collection -> feature engineering -> prediction -> explanation -> risk -> a
 """
 from datetime import datetime, timezone
 
+import asyncio
+
 import structlog
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.interval import IntervalTrigger
@@ -27,10 +29,45 @@ from app.services.vector_store import VectorStoreService
 logger = structlog.get_logger(__name__)
 
 scheduler = AsyncIOScheduler()
+_scheduler_vector_store: VectorStoreService | None = None
+_scheduler_embedding_service: EmbeddingService | None = None
+
+# ── Chat priority gate ───────────────────────────────────────
+# When chat is active, the scheduler defers heavy work.
+_chat_idle = asyncio.Event()
+_chat_idle.set()  # idle by default (scheduler may run)
+
+
+def pause_scheduler() -> None:
+    """Signal that a chat request is being processed — scheduler should wait."""
+    _chat_idle.clear()
+
+
+def resume_scheduler() -> None:
+    """Signal that chat processing finished — scheduler may proceed."""
+    _chat_idle.set()
+
+
+def _get_scheduler_rag_dependencies() -> tuple[VectorStoreService, EmbeddingService]:
+    """Reuse heavy RAG dependencies across scheduler runs."""
+    global _scheduler_vector_store, _scheduler_embedding_service
+    if _scheduler_vector_store is None:
+        _scheduler_vector_store = VectorStoreService()
+    if _scheduler_embedding_service is None:
+        _scheduler_embedding_service = EmbeddingService()
+    return _scheduler_vector_store, _scheduler_embedding_service
 
 
 async def _collect_compute_predict_explain_risk_alert():
     """Run full periodic pipeline."""
+    # Defer if a chat request is being processed (avoid CPU contention).
+    if not _chat_idle.is_set():
+        try:
+            await asyncio.wait_for(_chat_idle.wait(), timeout=60.0)
+        except asyncio.TimeoutError:
+            logger.info("scheduler_deferred_chat_active")
+            return
+
     try:
         db = get_database()
 
@@ -85,10 +122,11 @@ async def _collect_compute_predict_explain_risk_alert():
 
             if settings.scheduler_rag_ingestion_enabled:
                 logger.info("pipeline_step", step=7, action="rag_ingestion", symbol=symbol)
+                vector_store, embedding_service = _get_scheduler_rag_dependencies()
                 ingestion_service = RAGIngestionService(
                     db=db,
-                    vector_store=VectorStoreService(),
-                    embedding_service=EmbeddingService(),
+                    vector_store=vector_store,
+                    embedding_service=embedding_service,
                 )
                 ingestion_summary = await ingestion_service.ingest_all(limit_per_collection=1000)
                 logger.info("RAG ingestion completed", **ingestion_summary)

@@ -9,6 +9,11 @@ from typing import Any
 import structlog
 from chromadb import Client, PersistentClient
 from chromadb.config import Settings
+try:
+    from chromadb.errors import InvalidDimensionException
+except Exception:  # pragma: no cover - compatibility fallback
+    class InvalidDimensionException(Exception):
+        pass
 
 
 DEFAULT_COLLECTIONS = [
@@ -71,12 +76,27 @@ class VectorStoreService:
         embeddings = [d.get("embedding") for d in documents]
         metadatas = [d.get("metadata", {}) for d in documents]
 
-        collection.upsert(
-            ids=ids,
-            documents=docs,
-            embeddings=embeddings,
-            metadatas=metadatas,
-        )
+        try:
+            collection.upsert(
+                ids=ids,
+                documents=docs,
+                embeddings=embeddings,
+                metadatas=metadatas,
+            )
+        except InvalidDimensionException as exc:
+            # Self-heal when an old collection uses a different embedding dimension.
+            structlog.get_logger(__name__).warning(
+                "vector_store_dimension_mismatch",
+                collection=collection_name,
+                error=str(exc),
+            )
+            collection = await self.reset_collection(collection_name)
+            collection.upsert(
+                ids=ids,
+                documents=docs,
+                embeddings=embeddings,
+                metadatas=metadatas,
+            )
         structlog.get_logger(__name__).info(
             "vector_store_operation",
             operation="insert",
@@ -99,6 +119,7 @@ class VectorStoreService:
     ) -> dict[str, Any]:
         """Similarity search by embedding with optional metadata filter."""
         query_filter = filters if filters is not None else where
+        query_filter = self._normalize_where_filter(query_filter)
         collection = await self.create_collection(collection_name)
         result = collection.query(
             query_embeddings=[query_vector],
@@ -115,6 +136,33 @@ class VectorStoreService:
             k=k,
         )
         return result
+
+    @staticmethod
+    def _normalize_where_filter(query_filter: dict[str, Any] | None) -> dict[str, Any] | None:
+        """
+        Normalize plain metadata filters to Chroma's operator format.
+        Example:
+          {"symbol": "HBAR/USDT", "timeframe": "1h"}
+        becomes:
+          {"$and": [{"symbol": {"$eq": "HBAR/USDT"}}, {"timeframe": {"$eq": "1h"}}]}
+        """
+        if not query_filter or not isinstance(query_filter, dict):
+            return query_filter
+
+        # Already in operator form ($and/$or/etc).
+        if any(str(k).startswith("$") for k in query_filter.keys()):
+            return query_filter
+
+        clauses: list[dict[str, Any]] = []
+        for key, value in query_filter.items():
+            if isinstance(value, dict) and any(str(op).startswith("$") for op in value.keys()):
+                clauses.append({key: value})
+            else:
+                clauses.append({key: {"$eq": value}})
+
+        if len(clauses) == 1:
+            return clauses[0]
+        return {"$and": clauses}
 
     async def bootstrap_default_collections(self) -> None:
         for name in DEFAULT_COLLECTIONS:

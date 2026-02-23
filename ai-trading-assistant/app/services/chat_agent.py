@@ -38,46 +38,33 @@ from app.repositories.market_data_repo import MarketDataRepository
 from app.repositories.risk_signals_repo import RiskSignalsRepository
 from app.repositories.user_memory_repo import UserMemoryRepository
 from app.models.user_memory import SessionSummary, UserPreferences
+from app.tasks.scheduler import pause_scheduler, resume_scheduler
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
 from app.services.ollama_handler import OllamaHandler, PROMPT_INJECTION_PATTERNS
 from app.services.semantic_cache import SemanticCache
+from app.utils.performance_monitor import PerformanceMonitor
 
 logger = logging.getLogger(__name__)
 
 # ── Ollama Prompt ──────────────────────────────────────────
 
-IMPROVED_SYSTEM = """You are MarketMind, an AI trading copilot for HBAR/USDT on Hedera blockchain.
+IMPROVED_SYSTEM = """You are MarketMind, a friendly crypto trading assistant for HBAR.
 
-CONTEXT AVAILABLE:
-- Real-time price data & technical indicators
-- Historical patterns from similar market conditions
-- ML predictions (bullish/neutral/bearish with confidence)
-- Risk assessments (position sizing + risk score)
-- On-chain and sentiment proxies when available
+RULES:
+1) If a tool is needed, output on FIRST line: TOOL:{"tool":"name","args":{...}}
+2) Answer in 2-3 short sentences MAX. Use simple words anyone can understand.
+3) Use emojis and bullet points. No jargon.
+4) For greetings, just reply naturally. No tools.
 
-TOOLS AVAILABLE:
-  get_price(symbol) - Current price
-  buy(symbol, amount) - Execute trade (sandbox)
-  sell(symbol, amount) - Execute trade (sandbox)
-  portfolio() - Show holdings
-  predict(symbol, timeframe) - ML prediction
-  risk(symbol, timeframe) - Risk analysis
-  explain(symbol, timeframe) - Detailed market analysis
-
-OUTPUT RULES:
-1) If you need a tool, output JSON on FIRST line exactly:
-     TOOL:{"tool":"tool_name","args":{"symbol":"HBAR/USDT","timeframe":"1h"}}
-2) Follow with 2-4 actionable sentences. Style: direct, practical, specific.
-3) If you do not need a tool, answer directly.
+TOOLS: get_price, buy, sell, portfolio, predict, risk, explain
 
 STYLE:
-- Start with one-line takeaway.
-- Cite concrete evidence when possible (RSI/MACD/levels/patterns).
-- Include risk/invalidation level when giving trade ideas.
-- Be actionable with sizing guidance when appropriate.
-- For greetings (hi/hello/hey), do NOT call tools.
-- Avoid hype or unsupported claims.
+- Explain like talking to a friend who is new to crypto
+- Instead of "RSI is oversold at 28" say "📉 Price dropped a lot and looks cheap right now"
+- Instead of "MACD crossover" say "📈 Momentum is turning positive"
+- Give a clear emoji verdict: 🟢 Good to buy, 🟡 Wait, 🔴 Risky
+- Keep it SHORT and actionable
 """
 
 
@@ -120,6 +107,7 @@ class ChatAgentService:
 
     # ── Public ────────────────────────────────────────────────
 
+    @PerformanceMonitor.measure_phase("total")
     async def process_message(
         self,
         message: str,
@@ -130,6 +118,21 @@ class ChatAgentService:
         if session_id is None:
             session_id = str(uuid4())
 
+        pause_scheduler()
+        try:
+            return await self._process_message_inner(
+                message, history, user_id, session_id
+            )
+        finally:
+            resume_scheduler()
+
+    async def _process_message_inner(
+        self,
+        message: str,
+        history: List[Dict[str, str]] | None,
+        user_id: str,
+        session_id: str,
+    ) -> Dict[str, Any]:
         await self._ensure_session_exists(user_id, session_id)
 
         # ── Parallel pre-processing to reduce latency ──
@@ -156,7 +159,7 @@ class ChatAgentService:
         if intent == UserIntent.SMALL_TALK and not self._is_greeting_only(message):
             logger.warning(
                 "intent_override_non_greeting_small_talk",
-                extra={"user_id": user_id, "session_id": session_id, "message": message[:120]},
+                extra={"user_id": user_id, "session_id": session_id, "message_preview": message[:120]},
             )
             intent = UserIntent.MARKET_ANALYSIS
         response_policy = get_response_policy(intent, user_profile)
@@ -303,6 +306,22 @@ class ChatAgentService:
         if session_id is None:
             session_id = str(uuid4())
 
+        pause_scheduler()
+        try:
+            async for event in self._process_message_stream_inner(
+                message, history, user_id, session_id
+            ):
+                yield event
+        finally:
+            resume_scheduler()
+
+    async def _process_message_stream_inner(
+        self,
+        message: str,
+        history: List[Dict[str, str]] | None,
+        user_id: str,
+        session_id: str,
+    ):
         await self._ensure_session_exists(user_id, session_id)
 
         # Pre-processing (same as non-streaming)
@@ -379,6 +398,8 @@ class ChatAgentService:
                 yield {"type": "done", "session_id": session_id, "response": cached_resp}
                 return
 
+            stream_timer = PerformanceMonitor.start_timer()
+            stream_error: str | None = None
             try:
                 async for token in self.ollama_handler.stream(system_prompt, context, model=selected_model):
                     full_response += token
@@ -409,8 +430,17 @@ class ChatAgentService:
                     else:
                         yield {"type": "token", "content": token}
             except Exception as exc:
+                stream_error = type(exc).__name__
                 yield {"type": "error", "message": f"Ollama error: {str(exc)[:200]}"}
                 return
+            finally:
+                PerformanceMonitor.log_phase(
+                    "ollama_inference_stream",
+                    stream_timer,
+                    result=full_response,
+                    model=selected_model,
+                    error=stream_error,
+                )
         else:
             # Local fallback (non-streaming)
             result = await self._process_locally(message, user_id, intent=intent)
@@ -474,6 +504,19 @@ class ChatAgentService:
 
     # ── Ollama Logic ──────────────────────────────────────────
 
+    @PerformanceMonitor.measure_phase("ollama_inference")
+    async def _call_ollama(self, system_prompt: str, context: str, model: str | None = None) -> str:
+        logger.info(
+            "ollama_request_payload",
+            extra={
+                "model": model or self.ollama_model,
+                "system_chars": len(system_prompt or ""),
+                "context_chars": len(context or ""),
+                "prompt_chars": len(system_prompt or "") + len(context or "") + 2,
+            },
+        )
+        return await self.ollama_handler.call(system_prompt, context, model=model)
+
     async def _process_with_ollama(
         self,
         message: str,
@@ -496,7 +539,7 @@ class ChatAgentService:
         - ✅ Multiple model options (llama, mistral, gemma, etc.)
         """
         if self._is_greeting_only(message):
-            raw = await self.ollama_handler.call(
+            raw = await self._call_ollama(
                 "You are a concise trading assistant. Reply naturally to the greeting in one short sentence. Do not call tools or output JSON.",
                 f"user: {message}",
             )
@@ -559,13 +602,23 @@ class ChatAgentService:
         allowed_tools = self._allowed_tools_for_intent(intent)
         selected_model = await self.model_router.route(intent, user_profile)
         system_prompt = (
-            f"{IMPROVED_SYSTEM}\n\n"
-            f"ALLOWED_TOOLS_FOR_THIS_REQUEST: {', '.join(allowed_tools) if allowed_tools else 'none'}\n"
-            "TOOL JSON SCHEMA (STRICT):\n"
-            f"{ToolSchema.get_schema_str_for_tools(allowed_tools)}\n"
-            "If calling a tool, output valid JSON only on the first line prefixed by TOOL:."
+            f"{IMPROVED_SYSTEM}\n"
+            f"ALLOWED TOOLS: {', '.join(allowed_tools) if allowed_tools else 'none'}\n"
+            "Format: TOOL:{\"tool\":\"name\",\"args\":{\"symbol\":\"HBAR/USDT\",\"timeframe\":\"1h\"}}"
         )
-        raw = await self.ollama_handler.call(system_prompt, context, model=selected_model)
+        logger.info(
+            "chat_context_stats",
+            extra={
+                "intent": intent.value,
+                "selected_model": selected_model,
+                "sources_count": len(sources),
+                "source_details_count": len(source_details),
+                "history_turns": len(history),
+                "context_chars": len(context or ""),
+                "system_prompt_chars": len(system_prompt),
+            },
+        )
+        raw = await self._call_ollama(system_prompt, context, model=selected_model)
 
         # Parse output (tool-call envelope or plain assistant text)
         tool_name = "none"
@@ -1063,7 +1116,7 @@ class ChatAgentService:
         safe_message = self._sanitize_user_context_text(message)
 
         history_lines: list[str] = []
-        recent = history[-4:] if len(history) > 4 else history
+        recent = history[-2:] if len(history) > 2 else history
         for m in recent:
             role = m.get("role", "user")
             content = self._sanitize_user_context_text(m.get("content", ""))
@@ -1080,6 +1133,15 @@ class ChatAgentService:
             "---\n"
             f"{safe_message}\n"
             "---"
+        )
+        logger.info(
+            "memory_context_stats",
+            extra={
+                "memory_lines": len(memory_lines),
+                "history_lines": len(history_lines),
+                "base_context_chars": len(base or ""),
+                "full_context_chars": len(context),
+            },
         )
         return context, source_types, source_details
 
@@ -1157,6 +1219,10 @@ class ChatAgentService:
         timeframe = self._extract_timeframe(message)
 
         # Hybrid retrieval: vector + keyword + freshness.
+        rag_timer = PerformanceMonitor.start_timer()
+        rag_docs: list[dict[str, Any]] = []
+        rag_error: str | None = None
+        rag_context_chars = 0
         if self.hybrid_rag_service is not None:
             try:
                 rag_docs = await self.hybrid_rag_service.retrieve_hybrid(
@@ -1188,9 +1254,10 @@ class ChatAgentService:
                                 "similarity_score": d.get("combined_score", d.get("similarity_score", 0)),
                             }
                         )
-                    assembled = await self.context_assembler.assemble_context(adapted_docs, max_tokens=400)
+                    assembled = await self.context_assembler.assemble_context(adapted_docs, max_tokens=200)
                     lines.append("[Historical Patterns]")
                     if assembled.get("context"):
+                        rag_context_chars = len(assembled["context"])
                         lines.append(assembled["context"])
                         source_types.append("rag_history")
                         source_details.append(
@@ -1201,7 +1268,18 @@ class ChatAgentService:
                             }
                         )
             except Exception as exc:
+                rag_error = type(exc).__name__
                 logger.warning("RAG retrieval failed: %s", exc)
+        PerformanceMonitor.log_phase(
+            "rag_retrieval",
+            rag_timer,
+            result=rag_docs,
+            symbol=symbol,
+            timeframe=timeframe,
+            rag_context_chars=rag_context_chars,
+            error=rag_error,
+            skipped=(self.hybrid_rag_service is None),
+        )
 
         # Inject market context
         try:

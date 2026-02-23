@@ -21,13 +21,14 @@ class UserIntent(str, Enum):
 
 
 class IntentClassifierService:
-    def __init__(self, ollama_url: str, ollama_model: str, enabled: bool = True):
+    def __init__(self, ollama_url: str, ollama_model: str, enabled: bool = True, use_llm_classify: bool = False):
         self.ollama_url = ollama_url
         self.ollama_model = ollama_model
         self.enabled = enabled
+        self.use_llm_classify = use_llm_classify
 
     async def classify(self, message: str, history: List[dict]) -> Tuple[UserIntent, Dict[str, Any]]:
-        if not self.enabled:
+        if not self.enabled or not self.use_llm_classify:
             return self._fallback_classify(message)
 
         system = """You are an intent classifier for a trading assistant.
@@ -59,7 +60,7 @@ Output JSON only:
             "stream": False,
             "options": {"temperature": 0.0, "num_predict": 200},
         }
-        async with httpx.AsyncClient(timeout=30.0) as client:
+        async with httpx.AsyncClient(timeout=15.0) as client:
             resp = await client.post(f"{self.ollama_url}/api/generate", json=payload)
             resp.raise_for_status()
             return resp.json().get("response", "")

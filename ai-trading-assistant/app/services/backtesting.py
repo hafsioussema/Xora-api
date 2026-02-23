@@ -92,10 +92,22 @@ class BacktestingService:
                 symbol, timeframe, start_date, end_date
             )
 
+            if len(prices) < 10:
+                msg = (
+                    f"Insufficient market data: {len(prices)} candles (need >= 10). "
+                    "Use 'Update Data' button to fetch candles from Binance first."
+                )
+                await self._mark_failed(backtest_id, msg)
+                doc["status"] = "failed"
+                doc["error_message"] = msg
+                doc.pop("_id", None)
+                return doc
+
             if len(predictions) < 10:
                 await self._mark_failed(
                     backtest_id,
-                    f"Insufficient predictions: {len(predictions)} (need >= 10)",
+                    f"Insufficient predictions: {len(predictions)} (need >= 10). "
+                    "Ensure indicator data or ML models are available.",
                 )
                 doc["status"] = "failed"
                 doc["error_message"] = f"Insufficient predictions: {len(predictions)}"
@@ -225,6 +237,10 @@ class BacktestingService:
             "walk_forward_folds": len(splits),
             "per_fold_results": fold_results,
         }
+        # Use compounded equity return as the authoritative total_return_pct
+        metrics["total_return_pct"] = drawdown_stats.get(
+            "equity_return_pct", trade_metrics.get("total_return_pct", 0.0)
+        )
 
         return {
             "metrics": metrics,
@@ -261,6 +277,10 @@ class BacktestingService:
             "walk_forward_folds": 0,
             "per_fold_results": [],
         }
+        # Use compounded equity return as the authoritative total_return_pct
+        metrics["total_return_pct"] = drawdown_stats.get(
+            "equity_return_pct", trade_metrics.get("total_return_pct", 0.0)
+        )
 
         return {
             "metrics": metrics,
@@ -278,17 +298,41 @@ class BacktestingService:
         end_date: datetime | None,
     ) -> tuple[list[dict], list[dict]]:
         """Load historical predictions and prices, sorted chronologically."""
+        # Load price data
+        prices = await self.market_repo.get_candles(
+            symbol, timeframe, limit=5000
+        )
+
+        # ── Auto-fetch from Binance if insufficient data ─────
+        if len(prices) < 50:
+            logger.info(
+                "  📡 Only %d candles in DB for %s/%s — auto-fetching 500 from Binance...",
+                len(prices), symbol, timeframe,
+            )
+            try:
+                from app.services.data_collector import DataCollectorService
+                collector = DataCollectorService(self.market_repo.db)
+                result = await collector.collect_market_data(
+                    symbol=symbol, timeframe=timeframe, limit=500
+                )
+                logger.info(
+                    "  ✅ Fetched %d candles from Binance",
+                    result.get("candles_upserted", 0),
+                )
+                # Reload prices after fetch
+                prices = await self.market_repo.get_candles(
+                    symbol, timeframe, limit=5000
+                )
+            except Exception as exc:
+                logger.warning("  ⚠️ Auto-fetch from Binance failed: %s", exc)
+
+        prices = list(reversed(prices))  # oldest first
+
         # Load predictions
         preds = await self.predictions_repo.get_predictions(
             symbol, timeframe, limit=5000
         )
         preds = list(reversed(preds))  # oldest first
-
-        # Load price data
-        prices = await self.market_repo.get_candles(
-            symbol, timeframe, limit=5000
-        )
-        prices = list(reversed(prices))  # oldest first
 
         # Time-filter if dates are provided
         if start_date:

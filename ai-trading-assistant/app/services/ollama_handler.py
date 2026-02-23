@@ -2,6 +2,7 @@ import httpx
 import json
 import logging
 import random
+import time
 from typing import AsyncGenerator
 
 logger = logging.getLogger(__name__)
@@ -12,12 +13,31 @@ PROMPT_INJECTION_PATTERNS = (
     "override tool",
 )
 
+
+def _ns_to_ms(value: object) -> int | None:
+    """Convert Ollama nanosecond metrics to milliseconds."""
+    if isinstance(value, (int, float)):
+        return int(value / 1_000_000)
+    return None
+
 class OllamaHandler:
     """Handles direct communication, streaming, and connection retries with a local Ollama instance."""
     
-    def __init__(self, ollama_url: str, default_model: str):
+    def __init__(
+        self,
+        ollama_url: str,
+        default_model: str,
+        request_timeout_seconds: float = 30.0,
+        stream_timeout_seconds: float = 60.0,
+        max_retries: int = 2,
+        num_predict: int = 150,
+    ):
         self.ollama_url = ollama_url
         self.default_model = default_model
+        self.request_timeout_seconds = request_timeout_seconds
+        self.stream_timeout_seconds = stream_timeout_seconds
+        self.max_retries = max_retries
+        self.num_predict = num_predict
 
     async def call(self, system: str, user_msg: str, model: str | None = None) -> str:
         """
@@ -26,29 +46,68 @@ class OllamaHandler:
         url = f"{self.ollama_url}/api/generate"
         target_model = model or self.default_model
         logger.debug("ollama_call_prepare", extra={"url": url, "model": target_model})
+        prompt = f"{system}\n\n{user_msg}"
         
         payload = {
             "model": target_model,
-            "prompt": f"{system}\n\n{user_msg}",
+            "prompt": prompt,
             "stream": False,
             "options": {
                 "temperature": 0.7,
-                "num_predict": 800,  # max tokens
+                "num_predict": self.num_predict,
             }
         }
+        logger.info(
+            "ollama_prompt_stats",
+            extra={
+                "model": target_model,
+                "system_chars": len(system or ""),
+                "context_chars": len(user_msg or ""),
+                "prompt_chars": len(prompt),
+                "num_predict": payload["options"]["num_predict"],
+            },
+        )
+        if len(prompt) > 10000:
+            logger.warning(
+                "ollama_prompt_large",
+                extra={
+                    "model": target_model,
+                    "prompt_chars": len(prompt),
+                    "system_chars": len(system or ""),
+                    "context_chars": len(user_msg or ""),
+                },
+            )
 
-        max_retries = 4
+        max_retries = self.max_retries
         last_error = None
 
         for attempt in range(1, max_retries + 1):
+            attempt_start = time.perf_counter()
             try:
                 logger.debug("ollama_call_attempt", extra={"attempt": attempt, "url": url})
-                async with httpx.AsyncClient(timeout=60.0) as client:
+                timeout = httpx.Timeout(connect=5.0, read=self.request_timeout_seconds, write=10.0, pool=5.0)
+                async with httpx.AsyncClient(timeout=timeout) as client:
                     resp = await client.post(url, json=payload)
                     logger.debug("ollama_call_response", extra={"status_code": resp.status_code, "attempt": attempt})
                     if resp.status_code == 200:
                         try:
-                            res_text = resp.json()["response"]
+                            body = resp.json()
+                            res_text = body["response"]
+                            attempt_ms = int((time.perf_counter() - attempt_start) * 1000)
+                            logger.info(
+                                "ollama_timing",
+                                extra={
+                                    "attempt": attempt,
+                                    "attempt_duration_ms": attempt_ms,
+                                    "response_length": len(res_text),
+                                    "prompt_eval_count": body.get("prompt_eval_count"),
+                                    "eval_count": body.get("eval_count"),
+                                    "total_duration_ms": _ns_to_ms(body.get("total_duration")),
+                                    "load_duration_ms": _ns_to_ms(body.get("load_duration")),
+                                    "prompt_eval_duration_ms": _ns_to_ms(body.get("prompt_eval_duration")),
+                                    "eval_duration_ms": _ns_to_ms(body.get("eval_duration")),
+                                },
+                            )
                             logger.debug("ollama_call_success", extra={"response_length": len(res_text)})
                             return res_text
                         except (KeyError, json.JSONDecodeError) as e:
@@ -59,7 +118,16 @@ class OllamaHandler:
                     logger.debug("ollama_call_server_error", extra={"error": str(last_error)})
 
             except (httpx.ConnectError, httpx.ReadTimeout, httpx.ConnectTimeout) as e:
+                attempt_ms = int((time.perf_counter() - attempt_start) * 1000)
                 logger.debug("ollama_call_connection_error", extra={"error": str(e), "attempt": attempt})
+                logger.info(
+                    "ollama_attempt_timing",
+                    extra={
+                        "attempt": attempt,
+                        "attempt_duration_ms": attempt_ms,
+                        "error_type": type(e).__name__,
+                    },
+                )
                 last_error = e
                 if attempt < max_retries:
                     wait = (2 ** (attempt - 1)) + random.uniform(0, 0.5)
@@ -90,10 +158,11 @@ class OllamaHandler:
             "stream": True,
             "options": {
                 "temperature": 0.7,
-                "num_predict": 800,
+                "num_predict": self.num_predict,
             },
         }
-        async with httpx.AsyncClient(timeout=90.0) as client:
+        timeout = httpx.Timeout(connect=5.0, read=self.stream_timeout_seconds, write=10.0, pool=5.0)
+        async with httpx.AsyncClient(timeout=timeout) as client:
             async with client.stream("POST", url, json=payload) as resp:
                 if resp.status_code != 200:
                     body = await resp.aread()

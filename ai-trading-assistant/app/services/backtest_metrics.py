@@ -3,6 +3,7 @@ Pure performance metric calculations for backtesting.
 No side effects, no I/O — deterministic math only.
 """
 import math
+from datetime import datetime, timezone
 
 
 # ─────────────────────────────────────────────────────────────
@@ -120,7 +121,16 @@ def build_equity_curve(
     max_dd_duration = 0
     current_dd_duration = 0
 
-    points = [{"timestamp": None, "equity": initial_capital, "drawdown_pct": 0.0}]
+    # Use first trade's entry_time for the initial equity point (avoids null timestamps)
+    first_ts = None
+    if trades:
+        first_ts = trades[0].get("entry_time")
+    if first_ts is None:
+        first_ts = datetime.now(timezone.utc).isoformat()
+    elif hasattr(first_ts, "isoformat"):
+        first_ts = first_ts.isoformat()
+
+    points = [{"timestamp": first_ts, "equity": initial_capital, "drawdown_pct": 0.0}]
 
     for i, trade in enumerate(trades):
         pnl_amount = equity * (trade["pnl_pct"] / 100)
@@ -141,8 +151,13 @@ def build_equity_curve(
         if current_dd_duration > max_dd_duration:
             max_dd_duration = current_dd_duration
 
+        # Ensure timestamp is a string for JSON serialisation
+        exit_ts = trade.get("exit_time")
+        if exit_ts is not None and hasattr(exit_ts, "isoformat"):
+            exit_ts = exit_ts.isoformat()
+
         points.append({
-            "timestamp": trade.get("exit_time"),
+            "timestamp": exit_ts,
             "equity": round(equity, 2),
             "drawdown_pct": round(dd_pct, 2),
         })
@@ -152,7 +167,8 @@ def build_equity_curve(
         "max_drawdown_duration_bars": max_dd_duration,
         "final_equity": round(equity, 2),
         "peak_equity": round(peak, 2),
-        "total_return_pct": round(((equity - initial_capital) / initial_capital) * 100, 4),
+        # Use distinct key so it doesn't overwrite trade-metric total_return_pct
+        "equity_return_pct": round(((equity - initial_capital) / initial_capital) * 100, 4),
     }
 
 

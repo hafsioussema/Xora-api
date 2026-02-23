@@ -5,6 +5,12 @@ import { IsString, IsOptional } from 'class-validator';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { ContractStorageService } from '../contracts/services/contract-storage.service';
 
+class FixedVulnDto {
+  category: string;
+  title: string;
+  description?: string;
+}
+
 class AuditContractDto {
   @IsString()
   code: string;
@@ -15,6 +21,9 @@ class AuditContractDto {
 
   @IsOptional()
   forceRefresh?: boolean;
+
+  @IsOptional()
+  fixedVulnerabilities?: FixedVulnDto[];
 }
 
 @ApiTags('Security Audit')
@@ -33,7 +42,13 @@ export class SecurityAuditController {
   @ApiOperation({ summary: 'Run a full security audit on Solidity code' })
   @ApiResponse({ status: 201, description: 'The security audit result.' })
   async auditContract(@Body() dto: AuditContractDto): Promise<SecurityAuditResult> {
-    return this.securityAuditService.auditContract(dto.code, dto.contractName, dto.forceRefresh ?? false);
+    this.logger.log(`🔒 Audit request — fixedVulnerabilities: ${dto.fixedVulnerabilities?.length ?? 0}`);
+    return this.securityAuditService.auditContract(
+      dto.code,
+      dto.contractName,
+      dto.forceRefresh ?? false,
+      dto.fixedVulnerabilities,
+    );
   }
 
   @Post('audit/:contractId')

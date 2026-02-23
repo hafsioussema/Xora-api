@@ -86,8 +86,8 @@ export class SecurityAuditService {
   /**
    * Run a full security audit on Solidity code
    */
-  async auditContract(solidityCode: string, contractName?: string, forceRefresh = false): Promise<SecurityAuditResult> {
-    this.logger.log(`🔒 Starting security audit for ${contractName || 'contract'}...`);
+  async auditContract(solidityCode: string, contractName?: string, forceRefresh = false, fixedVulnerabilities?: { category: string; title: string; description?: string }[]): Promise<SecurityAuditResult> {
+    this.logger.log(`🔒 Starting security audit for ${contractName || 'contract'}... (${fixedVulnerabilities?.length ?? 0} previously fixed)`);
 
     // Return cached result for identical code (unless forceRefresh is requested)
     const codeHash = crypto.createHash('sha256').update(solidityCode).digest('hex').slice(0, 16);
@@ -118,8 +118,11 @@ export class SecurityAuditService {
 
     const linesOfCode = solidityCode.split('\n').length;
 
+    // Extract title strings for the AI prompt
+    const fixedTitleStrings = fixedVulnerabilities?.map(fv => fv.title) ?? [];
+
     try {
-      const prompt = this.buildAuditPrompt(solidityCode, contractName);
+      const prompt = this.buildAuditPrompt(solidityCode, contractName, fixedTitleStrings);
       let rawResult: any;
 
       if (this.aiProvider === 'gemini' && this.model) {
@@ -130,8 +133,27 @@ export class SecurityAuditService {
         rawResult = this.getStaticAudit(solidityCode);
       }
 
-      const result = this.validateAndBuildResult(rawResult, linesOfCode, contractName);
-      this.logger.log(`✅ Audit complete: Score ${result.overallScore}/100 (${result.badge})`);
+      let result = this.validateAndBuildResult(rawResult, linesOfCode, contractName);
+
+      // ── Post-filter: remove vulnerabilities that match previously-fixed ones ──
+      if (fixedVulnerabilities && fixedVulnerabilities.length > 0) {
+        const beforeCount = result.vulnerabilities.length;
+        result.vulnerabilities = this.filterFixedVulnerabilities(result.vulnerabilities, fixedVulnerabilities);
+        const removed = beforeCount - result.vulnerabilities.length;
+        if (removed > 0) {
+          this.logger.log(`🔧 Post-filter: removed ${removed} re-reported vulnerabilities that match previously fixed ones`);
+          // Recalculate score
+          result.overallScore = this.calculateScore(result.vulnerabilities);
+          result.badge = this.getBadge(result.overallScore);
+          result.badgeColor = this.getBadgeColor(result.badge);
+          result.categories = this.buildCategoryScores(result.vulnerabilities);
+          result.summary = result.vulnerabilities.length === 0
+            ? `All previously detected vulnerabilities have been fixed. The contract passes the security audit.`
+            : `Re-audit after fixes: ${result.vulnerabilities.length} remaining issue(s). ${removed} fixed vulnerability(ies) confirmed resolved.`;
+        }
+      }
+
+      this.logger.log(`✅ Audit complete: Score ${result.overallScore}/100 (${result.badge}) — ${result.vulnerabilities.length} vulnerabilities`);
       this.auditCache.set(codeHash, result);
       return result;
     } catch (error: any) {
@@ -147,10 +169,120 @@ export class SecurityAuditService {
   }
 
   /**
+   * Extract significant keywords from a string (for fuzzy matching).
+   * Strips common English/Solidity filler words and returns unique lowercase tokens.
+   */
+  private extractKeywords(text: string): Set<string> {
+    const stopWords = new Set([
+      'the', 'a', 'an', 'is', 'are', 'was', 'be', 'in', 'on', 'at', 'to', 'for',
+      'of', 'and', 'or', 'not', 'no', 'with', 'from', 'by', 'as', 'this', 'that',
+      'it', 'its', 'may', 'can', 'could', 'should', 'will', 'would', 'has', 'have',
+      'had', 'do', 'does', 'did', 'but', 'if', 'then', 'than', 'so', 'very',
+      'which', 'who', 'what', 'when', 'where', 'how', 'all', 'each', 'any', 'some',
+      'use', 'used', 'using', 'after', 'before', 'found', 'check', 'checking', 'checked',
+      'function', 'functions', 'contract', 'contracts', 'potential', 'possible', 'issue',
+      'vulnerability', 'vulnerable', 'attack', 'risk', 'line', 'code', 'block',
+    ]);
+    return new Set(
+      text
+        .toLowerCase()
+        .replace(/[^a-z0-9\s]/g, ' ')
+        .split(/\s+/)
+        .filter(w => w.length > 2 && !stopWords.has(w)),
+    );
+  }
+
+  /**
+   * Check whether two keyword sets overlap enough to be considered the same issue.
+   * Returns a similarity ratio 0..1
+   */
+  private keywordSimilarity(a: Set<string>, b: Set<string>): number {
+    if (a.size === 0 || b.size === 0) return 0;
+    let overlap = 0;
+    for (const w of a) {
+      if (b.has(w)) overlap++;
+    }
+    return overlap / Math.min(a.size, b.size);
+  }
+
+  /**
+   * Deterministic post-filter: remove AI-reported vulnerabilities that match
+   * previously-fixed ones. Uses category + keyword fuzzy matching.
+   */
+  private filterFixedVulnerabilities(
+    newVulns: Vulnerability[],
+    fixedVulns: { category: string; title: string; description?: string }[],
+  ): Vulnerability[] {
+    // Build keyword sets for each fixed vuln
+    const fixedData = fixedVulns.map(fv => ({
+      category: this.validateCategory(fv.category),
+      keywords: this.extractKeywords(`${fv.title} ${fv.description || ''}`),
+      titleLower: fv.title.toLowerCase().trim(),
+    }));
+
+    return newVulns.filter(newV => {
+      const newCategory = newV.category;
+      const newKeywords = this.extractKeywords(`${newV.title} ${newV.description}`);
+      const newTitleLower = newV.title.toLowerCase().trim();
+
+      for (const fixed of fixedData) {
+        const sameCatSim = newCategory === fixed.category ? this.keywordSimilarity(newKeywords, fixed.keywords) : 0;
+        const crossSim = this.keywordSimilarity(newKeywords, fixed.keywords);
+
+        // Debug: log similarity scores for every comparison
+        this.logger.log(
+          `🔍 Filter check: "${newV.title}" vs fixed "${fixed.titleLower}" → ` +
+          `sameCat=${newCategory === fixed.category}, sameCatSim=${(sameCatSim * 100).toFixed(0)}%, crossSim=${(crossSim * 100).toFixed(0)}%`,
+        );
+
+        // Level 1: Exact title match OR fixed title is a significant substring of new title
+        if (newTitleLower === fixed.titleLower) {
+          this.logger.log(`🔧 Post-filter: exact title match → removing "${newV.title}"`);
+          return false;
+        }
+        if (fixed.titleLower.length >= 10 && newTitleLower.includes(fixed.titleLower)) {
+          this.logger.log(`🔧 Post-filter: fixed title is substring of new → removing "${newV.title}"`);
+          return false;
+        }
+
+        // Level 2: Same category + keyword similarity ≥ 50%
+        if (newCategory === fixed.category && sameCatSim >= 0.50) {
+          this.logger.log(`🔧 Post-filter: same-category sim ${(sameCatSim * 100).toFixed(0)}% → removing "${newV.title}"`);
+          return false;
+        }
+
+        // Level 3: Cross-category keyword similarity ≥ 70%
+        if (crossSim >= 0.70) {
+          this.logger.log(`🔧 Post-filter: cross-category sim ${(crossSim * 100).toFixed(0)}% → removing "${newV.title}"`);
+          return false;
+        }
+      }
+
+      return true; // Keep — genuinely different vulnerability
+    });
+  }
+
+  /**
    * Build the audit prompt for AI
    */
-  private buildAuditPrompt(code: string, contractName?: string): string {
+  private buildAuditPrompt(code: string, contractName?: string, fixedVulnerabilities?: string[]): string {
+    let fixedContext = '';
+    if (fixedVulnerabilities && fixedVulnerabilities.length > 0) {
+      fixedContext = `
+
+NOTE — PARTIAL RE-AUDIT: ${fixedVulnerabilities.length} vulnerability(ies) from the previous audit have been FIXED:
+${fixedVulnerabilities.map((v, i) => `  ${i + 1}. "${v}"`).join('\n')}
+
+IMPORTANT:
+- Skip ONLY the exact vulnerabilities listed above — they have been fixed.
+- You MUST still report ALL OTHER vulnerabilities that exist in the code, even if they were present in the previous audit.
+- Do NOT assume the entire contract is safe just because some fixes were applied.
+- Audit the CURRENT code thoroughly and report every real issue you find, EXCEPT the ones listed above.
+`;
+    }
+
     return `You are an expert Solidity security auditor. Analyze the following smart contract for vulnerabilities, gas optimizations, and best practices.
+${fixedContext}
 
 CONTRACT NAME: ${contractName || 'Unknown'}
 SOLIDITY CODE:

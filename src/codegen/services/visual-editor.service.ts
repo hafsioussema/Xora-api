@@ -344,9 +344,10 @@ export class VisualEditorService {
       ? `\nFOCUS ONLY on lines ${instruction.selection.startLine}-${instruction.selection.endLine} of the code. Do NOT change any other lines.`
       : '';
 
+    const originalLineCount = instruction.code.split('\n').length;
     const prompt = `You are an expert Solidity developer. The user wants to MODIFY an existing smart contract.
 
-CURRENT CONTRACT CODE:
+CURRENT CONTRACT CODE (${originalLineCount} lines — your output MUST contain ALL of them):
 \`\`\`solidity
 ${instruction.code}
 \`\`\`
@@ -360,15 +361,18 @@ RULES:
 4. Keep the contract COMPILABLE with Solidity ^0.8.20
 5. Preserve all existing functionality unless the instruction explicitly asks to remove something
 6. Follow Solidity best practices (events for state changes, access control, etc.)
-7. Do NOT add import statements or external libraries unless already present
-8. Include NatSpec comments for new functions/events
-9. CRITICAL: interfaces, libraries, and abstract contracts MUST be declared OUTSIDE the main contract body — never nested inside a contract { ... } block
-10. CRITICAL: the output must be a single valid .sol file — if you need to add an interface or library, place it before or after the main contract, never inside it
-11. The returned code MUST have approximately the same number of lines as the original (plus/minus a few lines for the fix). NEVER return a truncated or partial contract.
+7. CRITICAL: Do NOT add ANY new import statements or external library dependencies (e.g. @chainlink, @uniswap, etc.) that are not ALREADY in the original code. Only @openzeppelin/contracts is available. If a fix requires an external oracle or library, implement a simplified inline version instead
+8. CRITICAL: Solidity does NOT support for-each loops (for (Type x : array)). ALWAYS use indexed for loops: for (uint256 i = 0; i < array.length; i++) { Type x = array[i]; ... }
+9. Include NatSpec comments for new functions/events
+10. CRITICAL: interfaces, libraries, and abstract contracts MUST be declared OUTSIDE the main contract body — never nested inside a contract { ... } block
+11. CRITICAL: the output must be a single valid .sol file — if you need to add an interface or library, place it before or after the main contract, never inside it
+12. The returned editedCode MUST contain ALL contract functions, state variables, events, and modifiers from the original. NEVER return a truncated, partial, or mostly-empty contract.
+13. NEVER replace code lines with empty lines or comments like "// ... rest of code". Every single function body must be fully present.
+14. CRITICAL: NEVER use template placeholders like {{tokenName}}, {{tokenSymbol}}, {{variable}}, etc. Always use concrete, real identifiers. If the original code has a contract name, keep it exactly as-is.
 
 Return your response in this EXACT JSON format:
 {
-  "editedCode": "// the complete modified Solidity code here",
+  "editedCode": "// the complete modified Solidity code here — ALL ${originalLineCount}+ lines",
   "changes": [
     { "type": "added", "description": "Added pause function", "startLine": 25, "endLine": 30 },
     { "type": "modified", "description": "Updated constructor to accept initial supply", "startLine": 10, "endLine": 15 }
@@ -391,6 +395,44 @@ Return ONLY valid JSON. No markdown, no extra text.`;
 
       // Sanitize AI-generated code (strip line numbers, etc.)
       result.editedCode = this.sanitizeCode(result.editedCode);
+
+      // ── Debug: log what the AI returned ──
+      const editedLines = result.editedCode.split('\n');
+      const nonEmptyLines = editedLines.filter(l => l.trim() !== '').length;
+      this.logger.log(
+        `📋 AI Edit result: ${editedLines.length} total lines, ${nonEmptyLines} non-empty lines. ` +
+        `First line: "${editedLines[0]?.substring(0, 60)}", Last non-empty: "${editedLines.filter(l => l.trim()).pop()?.substring(0, 60)}"`,
+      );
+
+      // ── Content-based validation: reject truncated / mostly-empty AI output ──
+      const originalNonWS = instruction.code.replace(/\s/g, '').length;
+      const editedNonWS = result.editedCode.replace(/\s/g, '').length;
+      const originalFuncCount = (instruction.code.match(/function\s+\w+/g) || []).length;
+      const editedFuncCount = (result.editedCode.match(/function\s+\w+/g) || []).length;
+
+      if (editedNonWS < originalNonWS * 0.5) {
+        this.logger.warn(
+          `⚠️ AI returned truncated code: ${editedNonWS} non-ws chars vs original ${originalNonWS}. ` +
+          `Returning original code unchanged.`,
+        );
+        return {
+          editedCode: instruction.code,
+          changes: [],
+          explanation: 'AI returned truncated code. The original code was preserved. Please try again.',
+        };
+      }
+
+      if (editedFuncCount < originalFuncCount * 0.5) {
+        this.logger.warn(
+          `⚠️ AI removed functions: ${editedFuncCount} functions vs original ${originalFuncCount}. ` +
+          `Returning original code unchanged.`,
+        );
+        return {
+          editedCode: instruction.code,
+          changes: [],
+          explanation: 'AI removed too many functions. The original code was preserved. Please try again.',
+        };
+      }
 
       // Compile check the edited code
       try {
@@ -505,9 +547,10 @@ Return ONLY valid JSON. No markdown, no extra text.`;
     // Strategy 2: Try JSON.parse directly
     try {
       const parsed = JSON.parse(cleanText);
+      this.logger.log('✅ parseEditResponse: Strategy 2 (direct JSON.parse) succeeded');
       return this.extractEditResult(parsed);
     } catch (_) {
-      // continue to fallbacks
+      this.logger.warn('⚠️ parseEditResponse: Strategy 2 (direct JSON.parse) failed, trying balanced braces');
     }
 
     // Strategy 3: Find JSON by matching balanced braces
@@ -515,38 +558,47 @@ Return ONLY valid JSON. No markdown, no extra text.`;
       const jsonStr = this.extractBalancedJson(text);
       if (jsonStr) {
         const parsed = JSON.parse(jsonStr);
+        this.logger.log('✅ parseEditResponse: Strategy 3 (balanced braces) succeeded');
         return this.extractEditResult(parsed);
       }
     } catch (_) {
-      // continue
+      this.logger.warn('⚠️ parseEditResponse: Strategy 3 (balanced braces) failed, trying newline escape fix');
     }
 
-    // Strategy 4: Try to fix common JSON issues (unescaped newlines in strings)
+    // Strategy 4: Try to extract editedCode directly from the text
+    // The old regex approach was destructive — it truncated code at the first
+    // unescaped quote. Instead, use extractBalancedJson on the raw text and
+    // manually escape newlines inside string values before parsing.
     try {
-      const jsonMatch = text.match(/\{[\s\S]*\}/);
-      if (jsonMatch) {
-        // Escape newlines inside string values
-        const fixed = jsonMatch[0]
-          .replace(/:\s*"([\s\S]*?)"/g, (match, content) => {
-            const escaped = content
-              .replace(/\\/g, '\\\\')
-              .replace(/\n/g, '\\n')
-              .replace(/\r/g, '\\r')
-              .replace(/\t/g, '\\t')
-              .replace(/"/g, '\\"');
-            return `: "${escaped}"`;
-          });
+      const jsonStr = this.extractBalancedJson(text);
+      if (jsonStr) {
+        // Manually escape literal newlines that appear inside JSON string values.
+        // Walk the string character by character.
+        let fixed = '';
+        let inStr = false;
+        let esc = false;
+        for (let i = 0; i < jsonStr.length; i++) {
+          const ch = jsonStr[i];
+          if (esc) { fixed += ch; esc = false; continue; }
+          if (ch === '\\' && inStr) { fixed += ch; esc = true; continue; }
+          if (ch === '"') { inStr = !inStr; fixed += ch; continue; }
+          if (inStr && ch === '\n') { fixed += '\\n'; continue; }
+          if (inStr && ch === '\r') { fixed += '\\r'; continue; }
+          if (inStr && ch === '\t') { fixed += '\\t'; continue; }
+          fixed += ch;
+        }
         const parsed = JSON.parse(fixed);
+        this.logger.log('✅ parseEditResponse: Strategy 4 (manual newline escape) succeeded');
         return this.extractEditResult(parsed);
       }
-    } catch (_) {
-      // continue
+    } catch (e) {
+      this.logger.warn(`⚠️ parseEditResponse: Strategy 4 failed: ${e.message?.substring(0, 100)}`);
     }
 
     // Strategy 5: Extract Solidity code directly from markdown code block
     const solidityMatch = text.match(/```solidity\s*\n([\s\S]*?)```/);
     if (solidityMatch) {
-      this.logger.warn('⚠️ Fell back to extracting Solidity code block from AI response');
+      this.logger.warn('⚠️ parseEditResponse: Strategy 5 — extracted Solidity code block from AI response');
       return {
         editedCode: solidityMatch[1].trim(),
         changes: [{ type: 'modified' as const, description: 'AI-modified code', startLine: 1, endLine: 1 }],
@@ -560,8 +612,40 @@ Return ONLY valid JSON. No markdown, no extra text.`;
       // Find the code boundaries
       let codeStart = text.lastIndexOf('// SPDX', pragmaIdx);
       if (codeStart === -1) codeStart = pragmaIdx;
-      const code = text.substring(codeStart).trim();
-      this.logger.warn('⚠️ Fell back to extracting raw Solidity from AI response');
+      let code = text.substring(codeStart).trim();
+
+      // Cut at the last top-level closing brace to remove trailing JSON/text artifacts
+      // Walk the code, track brace depth; the Solidity contract ends at depth 0
+      let depth = 0;
+      let lastTopBrace = -1;
+      let inString = false;
+      let inLineComment = false;
+      let inBlockComment = false;
+      for (let i = 0; i < code.length; i++) {
+        const ch = code[i];
+        const next = code[i + 1];
+        if (inLineComment) { if (ch === '\n') inLineComment = false; continue; }
+        if (inBlockComment) { if (ch === '*' && next === '/') { inBlockComment = false; i++; } continue; }
+        if (ch === '/' && next === '/') { inLineComment = true; continue; }
+        if (ch === '/' && next === '*') { inBlockComment = true; i++; continue; }
+        if (ch === '"' || ch === '\'') {
+          // Skip string literal
+          const quote = ch;
+          i++;
+          while (i < code.length && code[i] !== quote) {
+            if (code[i] === '\\') i++; // skip escaped char
+            i++;
+          }
+          continue;
+        }
+        if (ch === '{') depth++;
+        if (ch === '}') { depth--; if (depth === 0) lastTopBrace = i; }
+      }
+      if (lastTopBrace > 0) {
+        code = code.substring(0, lastTopBrace + 1);
+      }
+
+      this.logger.warn('⚠️ parseEditResponse: Strategy 6 — extracted raw Solidity from AI response');
       return {
         editedCode: code,
         changes: [{ type: 'modified' as const, description: 'AI-modified code', startLine: 1, endLine: 1 }],
@@ -679,14 +763,52 @@ Return ONLY valid JSON. No markdown, no extra text.`;
     if (lastBrace !== undefined && lastBrace < lines.length - 1) {
       // Check if everything after the last } is non-code (no pragma, contract, function)
       const tail = lines.slice(lastBrace + 1).join('\n').trim();
-      if (tail && !tail.match(/^\s*(pragma|contract|function|import|\/\/\s*SPDX)/)) {
-        this.logger.warn('⚠️ Stripping AI trailing explanation after code');
+      if (tail && !tail.match(/^\s*(pragma|contract|function|import|library|interface|abstract|\/\/\s*SPDX)/)) {
+        this.logger.warn(`⚠️ Stripping ${lines.length - lastBrace - 1} trailing lines after last closing brace`);
         lines = lines.slice(0, lastBrace + 1);
       }
     }
 
+    // Also strip any line that looks like pure JSON artifacts: lines like ",  ],  "key":
+    lines = lines.filter(l => {
+      const t = l.trim();
+      if (/^["']\s*,?\s*$/.test(t)) return false;
+      if (/^["']\w+["']\s*:\s*/.test(t) && !t.includes('//')) return false;
+      return true;
+    });
+
     // Remove markdown fences that leaked into code
     lines = lines.filter(l => !l.trim().startsWith('```'));
+
+    // Replace template placeholders (e.g. {{tokenName}}) with safe defaults
+    lines = lines.map(l => {
+      if (/\{\{\w+\}\}/.test(l)) {
+        this.logger.warn(`⚠️ Stripping template placeholder in line: ${l.trim().substring(0, 80)}`);
+        l = l.replace(/\{\{tokenName\}\}/gi, 'MyToken');
+        l = l.replace(/\{\{tokenSymbol\}\}/gi, 'MTK');
+        l = l.replace(/\{\{tokenFullName\}\}/gi, 'MyToken');
+        // Generic catch-all for remaining placeholders
+        l = l.replace(/\{\{(\w+)\}\}/g, (_m, name) => name.charAt(0).toUpperCase() + name.slice(1));
+      }
+      return l;
+    });
+
+    // Collapse excessive consecutive blank lines (AI sometimes pads with empty lines)
+    const collapsed: string[] = [];
+    let consecutiveBlanks = 0;
+    for (const line of lines) {
+      if (line.trim() === '') {
+        consecutiveBlanks++;
+        // Allow max 2 consecutive blank lines
+        if (consecutiveBlanks <= 2) {
+          collapsed.push(line);
+        }
+      } else {
+        consecutiveBlanks = 0;
+        collapsed.push(line);
+      }
+    }
+    lines = collapsed;
 
     // Ensure SPDX license identifier exists
     const joined = lines.join('\n');

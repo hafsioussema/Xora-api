@@ -135,6 +135,23 @@ export class SecurityAuditService {
 
       let result = this.validateAndBuildResult(rawResult, linesOfCode, contractName);
 
+      // ── Post-process: resolve missing line numbers by scanning the actual code ──
+      const codeLines = solidityCode.split('\n');
+      const beforeResolve = result.vulnerabilities.filter(v => !v.lineNumbers || v.lineNumbers.length === 0).length;
+      result.vulnerabilities = this.resolveLineNumbers(result.vulnerabilities, solidityCode);
+      const afterResolve = result.vulnerabilities.filter(v => !v.lineNumbers || v.lineNumbers.length === 0).length;
+      if (beforeResolve > afterResolve) {
+        this.logger.log(`📍 Resolved line numbers for ${beforeResolve - afterResolve}/${beforeResolve} vulnerabilities (by code scanning)`);
+      }
+
+      // ── Snap all line numbers away from empty lines (fix off-by-one from AI) ──
+      result.vulnerabilities = result.vulnerabilities.map(v => ({
+        ...v,
+        lineNumbers: v.lineNumbers && v.lineNumbers.length > 0
+          ? this.snapToNonEmptyLines(v.lineNumbers, codeLines)
+          : v.lineNumbers,
+      }));
+
       // ── Post-filter: remove vulnerabilities that match previously-fixed ones ──
       if (fixedVulnerabilities && fixedVulnerabilities.length > 0) {
         const beforeCount = result.vulnerabilities.length;
@@ -307,7 +324,7 @@ For each vulnerability found, provide:
 - severity: one of "critical", "high", "medium", "low", "info"
 - title: short descriptive title
 - description: what the issue is
-- lineNumbers: array of approximate line numbers (can be empty)
+- lineNumbers: array of line numbers where this vulnerability occurs — you MUST provide at least one line number for EACH vulnerability by counting lines in the code above. NEVER leave this empty.
 - recommendation: how to fix it
 - cweId: CWE identifier if applicable (e.g., "CWE-841")
 
@@ -408,6 +425,10 @@ Return ONLY valid JSON:
       }
     }
 
+    // Post-process: resolve line numbers for vulns where Gemini returned empty
+    // Caller must pass sourceCode for this to work.
+    // (We'll handle this in auditContract after validateAndBuildResult returns.)
+
     const overallScore = Math.max(0, Math.min(100, Number(raw.overallScore) || this.calculateScore(vulnerabilities)));
     const badge = this.getBadge(overallScore);
     const badgeColor = this.getBadgeColor(badge);
@@ -427,6 +448,118 @@ Return ONLY valid JSON:
       contractName,
       linesOfCode,
     };
+  }
+
+  /**
+   * Post-process: resolve missing lineNumbers by scanning source code
+   * for keywords from the vulnerability title/description.
+   */
+  private resolveLineNumbers(vulnerabilities: Vulnerability[], sourceCode: string): Vulnerability[] {
+    const lines = sourceCode.split('\n');
+
+    return vulnerabilities.map(v => {
+      // If Gemini already gave us line numbers, keep them
+      if (v.lineNumbers && v.lineNumbers.length > 0) return v;
+
+      // Extract keywords from title + description to search for
+      const searchTerms = this.extractSearchTerms(v);
+      const foundLines: number[] = [];
+
+      lines.forEach((line, idx) => {
+        const lineLower = line.toLowerCase().trim();
+        if (!lineLower || lineLower.startsWith('//') || lineLower.startsWith('*')) return;
+
+        for (const term of searchTerms) {
+          if (lineLower.includes(term)) {
+            foundLines.push(idx + 1); // 1-based line numbers
+            break;
+          }
+        }
+      });
+
+      // Limit to most relevant lines (max 5)
+      return { ...v, lineNumbers: this.snapToNonEmptyLines(foundLines.slice(0, 5), lines) };
+    });
+  }
+
+  /**
+   * Snap line numbers that point to empty/whitespace-only lines
+   * to the nearest non-empty line (prefer forward, then backward, max ±3).
+   */
+  private snapToNonEmptyLines(lineNumbers: number[], lines: string[]): number[] {
+    return lineNumbers.map(ln => {
+      const idx = ln - 1; // 0-based
+      // If the line has actual code, keep it
+      if (idx >= 0 && idx < lines.length && lines[idx].trim().length > 0) return ln;
+      // Search forward then backward up to 3 lines for non-empty code
+      for (let offset = 1; offset <= 3; offset++) {
+        const fwd = idx + offset;
+        if (fwd < lines.length && lines[fwd].trim().length > 0 && !lines[fwd].trim().startsWith('//')) {
+          return fwd + 1;
+        }
+        const bwd = idx - offset;
+        if (bwd >= 0 && lines[bwd].trim().length > 0 && !lines[bwd].trim().startsWith('//')) {
+          return bwd + 1;
+        }
+      }
+      return ln; // fallback: keep original
+    });
+  }
+
+  /**
+   * Extract meaningful search terms from a vulnerability for line matching.
+   */
+  private extractSearchTerms(v: Vulnerability): string[] {
+    const terms: string[] = [];
+    const combined = `${v.title} ${v.description} ${v.recommendation}`;
+
+    // Extract Solidity identifiers mentioned in backticks or quotes
+    const identifiers = combined.match(/[`'"]([a-zA-Z_][a-zA-Z0-9_]*(?:\.[a-zA-Z_][a-zA-Z0-9_]*)*)[`'"]/g);
+    if (identifiers) {
+      identifiers.forEach(id => {
+        const clean = id.replace(/[`'"]/g, '').toLowerCase();
+        if (clean.length > 2) terms.push(clean);
+      });
+    }
+
+    // Extract function-like patterns: word(...)
+    const funcPatterns = combined.match(/\b([a-zA-Z_][a-zA-Z0-9_]*)\s*\(/g);
+    if (funcPatterns) {
+      funcPatterns.forEach(fn => {
+        const name = fn.replace(/\s*\($/, '').toLowerCase();
+        if (name.length > 2 && !['the', 'for', 'use', 'has', 'can', 'may', 'via'].includes(name)) {
+          terms.push(name);
+        }
+      });
+    }
+
+    // Category-specific patterns
+    switch (v.category) {
+      case 'reentrancy':
+        terms.push('.call{', '.call(', '.transfer(', '.send(', 'external');
+        break;
+      case 'access-control':
+        terms.push('onlyowner', 'require(msg.sender', 'modifier', 'admin', 'owner');
+        break;
+      case 'overflow':
+        terms.push('unchecked', '+=', '-=', '*=');
+        break;
+      case 'gas':
+        terms.push('storage', 'memory', 'sload', '.length');
+        break;
+      case 'dos':
+        terms.push('for (', 'while (', '.length', 'loop');
+        break;
+      case 'oracle':
+        terms.push('block.timestamp', 'block.number', 'pricefeed', 'oracle');
+        break;
+      case 'frontrunning':
+        terms.push('approve(', 'transferfrom(', 'commit', 'reveal');
+        break;
+    }
+
+    // Deduplicate
+    return [...new Set(terms)];
   }
 
   private validateCategory(cat: string): Vulnerability['category'] {

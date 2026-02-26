@@ -396,6 +396,31 @@ Return ONLY valid JSON. No markdown, no extra text.`;
       // Sanitize AI-generated code (strip line numbers, etc.)
       result.editedCode = this.sanitizeCode(result.editedCode);
 
+      // ── Detect identical code: AI hallucinated changes but returned the same code ──
+      const originalNormalized = instruction.code.replace(/\s+/g, ' ').trim();
+      const editedNormalized = result.editedCode.replace(/\s+/g, ' ').trim();
+      if (originalNormalized === editedNormalized) {
+        this.logger.warn('⚠️ AI returned identical code — retrying with stronger emphasis...');
+        // Retry once with a more forceful prompt
+        const retryPrompt = `${prompt}\n\nCRITICAL: Your previous attempt returned IDENTICAL code with NO changes. You MUST actually modify the code to fix the issue. The editedCode MUST be DIFFERENT from the original. Make the concrete code change described in the instruction.`;
+        let retryResult: EditResult;
+        if (this.aiProvider === 'gemini') {
+          retryResult = await this.editWithGemini(retryPrompt);
+        } else if (this.aiProvider === 'ollama') {
+          retryResult = await this.editWithOllama(retryPrompt);
+        } else {
+          retryResult = this.getMockEditResult(instruction);
+        }
+        retryResult.editedCode = this.sanitizeCode(retryResult.editedCode);
+        const retryNormalized = retryResult.editedCode.replace(/\s+/g, ' ').trim();
+        if (retryNormalized !== originalNormalized) {
+          this.logger.log('✅ Retry produced different code — using retried result');
+          result = retryResult;
+        } else {
+          this.logger.warn('⚠️ Retry also returned identical code — proceeding anyway');
+        }
+      }
+
       // ── Debug: log what the AI returned ──
       const editedLines = result.editedCode.split('\n');
       const nonEmptyLines = editedLines.filter(l => l.trim() !== '').length;
@@ -530,9 +555,26 @@ Return ONLY valid JSON. No markdown, no extra text.`;
       generationConfig: { responseMimeType: 'application/json' },
     });
 
-    const result = await model.generateContent(prompt);
-    const text = result.response.text();
-    return this.parseEditResponse(text);
+    const MAX_RETRIES = 3;
+    for (let attempt = 1; attempt <= MAX_RETRIES; attempt++) {
+      try {
+        const result = await model.generateContent(prompt);
+        const text = result.response.text();
+        return this.parseEditResponse(text);
+      } catch (err: any) {
+        const msg = err?.message || '';
+        const is429 = msg.includes('429') || msg.includes('Resource exhausted');
+        const isNetwork = msg.includes('fetch failed') || msg.includes('ECONNRESET') || msg.includes('ETIMEDOUT');
+        if ((is429 || isNetwork) && attempt < MAX_RETRIES) {
+          const delay = is429 ? attempt * 10 : attempt * 5;
+          this.logger.warn(`⚠️ Gemini ${is429 ? '429 rate limit' : 'network error'} — retry ${attempt}/${MAX_RETRIES} in ${delay}s...`);
+          await new Promise(r => setTimeout(r, delay * 1000));
+          continue;
+        }
+        throw err;
+      }
+    }
+    throw new Error('Gemini retries exhausted'); // unreachable but satisfies TS
   }
 
   private parseEditResponse(text: string): EditResult {

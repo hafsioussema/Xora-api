@@ -25,6 +25,14 @@ export class GenerateNFTDto {
   @IsOptional()
   @IsBoolean()
   singleImage?: boolean;
+
+  @IsOptional()
+  @IsString()
+  provider?: string;
+
+  @IsOptional()
+  @IsString()
+  apiKey?: string;
 }
 
 export class NFTResponseDto {

@@ -47,9 +47,22 @@ export class NFTService {
 
   private initHedera() {
     this.hederaOperatorId = this.configService.get<string>('HEDERA_OPERATOR_ID') || '';
-    this.hederaOperatorKey = this.configService.get<string>('HEDERA_OPERATOR_KEY') || '';
+    // Strip 0x prefix if present (ECDSA hex keys from Hedera portal often have it)
+    const rawKey = this.configService.get<string>('HEDERA_OPERATOR_KEY') || '';
+    this.hederaOperatorKey = rawKey.startsWith('0x') ? rawKey.slice(2) : rawKey;
     const network = this.configService.get<string>('HEDERA_NETWORK') || 'testnet';
-    this.hederaNftTokenId = this.configService.get<string>('HEDERA_NFT_TOKEN_ID') || null;
+
+    // Validate HEDERA_NFT_TOKEN_ID — must be Hedera format (0.0.XXXXX), not an Ethereum address
+    const rawTokenId = this.configService.get<string>('HEDERA_NFT_TOKEN_ID') || '';
+    if (rawTokenId && /^\d+\.\d+\.\d+$/.test(rawTokenId)) {
+      this.hederaNftTokenId = rawTokenId;
+      console.log(`[NFTService] Using existing NFT collection: ${rawTokenId}`);
+    } else {
+      if (rawTokenId) {
+        console.warn(`[NFTService] HEDERA_NFT_TOKEN_ID="${rawTokenId}" is not valid Hedera format (expected 0.0.XXXXX) — will create a new collection`);
+      }
+      this.hederaNftTokenId = null;
+    }
 
     if (this.hederaOperatorId && this.hederaOperatorKey) {
       try {
@@ -101,13 +114,13 @@ export class NFTService {
     }
 
     try {
-      const { prompt, modelId, supply, styles, steps = 1 } = generateNFTDto;
+      const { prompt, modelId, supply, styles, steps = 1, provider = 'free', apiKey } = generateNFTDto;
       const count = generateNFTDto.singleImage ? 1 : supply;
       const savedNFTs = [];
 
       for (let i = 0; i < count; i++) {
         // 1) Generate image with AI
-        const imageUrl = await this.generateImage(prompt, modelId, styles, i);
+        const imageUrl = await this.generateImage(prompt, modelId, styles, i, provider, apiKey);
 
         // 2) Upload to IPFS (image + metadata)
         const { ipfsImageUrl, tokenURI } = await this.uploadToIPFS(
@@ -160,55 +173,185 @@ export class NFTService {
 
   // ═════════════════════ AI IMAGE GEN ═════════════════════
 
-  private async generateImage(prompt: string, modelId: string, styles: string[], index: number): Promise<string> {
+  private async generateImage(prompt: string, modelId: string, styles: string[], index: number, provider: string, apiKey?: string): Promise<string> {
     const styleStr = styles.length > 0 ? `, ${styles.join(', ')} style` : '';
     const fullPrompt = `${prompt}${styleStr}, high quality, detailed, digital art, NFT artwork`;
 
-    // 1) Try Gemini image generation (free tier)
-    const geminiKey = this.configService.get<string>('GEMINI_API_KEY');
-    if (geminiKey) {
-      try {
-        console.log(`[NFTService] Generating with Gemini: "${fullPrompt.slice(0, 60)}..."`);
-        const geminiRes = await fetch(
-          `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash-exp-image-generation:generateContent?key=${geminiKey}`,
-          {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              contents: [{ parts: [{ text: `Generate an image: ${fullPrompt}` }] }],
-              generationConfig: { responseModalities: ['TEXT', 'IMAGE'] },
-            }),
-          },
-        );
+    switch (provider.toLowerCase()) {
+      case 'gemini':
+        return this.generateImageGemini(fullPrompt, apiKey);
+      case 'openai':
+        return this.generateImageOpenAI(fullPrompt, apiKey);
+      case 'fal':
+        return this.generateImageFal(fullPrompt, modelId, apiKey);
+      case 'free':
+      default:
+        return this.generateImageFree(fullPrompt, index);
+    }
+  }
 
-        if (geminiRes.ok) {
-          const data = await geminiRes.json() as any;
+  private async generateImageGemini(fullPrompt: string, customApiKey?: string): Promise<string> {
+    const geminiKey = customApiKey || this.configService.get<string>('GEMINI_API_KEY');
+    if (!geminiKey) throw new BadRequestException('Gemini API key is required you must supply one');
+
+    const geminiModels = [
+      'gemini-2.5-flash-image',
+      'gemini-2.0-flash-exp-image-generation',
+      'imagen-4.0-fast-generate-001',
+    ];
+
+    for (const model of geminiModels) {
+      try {
+        const isImagen = model.startsWith('imagen');
+        console.log(`[NFTService] Trying Gemini provider with model ${model}...`);
+
+        const url = isImagen
+          ? `https://generativelanguage.googleapis.com/v1beta/models/${model}:predict?key=${geminiKey}`
+          : `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${geminiKey}`;
+
+        const body = isImagen
+          ? {
+            instances: [{ prompt: fullPrompt }],
+            parameters: { sampleCount: 1 },
+          }
+          : {
+            contents: [{ parts: [{ text: `Generate an image: ${fullPrompt}` }] }],
+            generationConfig: { responseModalities: ['TEXT', 'IMAGE'] },
+          };
+
+        const controller = new AbortController();
+        const timeout = setTimeout(() => controller.abort(), 60000);
+        const res = await fetch(url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body),
+          signal: controller.signal,
+        });
+        clearTimeout(timeout);
+
+        if (res.ok) {
+          const data = await res.json() as any;
+
+          if (isImagen && data?.predictions?.length > 0) {
+            const b64 = data.predictions[0].bytesBase64Encoded;
+            if (b64) {
+              console.log(`[NFTService] ✓ Image generated with ${model} (${(b64.length / 1024).toFixed(0)} KB base64)`);
+              return `data:image/png;base64,${b64}`;
+            }
+          }
+
           const parts = data?.candidates?.[0]?.content?.parts || [];
           for (const part of parts) {
             if (part.inlineData) {
               const b64 = part.inlineData.data;
               const mime = part.inlineData.mimeType || 'image/png';
-              console.log(`[NFTService] ✓ Image generated with Gemini (${(b64.length / 1024).toFixed(0)} KB base64)`);
+              console.log(`[NFTService] ✓ Image generated with ${model} (${(b64.length / 1024).toFixed(0)} KB base64)`);
               return `data:${mime};base64,${b64}`;
             }
           }
-          console.warn('[NFTService] Gemini returned no image data');
+          console.warn(`[NFTService] ${model} returned OK but no image data`);
         } else {
-          const errBody = await geminiRes.text();
-          console.warn(`[NFTService] Gemini returned ${geminiRes.status}: ${errBody.slice(0, 150)}`);
+          const errBody = await res.text();
+          console.warn(`[NFTService] ${model} returned ${res.status}: ${errBody.slice(0, 150)}`);
+
+          if (res.status === 429) {
+            console.log('[NFTService] Rate limited, waiting 3s before next model...');
+            await new Promise(r => setTimeout(r, 3000));
+          } else if (res.status === 400 || res.status === 403) {
+            throw new Error(`Gemini API key invalid or lacked permissions: ${res.status}`);
+          }
         }
       } catch (e: any) {
-        console.warn(`[NFTService] Gemini failed: ${e.message}`);
+        console.warn(`[NFTService] ${model} failed: ${e.message}`);
+        if (e.message.includes('API key invalid')) {
+          throw new BadRequestException(e.message);
+        }
       }
     }
+    throw new BadRequestException('All Gemini image models failed. Please check your API key quotas.');
+  }
 
-    // 2) Fallback: Pollinations.ai (free, no API key)
+  private async generateImageOpenAI(fullPrompt: string, customApiKey?: string): Promise<string> {
+    if (!customApiKey) throw new BadRequestException('OpenAI API key is required');
+    console.log(`[NFTService] Generating with OpenAI DALL-E 3...`);
+
+    try {
+      const response = await fetch('https://api.openai.com/v1/images/generations', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${customApiKey}`
+        },
+        body: JSON.stringify({
+          model: 'dall-e-3',
+          prompt: fullPrompt,
+          n: 1,
+          size: '1024x1024',
+          response_format: 'b64_json'
+        })
+      });
+
+      if (!response.ok) {
+        const error = await response.json() as any;
+        throw new Error(error.error?.message || response.statusText);
+      }
+
+      const data = await response.json() as any;
+      const b64 = data.data?.[0]?.b64_json;
+      if (b64) {
+        console.log(`[NFTService] ✓ Image generated with OpenAI`);
+        return `data:image/png;base64,${b64}`;
+      }
+      throw new Error('No image returned from OpenAI');
+    } catch (error: any) {
+      console.error(`[NFTService] OpenAI error:`, error.message);
+      throw new BadRequestException(`OpenAI generation failed: ${error.message}`);
+    }
+  }
+
+  private async generateImageFal(fullPrompt: string, modelId: string, customApiKey?: string): Promise<string> {
+    if (!customApiKey) throw new BadRequestException('Fal.ai API key is required');
+    console.log(`[NFTService] Generating with Fal.ai...`);
+
+    try {
+      fal.config({ credentials: customApiKey });
+      const response = await fal.subscribe(modelId || 'fal-ai/flux/schnell', {
+        input: { prompt: fullPrompt, num_images: 1, image_size: { width: 1024, height: 1024 } }
+      });
+
+      const imageUrl = response.data?.images?.[0]?.url;
+      if (imageUrl) {
+        console.log(`[NFTService] ✓ Image generated with Fal.ai`);
+        return imageUrl;
+      }
+      throw new Error('No image returned from Fal.ai');
+    } catch (error: any) {
+      console.error(`[NFTService] Fal error:`, error.message);
+      throw new BadRequestException(`Fal.ai generation failed: ${error.message}`);
+    }
+  }
+
+  private async generateImageFree(fullPrompt: string, index: number): Promise<string> {
+    console.log('[NFTService] Falling back to free Pollinations.ai...');
     const encodedPrompt = encodeURIComponent(fullPrompt);
     const seed = Date.now() + index;
-    const model = modelId || 'flux';
-    const pollinationsUrl = `https://image.pollinations.ai/prompt/${encodedPrompt}?width=1024&height=1024&seed=${seed}&nologo=true&model=${model}`;
-    console.log(`[NFTService] Fallback: Pollinations.ai URL generated (model=${model})`);
-    return pollinationsUrl;
+    const pollinationsUrl = `https://image.pollinations.ai/prompt/${encodedPrompt}?width=1024&height=1024&seed=${seed}&nologo=true&model=flux`;
+
+    try {
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 60000);
+      const prefetch = await fetch(pollinationsUrl, { signal: controller.signal, redirect: 'follow' });
+      clearTimeout(timeout);
+      if (prefetch.ok) {
+        console.log(`[NFTService] ✓ Free image ready`);
+        return pollinationsUrl;
+      }
+      console.warn(`[NFTService] Free provider returned ${prefetch.status}`);
+    } catch (e: any) {
+      console.warn(`[NFTService] Free provider failed: ${e.message}`);
+    }
+
+    throw new InternalServerErrorException('Free image generation provider is currently unavailable. Please try using a premium provider with your own custom API key.');
   }
 
   // ═════════════════════ IPFS (PINATA) ═════════════════════
@@ -387,7 +530,7 @@ export class NFTService {
 
     console.log('[NFTService] Creating new NFT collection on Hedera...');
 
-    const supplyKey = PrivateKey.fromStringDer(this.hederaOperatorKey);
+    const supplyKey = PrivateKey.fromStringECDSA(this.hederaOperatorKey);
 
     const createTx = new TokenCreateTransaction()
       .setTokenName('PromptChain AI NFT')

@@ -181,7 +181,24 @@ export class HardhatCompilerService {
           }
         }
 
-        // Retry after potential install
+        // ── Auto-fix type errors (e.g. mapping declared as bool but used as uint256) ──
+        if (/Type \w+ is not implicitly convertible to expected type \w+/.test(compileError)) {
+          try {
+            let code = fs.readFileSync(contractPath, 'utf-8');
+            const fixedCode = this.autoFixTypeErrors(code, compileError);
+            if (fixedCode !== code) {
+              fs.writeFileSync(contractPath, fixedCode);
+              // Clear artifacts/cache so Hardhat re-compiles from scratch
+              for (const dir of [path.join(this.workDir, 'artifacts'), path.join(this.workDir, 'cache')]) {
+                if (fs.existsSync(dir)) fs.rmSync(dir, { recursive: true, force: true });
+              }
+            }
+          } catch (fixErr) {
+            this.logger.warn(`⚠️ Auto-fix type errors failed: ${(fixErr as any).message}`);
+          }
+        }
+
+        // Retry after potential install / auto-fix
         this.logger.warn('⚠️ Retrying once before falling back');
         try {
           compileOutput = execSync('CI=true npx hardhat compile --show-stack-traces', {
@@ -629,6 +646,67 @@ export default config;
     );
 
     return result;
+  }
+
+  /**
+   * Attempt to auto-fix Solidity type errors detected during compilation.
+   * Focuses on mapping value-type mismatches (e.g., mapping declared as
+   * `mapping(uint256 => bool)` but assigned / read as `uint256`).
+   * Returns the fixed code, or the original code if no fixes could be applied.
+   */
+  private autoFixTypeErrors(code: string, compileErrors: string): string {
+    let fixed = code;
+    let anyFix = false;
+
+    // Pattern: "Type X is not implicitly convertible to expected type Y."
+    // followed by  --> file:line:col:\n    |\nNN | <source line>
+    const typeErrRe =
+      /Type (\w[\w\[\]]*) is not implicitly convertible to expected type (\w[\w\[\]]*)\.[\s\S]*?\n\s*\d+\s*\|\s*(.*)/g;
+
+    // Collect mapping fixes: mappingName → { fromType (wrong), toType (correct) }
+    const mappingFixes = new Map<string, { fromType: string; toType: string }>();
+
+    let m: RegExpExecArray | null;
+    while ((m = typeErrRe.exec(compileErrors)) !== null) {
+      const sourceType = m[1]; // type of the value being assigned
+      const targetType = m[2]; // declared / expected type (the wrong one)
+      const srcLine = m[3].trim();
+
+      // Case 1: mapping assignment   mappingName[key] = value;
+      const assignMatch = srcLine.match(/(\w+)\s*\[.*?\]\s*=/);
+      if (assignMatch) {
+        mappingFixes.set(assignMatch[1], { fromType: targetType, toType: sourceType });
+        continue;
+      }
+
+      // Case 2: mapping read   Type varName = mappingName[key];
+      const readMatch = srcLine.match(/=\s*(\w+)\s*\[.*?\]\s*;/);
+      if (readMatch && !mappingFixes.has(readMatch[1])) {
+        mappingFixes.set(readMatch[1], { fromType: sourceType, toType: targetType });
+      }
+    }
+
+    // Apply mapping declaration fixes
+    for (const [mappingName, { fromType, toType }] of mappingFixes) {
+      // Match:  mapping( KeyType => <fromType> ) ... <mappingName>
+      const declRe = new RegExp(
+        `(mapping\\s*\\([^)]*=>\\s*)${fromType}(\\s*\\)[^;]*\\b${mappingName}\\b)`,
+        'g',
+      );
+      const newCode = fixed.replace(declRe, `$1${toType}$2`);
+      if (newCode !== fixed) {
+        this.logger.log(
+          `🔧 Auto-fix: Changed mapping ${mappingName} value type from ${fromType} to ${toType}`,
+        );
+        fixed = newCode;
+        anyFix = true;
+      }
+    }
+
+    if (anyFix) {
+      this.logger.log(`🔧 Applied ${mappingFixes.size} type-error auto-fix(es)`);
+    }
+    return fixed;
   }
 
   /**

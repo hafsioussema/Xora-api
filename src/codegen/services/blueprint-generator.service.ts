@@ -169,7 +169,7 @@ Return ONLY valid JSON, no additional text or markdown.`;
    */
   private async generateWithGemini(systemPrompt: string, userPrompt: string): Promise<ContractBlueprint> {
     const model = this.genAI.getGenerativeModel({
-      model: 'gemini-2.0-flash',
+      model: 'gemini-2.5-flash',
       generationConfig: {
         responseMimeType: 'application/json',
       },
@@ -487,7 +487,7 @@ Output ONLY the complete Solidity code. No markdown, no explanations, no comment
    */
   private async generateCodeWithGemini(systemPrompt: string, userPrompt: string): Promise<string> {
     const model = this.genAI.getGenerativeModel({
-      model: 'gemini-2.0-flash',
+      model: 'gemini-2.5-flash',
     });
 
     const response = await model.generateContent([

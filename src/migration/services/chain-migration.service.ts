@@ -398,7 +398,7 @@ CRITICAL: The output must be valid, deployable ${target.language} code for ${tar
 
   private async translateWithGemini(systemPrompt: string, userPrompt: string): Promise<string> {
     const model = this.genAI.getGenerativeModel({
-      model: 'gemini-2.0-flash',
+      model: 'gemini-2.5-flash',
       generationConfig: { temperature: 0.1, topP: 0.95, topK: 40, maxOutputTokens: 16384 },
     });
 

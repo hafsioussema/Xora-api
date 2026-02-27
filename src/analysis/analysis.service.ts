@@ -77,7 +77,7 @@ Respond ONLY with valid JSON matching this structure.`;
         if (apiKey) {
             // Use Gemini API
             const response = await fetch(
-                `${this.apiUrl}/models/gemini-2.0-flash:generateContent?key=${apiKey}`,
+                `${this.apiUrl}/models/gemini-2.5-flash:generateContent?key=${apiKey}`,
                 {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },

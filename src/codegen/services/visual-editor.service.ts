@@ -488,6 +488,8 @@ Return ONLY valid JSON. No markdown, no extra text.`;
     success: boolean;
     errors: { message: string; line?: number; severity: string }[];
     warnings: string[];
+    abi?: string;
+    bytecode?: string;
   }> {
     this.logger.log('🔨 Running compile check...');
 
@@ -510,6 +512,8 @@ Return ONLY valid JSON. No markdown, no extra text.`;
         success: result.success,
         errors: compileErrors,
         warnings,
+        abi: result.abi,
+        bytecode: result.bytecode,
       };
     } catch (error) {
       this.logger.error(`❌ Compile check failed: ${error.message}`);

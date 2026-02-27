@@ -74,6 +74,8 @@ export class VisualEditorController {
     success: boolean;
     errors: { message: string; line?: number; severity: string }[];
     warnings: string[];
+    abi?: string;
+    bytecode?: string;
   }> {
     this.logger.log('🔨 Compile check request');
     return this.visualEditorService.compileCheck(dto.code);

@@ -20,6 +20,7 @@ import { SecurityAuditModule } from './security-audit/security-audit.module';
  */
 import { WorkflowsModule } from './workflows/workflows.module';
 import { ScrapingModule } from './scraping/scraping.module';
+import { AIModule } from './ai/ai.module';
 
 @Module({
   imports: [
@@ -46,6 +47,7 @@ import { ScrapingModule } from './scraping/scraping.module';
     OptimizationModule,
     SecurityAuditModule,
     ScrapingModule,
+    AIModule,
   ],
   controllers: [AppController],
   providers: [AppService],

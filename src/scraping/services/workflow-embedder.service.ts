@@ -2,6 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import OpenAI from 'openai';
 import { Pinecone } from '@pinecone-database/pinecone';
+import { GoogleGenerativeAI } from '@google/generative-ai';
 import { CleanedWorkflow } from './workflow-cleaner.service';
 
 export interface SimilarWorkflow {
@@ -15,56 +16,135 @@ export interface SimilarWorkflow {
     url: string;
 }
 
+const WORKFLOW_NAMESPACE = 'workflows';
+
 @Injectable()
 export class WorkflowEmbedderService {
     private readonly logger = new Logger(WorkflowEmbedderService.name);
     private openai: OpenAI;
     private pinecone: Pinecone;
-    private index: any;
+    private mixedbreadKey: string;
+    private gemini: GoogleGenerativeAI;
 
     constructor(private configService: ConfigService) {
         const openAiKey = configService.get('OPENAI_API_KEY');
+        this.mixedbreadKey = configService.get('MIXEDBREAD_API_KEY');
+        const geminiKey = configService.get('GEMINI_API_KEY');
         const pineconeKey = configService.get('PINECONE_API_KEY');
 
+        if (geminiKey) {
+            this.gemini = new GoogleGenerativeAI(geminiKey);
+            this.logger.log('✨ WorkflowEmbedder: Gemini provider loaded');
+        }
+        if (this.mixedbreadKey) {
+            this.logger.log('✨ WorkflowEmbedder: Mixedbread provider loaded');
+        }
         if (openAiKey) {
             this.openai = new OpenAI({ apiKey: openAiKey });
-        } else {
-            this.logger.warn('OPENAI_API_KEY is not configured. Embeddings will not work.');
+            this.logger.log('✨ WorkflowEmbedder: OpenAI provider loaded');
         }
 
         if (pineconeKey) {
             this.pinecone = new Pinecone({ apiKey: pineconeKey });
-            const indexName = configService.get('PINECONE_INDEX_NAME') || 'n8n-workflows';
-            this.index = this.pinecone.index(indexName);
-        } else {
-            this.logger.warn('PINECONE_API_KEY is not configured. Vector search will not work.');
+            this.logger.log(`📌 WorkflowEmbedder: Pinecone initialized (namespace="${WORKFLOW_NAMESPACE}")`);
         }
+    }
+
+    private getIndex() {
+        if (!this.pinecone) return null;
+        const indexName = this.configService.get('PINECONE_INDEX_NAME') || 'promptchain-workflows';
+        return this.pinecone.index(indexName).namespace(WORKFLOW_NAMESPACE);
+    }
+
+    /**
+     * Generate embedding using configured provider
+     */
+    private async generateEmbedding(text: string): Promise<number[]> {
+        // 1. Try Mixedbread (Native 1024 dims)
+        if (this.mixedbreadKey) {
+            try {
+                const response = await fetch('https://api.mixedbread.ai/v1/embeddings', {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'Authorization': `Bearer ${this.mixedbreadKey}`
+                    },
+                    body: JSON.stringify({
+                        model: 'mixedbread-ai/mxbai-embed-large-v1',
+                        input: text,
+                        normalized: true,
+                        encoding_format: 'float'
+                    })
+                });
+
+                if (response.ok) {
+                    const data = await response.json();
+                    this.logger.log('🍞 Mixedbread embedding successful');
+                    return data.data[0].embedding;
+                }
+            } catch (error) {
+                this.logger.error(`Mixedbread embedding failed: ${error.message}`);
+                // Fallback
+            }
+        }
+
+        // 2. Try OpenAI (Supports explicit 1024 dims)
+        if (this.openai) {
+            try {
+                const response = await this.openai.embeddings.create({
+                    model: 'text-embedding-3-small',
+                    input: text,
+                    dimensions: 1024
+                });
+                this.logger.log('🤖 OpenAI embedding successful (1024 dims)');
+                return response.data[0].embedding;
+            } catch (error) {
+                this.logger.error(`OpenAI embedding failed: ${error.message}`);
+                // Fallback
+            }
+        }
+
+        // 3. Try Gemini (Fallback, with slice to 1024)
+        if (this.gemini) {
+            try {
+                const model = this.gemini.getGenerativeModel({ model: "gemini-embedding-001" });
+                const result = await model.embedContent(text);
+                let values = result.embedding.values;
+                if (values && values.length > 0) {
+                    if (values.length > 1024) {
+                        values = values.slice(0, 1024);
+                    }
+                    this.logger.log(`✨ Gemini embedding successful (${values.length} dims)`);
+                    return values;
+                }
+            } catch (error) {
+                this.logger.error(`Gemini embedding failed: ${error.message}`);
+            }
+        }
+
+        throw new Error('No embedding provider available or all failed');
     }
 
     /**
      * Embed single workflow and upsert to Pinecone
      */
     async embedWorkflow(workflow: CleanedWorkflow): Promise<void> {
-        if (!this.openai || !this.index) {
-            throw new Error('Embedder is not configured properly');
+        if (!this.getIndex()) {
+            throw new Error('Pinecone index is not configured');
         }
 
         try {
             // Create embedding
-            const embedding = await this.openai.embeddings.create({
-                model: 'text-embedding-3-small',
-                input: workflow.richDescription,
-                dimensions: 1536
-            });
+            const vector = await this.generateEmbedding(workflow.richDescription);
 
-            // Prepare metadata (Pinecone has size limits)
+            // Prepare metadata
             const metadata = {
                 source: workflow.source || '',
                 url: workflow.url || '',
-                title: (workflow.title || '').substring(0, 200), // Limit length
+                title: (workflow.title || '').substring(0, 200),
                 description: (workflow.description || '').substring(0, 500),
                 category: workflow.category || '',
-                integrations: (workflow.integrations || []).slice(0, 10), // Max 10
+                integrations: (workflow.integrations || []).slice(0, 10),
                 platforms: workflow.platforms || [],
                 features: (workflow.features || []).slice(0, 10),
                 nodeCount: workflow.nodeCount || 0,
@@ -72,11 +152,13 @@ export class WorkflowEmbedderService {
             };
 
             // Upsert to Pinecone
-            await this.index.upsert([{
-                id: workflow.id,
-                values: embedding.data[0].embedding,
-                metadata: metadata
-            }]);
+            await this.getIndex().upsert({
+                records: [{
+                    id: workflow.id,
+                    values: vector,
+                    metadata: metadata
+                }]
+            });
 
             this.logger.log(`✅ Embedded: ${workflow.title}`);
         } catch (error) {
@@ -86,15 +168,13 @@ export class WorkflowEmbedderService {
     }
 
     /**
-     * Batch embed workflows (handles rate limiting)
+     * Batch embed workflows
      */
-    async embedWorkflowsBatch(workflows: CleanedWorkflow[], batchSize: number = 100): Promise<void> {
+    async embedWorkflowsBatch(workflows: CleanedWorkflow[], batchSize: number = 20): Promise<void> {
         for (let i = 0; i < workflows.length; i += batchSize) {
             const batch = workflows.slice(i, i + batchSize);
-
             this.logger.log(`Processing batch ${Math.floor(i / batchSize) + 1}/${Math.ceil(workflows.length / batchSize)}`);
 
-            // Process batch in parallel
             await Promise.all(
                 batch.map(workflow =>
                     this.embedWorkflow(workflow).catch(error => {
@@ -103,39 +183,32 @@ export class WorkflowEmbedderService {
                 )
             );
 
-            // Rate limit delay (OpenAI: 3000 RPM, Pinecone: no strict limit)
             if (i + batchSize < workflows.length) {
-                await this.delay(1000);
+                await this.delay(500); // Small delay
             }
         }
     }
 
     /**
-     * Search similar workflows by semantic similarity
+     * Search similar workflows
      */
     async searchSimilarWorkflows(
         query: string,
         topK: number = 5,
         filters?: any
     ): Promise<SimilarWorkflow[]> {
-        if (!this.openai || !this.index) {
-            throw new Error('Embedder is not configured properly');
+        if (!this.getIndex()) {
+            throw new Error('Pinecone index is not configured');
         }
 
         try {
-            // Embed query
-            const queryEmbedding = await this.openai.embeddings.create({
-                model: 'text-embedding-3-small',
-                input: query,
-                dimensions: 1536
-            });
+            const vector = await this.generateEmbedding(query);
 
-            // Search Pinecone
-            const results = await this.index.query({
-                vector: queryEmbedding.data[0].embedding,
+            const results = await this.getIndex().query({
+                vector,
                 topK,
                 includeMetadata: true,
-                filter: filters // e.g., { category: 'AI Assistant' }
+                filter: filters
             });
 
             return results.matches.map(match => {
@@ -161,9 +234,9 @@ export class WorkflowEmbedderService {
      * Delete workflow from vector DB
      */
     async deleteWorkflow(workflowId: string): Promise<void> {
-        if (!this.index) return;
+        if (!this.getIndex()) return;
         try {
-            await this.index.deleteOne(workflowId);
+            await this.getIndex().deleteOne({ id: workflowId });
             this.logger.log(`Deleted workflow ${workflowId} from vector DB`);
         } catch (error) {
             this.logger.error(`Fail to delete workflow ${workflowId}: ${error.message}`);
@@ -174,9 +247,9 @@ export class WorkflowEmbedderService {
      * Get workflow count in vector DB
      */
     async getWorkflowCount(): Promise<number> {
-        if (!this.index) return 0;
+        if (!this.getIndex()) return 0;
         try {
-            const stats = await this.index.describeIndexStats();
+            const stats = await this.getIndex().describeIndexStats();
             return stats.totalRecordCount || 0;
         } catch (error) {
             this.logger.error(`Fail to get workflow count: ${error.message}`);

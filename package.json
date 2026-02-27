@@ -16,7 +16,8 @@
     "scrape:n8n": "ts-node src/scraping/scripts/run-scraper.ts --n8n-pages=100 --xyz-pages=0",
     "scrape:xyz": "ts-node src/scraping/scripts/run-scraper.ts --n8n-pages=0 --xyz-pages=100",
     "scrape:fast": "ts-node src/scraping/scripts/run-scraper.ts --n8n-pages=10 --xyz-pages=10",
-    "scrape:no-embed": "ts-node src/scraping/scripts/run-scraper.ts --skip-embedding"
+    "scrape:no-embed": "ts-node src/scraping/scripts/run-scraper.ts --skip-embedding",
+    "scrape:docs": "ts-node src/scraping/scripts/run-doc-scraper.ts scrape-docs"
   },
   "keywords": [
     "nestjs",
@@ -38,10 +39,12 @@
     "@nestjs/mongoose": "^11.0.0",
     "@nestjs/passport": "^11.0.0",
     "@nestjs/platform-express": "^11.0.0",
+    "@nestjs/schedule": "^6.1.1",
     "@nestjs/swagger": "^11.0.0",
     "@openzeppelin/contracts": "^5.4.0",
     "@pinecone-database/pinecone": "^7.1.0",
     "@types/cheerio": "^0.22.35",
+    "@types/cron": "^2.0.1",
     "@types/jsonwebtoken": "^9.0.10",
     "@types/uuid": "^10.0.0",
     "axios": "^1.13.5",
@@ -57,6 +60,7 @@
     "jsonwebtoken": "^9.0.3",
     "mongoose": "^7.0.0",
     "multer": "^2.0.2",
+    "nest-commander": "^3.20.1",
     "openai": "^6.21.0",
     "passport": "^0.6.0",
     "passport-jwt": "^4.0.0",

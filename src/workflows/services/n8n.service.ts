@@ -438,8 +438,14 @@ export class N8nService {
             config.PLATFORM = 'telegram';
         }
 
-        // Step 4: Generate the workflow JSON
-        const workflowJson = await this.generateWorkflow(templateId, config);
+        // Step 4: Generate or Use AI-Generated workflow JSON
+        let workflowJson: any;
+        if (metadata.aiGeneratedWorkflow) {
+            this.logger.log('Using AI-generated workflow JSON from RAG');
+            workflowJson = this.replaceVariables(metadata.aiGeneratedWorkflow, config);
+        } else {
+            workflowJson = await this.generateWorkflow(templateId, config);
+        }
 
         // Step 5: Deploy & activate
         const { id, active } = await this.deployWorkflow(workflowJson);

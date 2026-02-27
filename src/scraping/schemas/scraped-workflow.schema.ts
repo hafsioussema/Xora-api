@@ -62,3 +62,17 @@ ScrapedWorkflowSchema.index({ source: 1 });
 ScrapedWorkflowSchema.index({ category: 1 });
 ScrapedWorkflowSchema.index({ platforms: 1 });
 ScrapedWorkflowSchema.index({ integrations: 1 });
+ScrapedWorkflowSchema.index({
+    title: 'text',
+    description: 'text',
+    integrations: 'text',
+    category: 'text'
+}, {
+    weights: {
+        title: 10,
+        integrations: 5,
+        category: 3,
+        description: 1
+    },
+    name: 'WorkflowTextIndex'
+});

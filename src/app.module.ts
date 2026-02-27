@@ -19,6 +19,7 @@ import { SecurityAuditModule } from './security-audit/security-audit.module';
  * Module racine de l'application
  */
 import { WorkflowsModule } from './workflows/workflows.module';
+import { ScrapingModule } from './scraping/scraping.module';
 
 @Module({
   imports: [
@@ -44,6 +45,7 @@ import { WorkflowsModule } from './workflows/workflows.module';
     DeploymentModule,
     OptimizationModule,
     SecurityAuditModule,
+    ScrapingModule,
   ],
   controllers: [AppController],
   providers: [AppService],

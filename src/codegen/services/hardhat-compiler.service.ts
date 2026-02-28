@@ -128,6 +128,9 @@ export class HardhatCompilerService {
       // Fix Java/C++ style for-each loops that AI sometimes generates
       solidityCode = this.fixForEachLoops(solidityCode);
 
+      // Fix common LLM Solidity mistakes (NatSpec, type typos, etc.)
+      solidityCode = this.sanitizeSolidityCode(solidityCode);
+
       // Write contract file
       fs.writeFileSync(contractPath, solidityCode);
       this.logger.log(`📝 Wrote contract to ${contractPath}`);
@@ -399,9 +402,9 @@ export class HardhatCompilerService {
 const config = {
   solidity: {
     compilers: [
-      { version: "0.8.20", settings: { optimizer: { enabled: true, runs: 200 } } },
-      { version: "0.8.24", settings: { optimizer: { enabled: true, runs: 200 } } },
-      { version: "0.8.28", settings: { optimizer: { enabled: true, runs: 200 } } },
+      { version: "0.8.20", settings: { viaIR: true, optimizer: { enabled: true, runs: 200 } } },
+      { version: "0.8.24", settings: { viaIR: true, optimizer: { enabled: true, runs: 200 } } },
+      { version: "0.8.28", settings: { viaIR: true, optimizer: { enabled: true, runs: 200 } } },
     ],
   },
   networks: { hardhat: { chainId: 1337 } },
@@ -707,6 +710,70 @@ export default config;
       this.logger.log(`🔧 Applied ${mappingFixes.size} type-error auto-fix(es)`);
     }
     return fixed;
+  }
+
+  /**
+   * Sanitize AI-generated Solidity code to fix common LLM mistakes
+   * that cause compilation failures.
+   */
+  private sanitizeSolidityCode(code: string): string {
+    let result = code;
+
+    // 1. Fix NatSpec @return tags that don't contain parameter names
+    // Hardhat requires @return tags to name the return variable for multi-return functions.
+    // Safest fix: remove all @return lines (they're documentation only, not functional).
+    result = result.replace(/^\s*\*?\s*@return\s+.*$/gm, (match) => {
+      // Keep it if it looks like it has a valid param name: "@return paramName Description"
+      if (/^\s*\*?\s*@return\s+[a-zA-Z_]\w*\s/.test(match)) {
+        return match;
+      }
+      this.logger.warn(`🔧 Removing malformed @return tag: ${match.trim()}`);
+      return '';
+    });
+
+    // 2. Fix common type typos (e.g. uint252 → uint256, uint12 → uint128, etc.)
+    const validUintSizes = new Set([8, 16, 24, 32, 40, 48, 56, 64, 72, 80, 88, 96, 104, 112, 120, 128, 136, 144, 152, 160, 168, 176, 184, 192, 200, 208, 216, 224, 232, 240, 248, 256]);
+    const validIntSizes = new Set(validUintSizes);
+    const validBytesSizes = new Set([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32]);
+
+    // Fix uint/int with invalid bit width
+    result = result.replace(/\b(u?int)(\d+)\b/g, (match, prefix, sizeStr) => {
+      const size = parseInt(sizeStr, 10);
+      const validSizes = prefix === 'uint' ? validUintSizes : validIntSizes;
+      if (validSizes.has(size)) return match; // already valid
+      // Find nearest valid size; on tie prefer the LARGER size (e.g. 252 → 256)
+      const sorted = [...validSizes].sort((a, b) => {
+        const diffA = Math.abs(a - size);
+        const diffB = Math.abs(b - size);
+        return diffA !== diffB ? diffA - diffB : b - a; // prefer larger on tie
+      });
+      const nearest = sorted[0];
+      this.logger.warn(`🔧 Fixed type typo: ${match} → ${prefix}${nearest}`);
+      return `${prefix}${nearest}`;
+    });
+
+    // Fix bytes with invalid size
+    result = result.replace(/\bbytes(\d+)\b/g, (match, sizeStr) => {
+      const size = parseInt(sizeStr, 10);
+      if (validBytesSizes.has(size)) return match;
+      // Prefer larger on tie
+      const sorted = [...validBytesSizes].sort((a, b) => {
+        const diffA = Math.abs(a - size);
+        const diffB = Math.abs(b - size);
+        return diffA !== diffB ? diffA - diffB : b - a;
+      });
+      const nearest = sorted[0];
+      this.logger.warn(`🔧 Fixed type typo: ${match} → bytes${nearest}`);
+      return `bytes${nearest}`;
+    });
+
+    // 3. Remove empty NatSpec comment blocks (left after stripping bad @return)
+    result = result.replace(/\/\*\*\s*\n(\s*\*\s*\n)*\s*\*\//g, '');
+
+    // 4. Fix duplicate semicolons
+    result = result.replace(/;(\s*);/g, ';');
+
+    return result;
   }
 
   /**

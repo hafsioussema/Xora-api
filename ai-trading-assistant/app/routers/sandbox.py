@@ -1,12 +1,17 @@
 """
-Sandbox Router — REST endpoints for sandbox trading account.
-Wraps the existing SandboxService for frontend access.
+Sandbox router for account and order endpoints.
 """
-from fastapi import APIRouter, Depends, Query, HTTPException, Body
+from typing import Optional
+
+from fastapi import APIRouter, Depends, HTTPException, Query
 from motor.motor_asyncio import AsyncIOMotorDatabase
 from pydantic import BaseModel, Field
 
-from app.dependencies import get_database
+from app.dependencies import (
+    enforce_user_scope,
+    get_authenticated_user_id,
+    get_database,
+)
 from app.services.sandbox import SandboxService
 
 router = APIRouter(prefix="/api/v1/sandbox", tags=["Sandbox"])
@@ -18,44 +23,40 @@ def _service(db: AsyncIOMotorDatabase = Depends(get_database)) -> SandboxService
     return SandboxService(db)
 
 
-# ── Request Bodies ───────────────────────────────────────────
-
 class OrderRequest(BaseModel):
     """Place a market order in the sandbox."""
+
     symbol: str = Field(default="HBAR/USDT")
     side: str = Field(..., description="buy or sell")
     quantity: float = Field(..., gt=0)
     current_price: float | None = Field(default=None, description="Optional real-time frontend price")
 
 
-class ResetRequest(BaseModel):
-    """Reset sandbox account."""
-    starting_balance: float = Field(default=10000.0, gt=0)
-
-
-# ── Endpoints ────────────────────────────────────────────────
-
 @router.get("/account")
 async def get_account(
-    user_id: str = Query(default="default"),
+    user_id: Optional[str] = Query(default=None),
     svc: SandboxService = Depends(_service),
+    auth_user_id: str = Depends(get_authenticated_user_id),
 ):
-    """Get sandbox portfolio with positions and P&L."""
-    return await svc.get_portfolio(user_id)
+    """Get sandbox portfolio with positions and PnL."""
+    enforce_user_scope(user_id, auth_user_id)
+    return await svc.get_portfolio(auth_user_id)
 
 
 @router.post("/order")
 async def place_order(
     body: OrderRequest,
-    user_id: str = Query(default="default"),
+    user_id: Optional[str] = Query(default=None),
     svc: SandboxService = Depends(_service),
+    auth_user_id: str = Depends(get_authenticated_user_id),
 ):
     """Execute a buy/sell order in the sandbox."""
+    enforce_user_scope(user_id, auth_user_id)
     result = await svc.execute_trade(
         symbol=body.symbol,
         action=body.side,
         amount=body.quantity,
-        user_id=user_id,
+        user_id=auth_user_id,
         current_price=body.current_price,
     )
     if result.get("status") == "error":
@@ -65,8 +66,10 @@ async def place_order(
 
 @router.post("/account/reset")
 async def reset_account(
-    user_id: str = Query(default="default"),
+    user_id: Optional[str] = Query(default=None),
     svc: SandboxService = Depends(_service),
+    auth_user_id: str = Depends(get_authenticated_user_id),
 ):
     """Reset sandbox to initial balance."""
-    return await svc.reset_portfolio(user_id)
+    enforce_user_scope(user_id, auth_user_id)
+    return await svc.reset_portfolio(auth_user_id)

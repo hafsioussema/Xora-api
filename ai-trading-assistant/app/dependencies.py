@@ -10,8 +10,13 @@ import httpx
 from motor.motor_asyncio import AsyncIOMotorDatabase
 from redis.asyncio import Redis
 from fastapi import Depends, HTTPException, Request
+from slowapi import Limiter
+from slowapi.util import get_remote_address
 
 from app.config import settings
+
+# Global rate limiter
+limiter = Limiter(key_func=get_remote_address)
 
 
 async def get_database(request: Request) -> AsyncIOMotorDatabase:

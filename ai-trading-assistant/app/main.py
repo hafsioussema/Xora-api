@@ -9,12 +9,15 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from slowapi import _rate_limit_exceeded_handler
+from slowapi.errors import RateLimitExceeded
 
 from app.config import settings
 from app.core.database import connect_to_mongo, close_mongo_connection, get_database, is_connected
 from app.core.redis import connect_to_redis, close_redis_connection, get_redis as get_redis_client
 from app.core.exceptions import AppException
 from app.core.logging_config import configure_logging
+from app.dependencies import limiter
 from app.middleware.auth import AuthTokenMiddleware
 from app.tasks.scheduler import start_scheduler, stop_scheduler
 from app.services.vector_store import VectorStoreService
@@ -63,6 +66,24 @@ async def lifespan(application: FastAPI):
             logger.info("chat_sessions compound index ensured on (user_id, session_id)")
         except Exception as exc:
             logger.warning("Failed to ensure chat_sessions index: %s", exc)
+        try:
+            await db.chat_history.create_index(
+                [("user_id", 1), ("session_id", 1), ("timestamp", -1)],
+                name="chat_history_user_session_ts",
+            )
+            await db.chat_history.create_index(
+                [("user_id", 1), ("timestamp", -1)],
+                name="chat_history_user_ts",
+            )
+            await db.chat_history.create_index(
+                [("user_id", 1), ("session_id", 1), ("id", 1)],
+                unique=True,
+                sparse=True,
+                name="chat_history_user_session_message_id",
+            )
+            logger.info("chat_history indexes ensured")
+        except Exception as exc:
+            logger.warning("Failed to ensure chat_history indexes: %s", exc)
     if db is not None:
         await service_container.initialize(db)
         logger.info("Service container initialized")
@@ -144,6 +165,9 @@ app = FastAPI(
     docs_url="/docs",
     redoc_url="/redoc",
 )
+
+app.state.limiter = limiter
+app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 
 app.add_middleware(
     CORSMiddleware,

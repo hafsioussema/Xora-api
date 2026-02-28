@@ -21,6 +21,7 @@ import { SecurityAuditModule } from './security-audit/security-audit.module';
 import { WorkflowsModule } from './workflows/workflows.module';
 import { ScrapingModule } from './scraping/scraping.module';
 import { AIModule } from './ai/ai.module';
+import { RagModule } from './rag/rag.module';
 
 @Module({
   imports: [
@@ -48,6 +49,7 @@ import { AIModule } from './ai/ai.module';
     SecurityAuditModule,
     ScrapingModule,
     AIModule,
+    RagModule,
   ],
   controllers: [AppController],
   providers: [AppService],

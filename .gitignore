@@ -20,3 +20,4 @@ __pycache__/
 *.pyo
 ai-trading-assistant/server_log*.txt
 ai-trading-assistant/__pycache__/
+uploads/

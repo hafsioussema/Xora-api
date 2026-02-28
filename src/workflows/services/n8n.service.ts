@@ -202,6 +202,73 @@ export class N8nService {
     }
 
     /**
+     * Creates a Pinecone API credential in n8n.
+     */
+    async createPineconeCredential(): Promise<string> {
+        const pineconeKey = this.configService.get<string>('PINECONE_API_KEY');
+        if (!this.n8nApiKey || !pineconeKey) {
+            this.logger.warn('N8N_API_KEY or PINECONE_API_KEY not set — cannot create Pinecone credential');
+            return 'mock-pinecone-cred-id';
+        }
+
+        try {
+            const response = await axios.post(
+                `${this.n8nUrl}/credentials`,
+                {
+                    name: `Pinecone Api - ${Date.now()}`,
+                    type: 'pineconeApi',
+                    data: {
+                        apiKey: pineconeKey,
+                    },
+                },
+                { headers: this.headers },
+            );
+
+            const credentialId = response.data.id;
+            this.logger.log(`Pinecone credential created in n8n: ${credentialId}`);
+            return credentialId;
+        } catch (error) {
+            this.logger.error('Failed to create Pinecone credential in n8n', error?.message);
+            return 'failed-pinecone-cred-id';
+        }
+    }
+
+    /**
+     * Creates a Google Gemini (PaLM) API credential in n8n.
+     * Used by LangChain nodes: lmChatGoogleGemini, embeddingsGoogleGemini
+     * Note: n8n's googlePalmApi credential type requires `host` in addition to `apiKey`.
+     */
+    async createGeminiCredential(): Promise<string> {
+        const geminiKey = this.configService.get<string>('GEMINI_API_KEY');
+        if (!this.n8nApiKey || !geminiKey) {
+            this.logger.warn('N8N_API_KEY or GEMINI_API_KEY not set — cannot create Gemini credential');
+            return 'mock-gemini-cred-id';
+        }
+
+        try {
+            const response = await axios.post(
+                `${this.n8nUrl}/credentials`,
+                {
+                    name: `Google Gemini - ${Date.now()}`,
+                    type: 'googlePalmApi',
+                    data: {
+                        apiKey: geminiKey,
+                        host: 'https://generativelanguage.googleapis.com',
+                    },
+                },
+                { headers: this.headers },
+            );
+
+            const credentialId = response.data.id;
+            this.logger.log(`Gemini credential created in n8n: ${credentialId}`);
+            return credentialId;
+        } catch (error) {
+            this.logger.error('Failed to create Gemini credential in n8n', error?.response?.data || error?.message);
+            return 'failed-gemini-cred-id';
+        }
+    }
+
+    /**
      * Creates an HTTP Basic Auth credential in n8n for Twilio API.
      * @param accountSid Twilio Account SID (used as username)
      * @param authToken Twilio Auth Token (used as password)
@@ -387,6 +454,15 @@ export class N8nService {
         // Step 2: Create Groq credential (used by both platforms)
         const groqCredId = await this.createGroqCredential();
 
+        // Step 3: Create Pinecone + Gemini credentials if it's a RAG template
+        const isRag = templateId.includes('rag-agent');
+        let pineconeCredId = '';
+        let geminiCredId = '';
+        if (isRag) {
+            pineconeCredId = await this.createPineconeCredential();
+            geminiCredId = await this.createGeminiCredential();
+        }
+
         // Helper function to safely escape strings that will be injected directly inside JSON string quotes
         const escapeJson = (str: string) => String(str || '')
             .replace(/\\/g, '\\\\')
@@ -419,6 +495,12 @@ export class N8nService {
             NOTIFICATION_EMAIL: metadata.NOTIFICATION_EMAIL || metadata.notificationEmail || metadata.ADMIN_EMAIL || 'admin@example.com',
             GOOGLE_CALENDAR_ID: metadata.GOOGLE_CALENDAR_ID || metadata.googleCalendarId || 'primary',
             PUBLIC_KEY: metadata.PUBLIC_KEY || metadata.discordPublicKey || '',
+            PINECONE_CREDENTIAL_ID: pineconeCredId,
+            PINECONE_INDEX: this.configService.get<string>('PINECONE_INDEX') ||
+                this.configService.get<string>('PINECONE_INDEX_NAME') ||
+                'knowledge-bases',
+            PINECONE_NAMESPACE: `kb_${metadata.WEBHOOK_ID || randomUUID()}`,
+            GEMINI_CREDENTIAL_ID: geminiCredId,
         };
 
         // Platform-specific variables

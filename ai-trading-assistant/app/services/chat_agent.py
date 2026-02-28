@@ -72,6 +72,7 @@ class ChatAgentService:
     def __init__(self, db: AsyncIOMotorDatabase):
         self.db = db
         self.chat_sessions = db.chat_sessions
+        self.chat_history = db.chat_history
         self.sandbox = SandboxService(db)
         self.prediction_orch = PredictionOrchestrator(db)
         self.risk_orch = RiskOrchestrator(db)
@@ -497,7 +498,12 @@ class ChatAgentService:
                     user_id,
                     summary_text,
                     topics,
-                    user_history={"message_count": len(session_for_summary.get("messages", []))},
+                    user_history={
+                        "message_count": session_for_summary.get(
+                            "message_count",
+                            len(session_for_summary.get("messages", [])),
+                        )
+                    },
                 )
         except Exception as e:
             logger.warning("Background summary creation failed: %s", e)
@@ -774,21 +780,157 @@ class ChatAgentService:
             "has_data": bool(tool_output),
         }
 
-    async def _load_conversation(self, user_id: str, session_id: str) -> dict:
-        session = await self.chat_sessions.find_one({"user_id": user_id, "session_id": session_id})
-        return session or {"messages": [], "user_id": user_id, "session_id": session_id}
+    @staticmethod
+    def _coerce_timestamp(value: Any) -> datetime:
+        if isinstance(value, datetime):
+            return value if value.tzinfo is not None else value.replace(tzinfo=timezone.utc)
+        if isinstance(value, str) and value.strip():
+            try:
+                parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+                return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=timezone.utc)
+            except ValueError:
+                pass
+        return datetime.now(timezone.utc)
+
+    @staticmethod
+    def _sanitize_preview(content: str) -> str:
+        return (content or "").strip().replace("\n", " ")[:100]
+
+    async def _get_session_messages(
+        self,
+        user_id: str,
+        session_id: str,
+        *,
+        limit: int = 200,
+        before: datetime | None = None,
+    ) -> list[dict]:
+        safe_limit = max(1, min(limit, 500))
+        query: dict[str, Any] = {"user_id": user_id, "session_id": session_id}
+        if before is not None:
+            query["timestamp"] = {"$lt": before}
+        cursor = self.chat_history.find(query).sort([("timestamp", -1), ("_id", -1)]).limit(safe_limit)
+        docs = await cursor.to_list(length=safe_limit)
+        docs.reverse()
+        out: list[dict] = []
+        for doc in docs:
+            doc.pop("_id", None)
+            out.append(doc)
+        return out
+
+    async def _sync_session_metadata(self, user_id: str, session_id: str) -> None:
+        query = {"user_id": user_id, "session_id": session_id}
+        count = await self.chat_history.count_documents(query)
+        latest = await self.chat_history.find(query).sort([("timestamp", -1), ("_id", -1)]).limit(1).to_list(1)
+        latest_doc = latest[0] if latest else None
+        latest_content = (latest_doc or {}).get("content", "")
+        latest_ts = (latest_doc or {}).get("timestamp")
+        await self.chat_sessions.update_one(
+            query,
+            {
+                "$set": {
+                    "message_count": int(count),
+                    "preview": self._sanitize_preview(latest_content),
+                    "last_message": latest_content or "",
+                    "updated_at": self._coerce_timestamp(latest_ts),
+                },
+                "$unset": {"messages": ""},
+            },
+            upsert=False,
+        )
+
+    async def _migrate_embedded_messages_if_needed(self, user_id: str, session_id: str, session: dict) -> None:
+        embedded = session.get("messages", []) if isinstance(session, dict) else []
+        if not isinstance(embedded, list) or not embedded:
+            return
+
+        for msg in embedded:
+            if not isinstance(msg, dict):
+                continue
+            message_id = str(msg.get("id") or uuid4())
+            payload: dict[str, Any] = {
+                "user_id": user_id,
+                "session_id": session_id,
+                "id": message_id,
+                "role": msg.get("role", "assistant"),
+                "content": str(msg.get("content", "")),
+                "timestamp": self._coerce_timestamp(msg.get("timestamp")),
+                "engine": msg.get("engine"),
+                "confidence": msg.get("confidence"),
+                "sources": msg.get("sources", []),
+                "tool": msg.get("tool"),
+                "tool_output": msg.get("tool_output"),
+                "thought": msg.get("thought"),
+                "source_details": msg.get("source_details", []),
+                "edited": bool(msg.get("edited", False)),
+                "edited_at": msg.get("edited_at"),
+            }
+            await self.chat_history.update_one(
+                {"user_id": user_id, "session_id": session_id, "id": message_id},
+                {"$setOnInsert": payload},
+                upsert=True,
+            )
+
+        await self._sync_session_metadata(user_id, session_id)
+
+    async def _load_conversation(
+        self,
+        user_id: str,
+        session_id: str,
+        *,
+        limit: int = 200,
+        before: datetime | None = None,
+    ) -> dict:
+        session = await self.chat_sessions.find_one({"user_id": user_id, "session_id": session_id}, {"_id": 0})
+        if not session:
+            session = {"user_id": user_id, "session_id": session_id, "intent_history": []}
+
+        messages = await self._get_session_messages(user_id, session_id, limit=limit, before=before)
+        if not messages and isinstance(session.get("messages"), list) and session.get("messages"):
+            await self._migrate_embedded_messages_if_needed(user_id, session_id, session)
+            messages = await self._get_session_messages(user_id, session_id, limit=limit, before=before)
+
+        merged = dict(session)
+        merged["messages"] = messages
+        return merged
 
     async def _save_message(self, user_id: str, session_id: str, message: dict) -> None:
         await self._ensure_session_exists(user_id, session_id)
+        session = await self.chat_sessions.find_one(
+            {"user_id": user_id, "session_id": session_id},
+            {"messages": 1},
+        )
+        if isinstance((session or {}).get("messages"), list) and (session or {}).get("messages"):
+            await self._migrate_embedded_messages_if_needed(user_id, session_id, session or {})
+        ts = self._coerce_timestamp(message.get("timestamp"))
+        content = str(message.get("content", ""))
+        payload = {
+            "user_id": user_id,
+            "session_id": session_id,
+            "id": str(message.get("id") or uuid4()),
+            "role": str(message.get("role") or "assistant"),
+            "content": content,
+            "timestamp": ts,
+            "engine": message.get("engine"),
+            "confidence": message.get("confidence"),
+            "sources": message.get("sources", []),
+            "tool": message.get("tool"),
+            "tool_output": message.get("tool_output"),
+            "thought": message.get("thought"),
+            "source_details": message.get("source_details", []),
+            "edited": bool(message.get("edited", False)),
+            "edited_at": message.get("edited_at"),
+        }
+        await self.chat_history.insert_one(payload)
         await self.chat_sessions.update_one(
             {"user_id": user_id, "session_id": session_id},
             {
-                "$push": {"messages": message},
                 "$set": {
-                    "user_id": user_id,
-                    "session_id": session_id,
-                    "updated_at": datetime.now(timezone.utc),
+                    "updated_at": ts,
+                    "preview": self._sanitize_preview(content),
+                    "last_message": content,
                 },
+                "$inc": {"message_count": 1},
+                "$unset": {"messages": ""},
             },
             upsert=False,
         )
@@ -832,35 +974,54 @@ class ChatAgentService:
         sessions = sessions[:50]
         out: list[dict] = []
         for s in sessions:
-            messages = s.get("messages", [])
             title = s.get("title")
-            first_user = next((m.get("content", "") for m in messages if m.get("role") == "user"), "")
-            preview = messages[-1].get("content", "") if messages else ""
+            preview = s.get("preview") or s.get("last_message") or ""
+            message_count = int(s.get("message_count") or 0)
+            if not preview and isinstance(s.get("messages"), list) and s.get("messages"):
+                preview = s["messages"][-1].get("content", "")
+            if message_count == 0 and isinstance(s.get("messages"), list) and s.get("messages"):
+                message_count = len(s["messages"])
             out.append(
                 {
                     "session_id": s.get("session_id"),
-                    "title": title or (first_user[:40] if first_user else "New chat"),
+                    "title": title or "New chat",
                     "updated_at": s.get("updated_at"),
-                    "preview": preview[:100],
-                    "message_count": len(messages),
+                    "preview": self._sanitize_preview(preview),
+                    "message_count": message_count,
                     "pinned": bool(s.get("pinned", False)),
                     "summary": s.get("summary"),
                 }
             )
         return out
 
-    async def get_session(self, user_id: str, session_id: str) -> dict:
-        session = await self._load_conversation(user_id, session_id)
+    async def get_session(
+        self,
+        user_id: str,
+        session_id: str,
+        *,
+        limit: int = 200,
+        before: datetime | None = None,
+    ) -> dict:
+        session = await self._load_conversation(user_id, session_id, limit=limit, before=before)
         messages = session.get("messages", [])
-        first_user = next((m.get("content", "") for m in messages if m.get("role") == "user"), "")
+        base_query: dict[str, Any] = {"user_id": user_id, "session_id": session_id}
+        total_count = await self.chat_history.count_documents(base_query)
+        page_query = dict(base_query)
+        if before is not None:
+            page_query["timestamp"] = {"$lt": before}
+        page_total = await self.chat_history.count_documents(page_query)
         return {
             "user_id": user_id,
             "session_id": session_id,
-            "title": session.get("title") or (first_user[:40] if first_user else "New chat"),
+            "title": session.get("title") or "New chat",
             "updated_at": session.get("updated_at"),
             "pinned": bool(session.get("pinned", False)),
             "summary": session.get("summary"),
             "intent_history": session.get("intent_history", []),
+            "message_count": total_count,
+            "has_more": page_total > len(messages),
+            "limit": max(1, min(limit, 500)),
+            "before": before.isoformat() if before else None,
             "messages": messages,
         }
 
@@ -871,7 +1032,9 @@ class ChatAgentService:
             "user_id": user_id,
             "session_id": session_id,
             "title": (title or "New chat").strip()[:80],
-            "messages": [],
+            "preview": "",
+            "last_message": "",
+            "message_count": 0,
             "pinned": False,
             "summary": None,
             "intent_history": [],
@@ -896,6 +1059,7 @@ class ChatAgentService:
 
     async def delete_session(self, user_id: str, session_id: str) -> bool:
         result = await self.chat_sessions.delete_one({"user_id": user_id, "session_id": session_id})
+        await self.chat_history.delete_many({"user_id": user_id, "session_id": session_id})
         return result.deleted_count > 0
 
     async def set_session_pinned(self, user_id: str, session_id: str, pinned: bool) -> bool:
@@ -906,29 +1070,92 @@ class ChatAgentService:
         return result.matched_count > 0
 
     async def delete_message(self, user_id: str, session_id: str, message_id: str) -> bool:
-        result = await self.chat_sessions.update_one(
-            {"user_id": user_id, "session_id": session_id},
-            {
-                "$pull": {"messages": {"id": message_id}},
-                "$set": {"updated_at": datetime.now(timezone.utc)},
-            },
+        result = await self.chat_history.delete_one(
+            {"user_id": user_id, "session_id": session_id, "id": message_id}
         )
-        return result.matched_count > 0
+        if result.deleted_count == 0:
+            return False
+        await self._sync_session_metadata(user_id, session_id)
+        return True
 
     async def update_message(self, user_id: str, session_id: str, message_id: str, content: str) -> bool:
-        # Update one embedded message content by id.
-        result = await self.chat_sessions.update_one(
-            {"user_id": user_id, "session_id": session_id, "messages.id": message_id},
+        now = datetime.now(timezone.utc)
+        result = await self.chat_history.update_one(
+            {"user_id": user_id, "session_id": session_id, "id": message_id},
             {
                 "$set": {
-                    "messages.$.content": content,
-                    "messages.$.edited": True,
-                    "messages.$.edited_at": datetime.now(timezone.utc).isoformat(),
-                    "updated_at": datetime.now(timezone.utc),
+                    "content": content,
+                    "edited": True,
+                    "edited_at": now.isoformat(),
+                    "updated_at": now,
                 }
             },
         )
-        return result.matched_count > 0
+        if result.matched_count == 0:
+            return False
+        await self._sync_session_metadata(user_id, session_id)
+        return True
+
+    async def get_history(
+        self,
+        user_id: str,
+        *,
+        limit: int = 50,
+        session_id: str | None = None,
+        before: datetime | None = None,
+    ) -> list[dict]:
+        safe_limit = max(1, min(limit, 500))
+        query: dict[str, Any] = {"user_id": user_id}
+        if session_id:
+            query["session_id"] = session_id
+        if before is not None:
+            query["timestamp"] = {"$lt": before}
+        cursor = self.chat_history.find(query).sort([("timestamp", -1), ("_id", -1)]).limit(safe_limit)
+        docs = await cursor.to_list(length=safe_limit)
+        docs.reverse()
+        out: list[dict] = []
+        for doc in docs:
+            doc.pop("_id", None)
+            out.append(doc)
+        return out
+
+    async def clear_history(self, user_id: str, *, session_id: str | None = None) -> int:
+        query: dict[str, Any] = {"user_id": user_id}
+        if session_id:
+            query["session_id"] = session_id
+
+        result = await self.chat_history.delete_many(query)
+        deleted = int(result.deleted_count)
+
+        now = datetime.now(timezone.utc)
+        if session_id:
+            await self.chat_sessions.update_one(
+                {"user_id": user_id, "session_id": session_id},
+                {
+                    "$set": {
+                        "preview": "",
+                        "last_message": "",
+                        "message_count": 0,
+                        "updated_at": now,
+                    },
+                    "$unset": {"messages": ""},
+                },
+                upsert=False,
+            )
+        else:
+            await self.chat_sessions.update_many(
+                {"user_id": user_id},
+                {
+                    "$set": {
+                        "preview": "",
+                        "last_message": "",
+                        "message_count": 0,
+                        "updated_at": now,
+                    },
+                    "$unset": {"messages": ""},
+                },
+            )
+        return deleted
 
     def _parse_intent_local(self, message: str) -> Tuple[str, Dict]:
         msg = message.lower().strip()
@@ -1171,7 +1398,9 @@ class ChatAgentService:
             "user_id": user_id,
             "session_id": session_id,
             "title": default_title,
-            "messages": [],
+            "preview": "",
+            "last_message": "",
+            "message_count": 0,
             "intent_history": [],
             "summary": None,
             "pinned": False,
@@ -1187,7 +1416,14 @@ class ChatAgentService:
 
     @staticmethod
     def _should_create_summary(session: dict) -> bool:
-        messages = session.get("messages", []) if isinstance(session, dict) else []
+        if not isinstance(session, dict):
+            return False
+        message_count = session.get("message_count")
+        if isinstance(message_count, int):
+            if message_count <= 0:
+                return False
+            return message_count % 12 == 0
+        messages = session.get("messages", [])
         if not messages:
             return False
         return len(messages) % 12 == 0

@@ -7,7 +7,7 @@ import asyncio
 import json
 from typing import Dict, Callable, Optional, Set
 from datetime import datetime, timezone
-import ccxt.async_support as ccxt_async
+import ccxt.pro as ccxt_pro
 
 from app.config import settings
 
@@ -21,7 +21,7 @@ class BinanceWebSocketManager:
     """
 
     def __init__(self):
-        self.exchange: Optional[ccxt_async.binance] = None
+        self.exchange: Optional[ccxt_pro.binance] = None
         self.watchers: Dict[str, asyncio.Task] = {}  # symbol → watch task
         self.listeners: Dict[str, Set[Callable]] = {}  # symbol → listener callbacks
         self.latest_prices: Dict[str, dict] = {}  # symbol → latest price data
@@ -45,8 +45,8 @@ class BinanceWebSocketManager:
                 }
             }
             
-            self.exchange = ccxt_async.binance(exchange_config)
-            logger.info("✅ Binance WebSocket initialized")
+            self.exchange = ccxt_pro.binance(exchange_config)
+            logger.info("✅ Binance True WebSocket initialized via ccxt.pro")
             return True
         
         except Exception as exc:
@@ -74,7 +74,8 @@ class BinanceWebSocketManager:
             return None
         
         try:
-            ticker = await self.exchange.fetch_ticker(symbol)
+            # watch_ticker returns a single real-time ticker update from the WS stream
+            ticker = await self.exchange.watch_ticker(symbol)
             
             price_data = {
                 'symbol': symbol,
@@ -84,7 +85,7 @@ class BinanceWebSocketManager:
                 'ask': ticker.get('ask'),
                 'high': ticker.get('high'),
                 'low': ticker.get('low'),
-                'volume': ticker.get('quoteVolume'),
+                'volume': ticker.get('baseVolume') or ticker.get('quoteVolume'),
                 'change_pct': ticker.get('percentage'),
             }
             
@@ -143,8 +144,8 @@ class BinanceWebSocketManager:
                     logger.info(f"🔄 Starting stream for {symbol}")
                     
                     while True:
+                        # Will yield control until the socket pushes a new tick
                         await self.watch_price(symbol)
-                        await asyncio.sleep(0.5)  # ~2 updates per second
                 
                 except asyncio.CancelledError:
                     logger.info(f"🛑 Stream cancelled for {symbol}")

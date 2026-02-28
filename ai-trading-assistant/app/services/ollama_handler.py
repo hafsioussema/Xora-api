@@ -30,7 +30,8 @@ class OllamaHandler:
         request_timeout_seconds: float = 30.0,
         stream_timeout_seconds: float = 60.0,
         max_retries: int = 2,
-        num_predict: int = 150,
+        num_predict: int = 100,
+        num_ctx: int = 2048,
     ):
         self.ollama_url = ollama_url
         self.default_model = default_model
@@ -38,6 +39,7 @@ class OllamaHandler:
         self.stream_timeout_seconds = stream_timeout_seconds
         self.max_retries = max_retries
         self.num_predict = num_predict
+        self.num_ctx = num_ctx
 
     async def call(self, system: str, user_msg: str, model: str | None = None) -> str:
         """
@@ -55,6 +57,7 @@ class OllamaHandler:
             "options": {
                 "temperature": 0.7,
                 "num_predict": self.num_predict,
+                "num_ctx": self.num_ctx,
             }
         }
         logger.info(
@@ -159,6 +162,7 @@ class OllamaHandler:
             "options": {
                 "temperature": 0.7,
                 "num_predict": self.num_predict,
+                "num_ctx": self.num_ctx,
             },
         }
         timeout = httpx.Timeout(connect=5.0, read=self.stream_timeout_seconds, write=10.0, pool=5.0)

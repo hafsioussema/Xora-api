@@ -1,12 +1,14 @@
-import logging
 import asyncio
 import json
+import logging
 import re
+from datetime import datetime
+from typing import Dict, List, Optional
+
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from typing import List, Dict, Optional
-from pydantic import BaseModel, Field
-from motor.motor_asyncio import AsyncIOMotorDatabase
 from fastapi.responses import StreamingResponse
+from motor.motor_asyncio import AsyncIOMotorDatabase
+from pydantic import BaseModel, Field
 
 from app.dependencies import (
     enforce_user_scope,
@@ -14,19 +16,19 @@ from app.dependencies import (
     get_database,
 )
 from app.services.chat_agent import ChatAgentService
-from app.services.message_persistence import MessagePersistenceService
-from app.services.service_container import service_container
 from app.services.sandbox import SandboxService
-from app.repositories.chat_history_repo import ChatHistoryRepository
+from app.services.service_container import service_container
 
 router = APIRouter(prefix="/api/v1", tags=["Chat & Sandbox"])
 logger = logging.getLogger(__name__)
+
 
 class ChatMessageRequest(BaseModel):
     message: str = Field(..., example="What is the price of HBAR?")
     history: Optional[List[Dict[str, str]]] = Field(default=None, example=[{"role": "user", "content": "Hi"}])
     user_id: Optional[str] = Field(default=None)
     session_id: Optional[str] = Field(default=None, description="Existing session id to continue conversation")
+
 
 class SandboxResetRequest(BaseModel):
     user_id: Optional[str] = Field(default=None)
@@ -58,27 +60,27 @@ class ChatStreamRequest(BaseModel):
     user_id: Optional[str] = Field(default=None)
     session_id: Optional[str] = Field(default=None)
 
+
+def _parse_before(before: Optional[str]) -> datetime | None:
+    if not before:
+        return None
+    try:
+        return datetime.fromisoformat(before.replace("Z", "+00:00"))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="Invalid 'before' timestamp format") from exc
+
+
 def _get_agent_service(request: Request) -> ChatAgentService:
     container = getattr(request.app.state, "service_container", service_container)
     if not container.is_initialized():
         raise HTTPException(status_code=503, detail="Agent service unavailable")
     return container.get_agent_service()
 
+
 def _get_sandbox_service(db: AsyncIOMotorDatabase = Depends(get_database)) -> SandboxService:
     if db is None:
         raise HTTPException(status_code=503, detail="Database unavailable")
     return SandboxService(db)
-
-def _get_chat_history_repo(db: AsyncIOMotorDatabase = Depends(get_database)) -> ChatHistoryRepository:
-    if db is None:
-        raise HTTPException(status_code=503, detail="Database unavailable")
-    return ChatHistoryRepository(db)
-
-
-def _get_message_persistence(
-    history_repo: ChatHistoryRepository = Depends(_get_chat_history_repo),
-) -> MessagePersistenceService:
-    return MessagePersistenceService(history_repo)
 
 
 @router.get("/health")
@@ -89,59 +91,45 @@ async def chat_health(request: Request):
         "agent_service_ready": container.is_initialized(),
     }
 
+
 @router.post("/chat/message")
 async def chat_message(
     request: ChatMessageRequest,
     agent: ChatAgentService = Depends(_get_agent_service),
-    persistence: MessagePersistenceService = Depends(_get_message_persistence),
     auth_user_id: str = Depends(get_authenticated_user_id),
 ):
     """
     Send a message to the AI Trading Agent.
-    The agent can check prices, run predictions, and execute sandbox trades.
     """
     enforce_user_scope(request.user_id, auth_user_id)
-    result = await agent.process_message(
+    return await agent.process_message(
         request.message,
         request.history,
         auth_user_id,
         request.session_id,
     )
 
-    # Persist one full turn so frontend can render previous chats after refresh.
-    try:
-        await persistence.persist_message_turn(auth_user_id, request.message, result)
-    except Exception as exc:
-        logger.warning("Failed to save chat history: %s", exc)
-
-    return result
-
 
 @router.post("/chat/stream")
 async def chat_stream(
     request: ChatStreamRequest,
     agent: ChatAgentService = Depends(_get_agent_service),
-    persistence: MessagePersistenceService = Depends(_get_message_persistence),
     auth_user_id: str = Depends(get_authenticated_user_id),
 ):
     """
-    Stream response tokens/events as NDJSON using real Ollama streaming.
+    Stream response tokens/events as NDJSON using Ollama streaming.
     Events: typing, token, tool_result, sources, source_details, suggestions, done, error
     """
-
     logger.info("chat_stream_request_started")
 
     async def generate():
         enforce_user_scope(request.user_id, auth_user_id)
-        pending_turn_id: str | None = None
         final_response = ""
+        final_session_id = request.session_id
 
-        # Emit typing immediately
         yield json.dumps({"type": "typing", "intent": "processing"}) + "\n"
 
         try:
-            pending_turn_id = await persistence.start_stream_turn(auth_user_id, request.message)
-
             async for event in agent.process_message_stream(
                 request.message,
                 request.history,
@@ -150,77 +138,37 @@ async def chat_stream(
             ):
                 event_type = event.get("type", "")
 
-                if event_type == "token":
-                    yield json.dumps(event) + "\n"
-                elif event_type == "tool_result":
-                    yield json.dumps(event) + "\n"
-                elif event_type == "sources":
-                    yield json.dumps(event) + "\n"
-                elif event_type == "source_details":
-                    yield json.dumps(event) + "\n"
-                elif event_type == "done":
+                if event_type == "done":
                     final_response = event.get("response", "")
-                    session_id = event.get("session_id")
-
-                    if pending_turn_id:
-                        await persistence.finalize_stream_turn(
-                            pending_turn_id,
-                            result={"response": final_response, "engine": "ollama"},
-                            assistant_response=final_response,
-                            is_incomplete=False,
-                            status="completed",
-                        )
-
-                    # Fire-and-forget follow-up generation (P1 fix: no longer blocks stream)
+                    final_session_id = event.get("session_id", final_session_id)
                     asyncio.ensure_future(
                         _emit_followups_background(agent, request.message, final_response)
                     )
-
                     yield json.dumps({"type": "suggestions", "suggestions": []}) + "\n"
-                    yield json.dumps({"type": "done", "session_id": session_id}) + "\n"
-                elif event_type == "error":
-                    yield json.dumps(event) + "\n"
-                else:
-                    yield json.dumps(event) + "\n"
+                    yield json.dumps(
+                        {
+                            "type": "done",
+                            "session_id": final_session_id,
+                            "response": final_response,
+                        }
+                    ) + "\n"
+                    continue
 
+                yield json.dumps(event) + "\n"
         except asyncio.CancelledError:
-            if pending_turn_id:
-                try:
-                    await persistence.finalize_stream_turn(
-                        pending_turn_id,
-                        result={},
-                        assistant_response=final_response.strip() or "Stream cancelled.",
-                        is_incomplete=True,
-                        status="cancelled",
-                        error="stream_cancelled_by_client",
-                    )
-                except Exception as exc:
-                    logger.warning("Failed to persist cancelled stream: %s", exc)
             raise
         except Exception as exc:
-            if pending_turn_id:
-                try:
-                    await persistence.finalize_stream_turn(
-                        pending_turn_id,
-                        result={},
-                        assistant_response=final_response.strip() or "Stream interrupted.",
-                        is_incomplete=True,
-                        status="failed",
-                        error=str(exc),
-                    )
-                except Exception as inner_exc:
-                    logger.warning("Failed to persist failed stream: %s", inner_exc)
             yield json.dumps({"type": "error", "message": str(exc)}) + "\n"
 
     return StreamingResponse(generate(), media_type="application/x-ndjson")
 
 
 async def _emit_followups_background(agent: ChatAgentService, message: str, response_text: str):
-    """Generate follow-ups in background — does NOT block the stream."""
+    """Generate follow-ups in background; does not block stream."""
     try:
         await _generate_follow_ups(agent, message, response_text)
     except Exception:
-        pass  # Non-critical
+        pass
 
 
 async def _generate_follow_ups(agent: ChatAgentService, message: str, response_text: str) -> list[str]:
@@ -235,7 +183,7 @@ async def _generate_follow_ups(agent: ChatAgentService, message: str, response_t
             "Do you want entry and stop-loss levels?",
         ]
 
-    lines = [ln.strip("- •\t ") for ln in (text or "").splitlines() if "?" in ln]
+    lines = [ln.strip("- \t ") for ln in (text or "").splitlines() if "?" in ln]
     questions = [q for q in lines if q]
     if len(questions) >= 3:
         return questions[:3]
@@ -254,29 +202,46 @@ async def _generate_follow_ups(agent: ChatAgentService, message: str, response_t
     ]
     return (deduped + fallback)[:3]
 
+
 @router.get("/chat/history")
 async def get_chat_history(
     user_id: Optional[str] = Query(default=None),
+    session_id: Optional[str] = Query(default=None),
     limit: int = Query(default=50, ge=1, le=500),
-    history_repo: ChatHistoryRepository = Depends(_get_chat_history_repo),
+    before: Optional[str] = Query(default=None),
+    agent: ChatAgentService = Depends(_get_agent_service),
     auth_user_id: str = Depends(get_authenticated_user_id),
 ):
-    """Get previous chat turns for a user."""
+    """Get previous chat messages from history source."""
     enforce_user_scope(user_id, auth_user_id)
-    items = await history_repo.get_history(user_id=auth_user_id, limit=limit)
-    return {"user_id": auth_user_id, "count": len(items), "items": items}
+    before_dt = _parse_before(before)
+    items = await agent.get_history(
+        auth_user_id,
+        session_id=session_id,
+        limit=limit,
+        before=before_dt,
+    )
+    return {
+        "user_id": auth_user_id,
+        "session_id": session_id,
+        "count": len(items),
+        "limit": limit,
+        "before": before_dt.isoformat() if before_dt else None,
+        "items": items,
+    }
 
 
 @router.delete("/chat/history")
 async def clear_chat_history(
     user_id: Optional[str] = Query(default=None),
-    history_repo: ChatHistoryRepository = Depends(_get_chat_history_repo),
+    session_id: Optional[str] = Query(default=None),
+    agent: ChatAgentService = Depends(_get_agent_service),
     auth_user_id: str = Depends(get_authenticated_user_id),
 ):
-    """Delete all chat history for a user."""
+    """Delete chat messages from history source."""
     enforce_user_scope(user_id, auth_user_id)
-    deleted = await history_repo.clear_history(user_id=auth_user_id)
-    return {"user_id": auth_user_id, "deleted": deleted}
+    deleted = await agent.clear_history(auth_user_id, session_id=session_id)
+    return {"user_id": auth_user_id, "session_id": session_id, "deleted": deleted}
 
 
 @router.get("/chat/sessions")
@@ -285,7 +250,7 @@ async def list_chat_sessions(
     agent: ChatAgentService = Depends(_get_agent_service),
     auth_user_id: str = Depends(get_authenticated_user_id),
 ):
-    """List persisted chat sessions for a user."""
+    """List chat sessions metadata for a user."""
     enforce_user_scope(user_id, auth_user_id)
     items = await agent.list_sessions(auth_user_id)
     return {"user_id": auth_user_id, "count": len(items), "items": items}
@@ -305,11 +270,19 @@ async def create_chat_session(
 async def get_chat_session(
     session_id: str,
     user_id: Optional[str] = Query(default=None),
+    limit: int = Query(default=200, ge=1, le=500),
+    before: Optional[str] = Query(default=None),
     agent: ChatAgentService = Depends(_get_agent_service),
     auth_user_id: str = Depends(get_authenticated_user_id),
 ):
     enforce_user_scope(user_id, auth_user_id)
-    return await agent.get_session(auth_user_id, session_id)
+    before_dt = _parse_before(before)
+    return await agent.get_session(
+        auth_user_id,
+        session_id,
+        limit=limit,
+        before=before_dt,
+    )
 
 
 @router.patch("/chat/sessions/{session_id}")
@@ -383,15 +356,17 @@ async def update_chat_message(
         raise HTTPException(status_code=404, detail="Session or message not found")
     return {"ok": True, "session_id": session_id, "message_id": message_id}
 
+
 @router.post("/sandbox/reset")
 async def reset_sandbox(
     request: SandboxResetRequest,
     sandbox: SandboxService = Depends(_get_sandbox_service),
     auth_user_id: str = Depends(get_authenticated_user_id),
 ):
-    """Reset the sandbox portfolio to initial state ($10,000 USDT)."""
+    """Reset the sandbox portfolio to initial state."""
     enforce_user_scope(request.user_id, auth_user_id)
     return await sandbox.reset_portfolio(auth_user_id)
+
 
 @router.get("/sandbox/portfolio")
 async def get_sandbox_portfolio(

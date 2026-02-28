@@ -1,12 +1,18 @@
 """
-Strategy Router — CRUD + signal management for user strategies.
+Strategy router: CRUD and signal management for user strategies.
 """
-from fastapi import APIRouter, Depends, Query, HTTPException
+from typing import Optional
+
+from fastapi import APIRouter, Depends, HTTPException, Query
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
-from app.dependencies import get_database
-from app.services.strategy_engine import StrategyService
+from app.dependencies import (
+    enforce_user_scope,
+    get_authenticated_user_id,
+    get_database,
+)
 from app.models.strategies import StrategyCreate, StrategyUpdate
+from app.services.strategy_engine import StrategyService
 
 router = APIRouter(prefix="/api/v1/strategies", tags=["Strategies"])
 
@@ -17,37 +23,47 @@ def _service(db: AsyncIOMotorDatabase = Depends(get_database)) -> StrategyServic
     return StrategyService(db)
 
 
-# ── CRUD ─────────────────────────────────────────────────────
-
 @router.post("")
 async def create_strategy(
     body: StrategyCreate,
-    user_id: str = Query(default="default"),
+    user_id: Optional[str] = Query(default=None),
     svc: StrategyService = Depends(_service),
+    auth_user_id: str = Depends(get_authenticated_user_id),
 ):
     """Create a new strategy."""
-    return await svc.create_strategy(user_id, body.model_dump())
+    enforce_user_scope(user_id, auth_user_id)
+    return await svc.create_strategy(auth_user_id, body.model_dump())
 
 
 @router.get("")
 async def list_strategies(
-    user_id: str = Query(default="default"),
+    user_id: Optional[str] = Query(default=None),
     status: str | None = Query(default=None),
     symbol: str | None = Query(default=None),
     limit: int = Query(default=50, le=100),
     svc: StrategyService = Depends(_service),
+    auth_user_id: str = Depends(get_authenticated_user_id),
 ):
-    """List all strategies for a user."""
-    return await svc.list_strategies(user_id=user_id, status=status, symbol=symbol, limit=limit)
+    """List all strategies for the authenticated user."""
+    enforce_user_scope(user_id, auth_user_id)
+    return await svc.list_strategies(
+        user_id=auth_user_id,
+        status=status,
+        symbol=symbol,
+        limit=limit,
+    )
 
 
 @router.get("/{strategy_id}")
 async def get_strategy(
     strategy_id: str,
+    user_id: Optional[str] = Query(default=None),
     svc: StrategyService = Depends(_service),
+    auth_user_id: str = Depends(get_authenticated_user_id),
 ):
     """Get a single strategy by ID."""
-    result = await svc.get_strategy(strategy_id)
+    enforce_user_scope(user_id, auth_user_id)
+    result = await svc.get_strategy(strategy_id, user_id=auth_user_id)
     if not result:
         raise HTTPException(status_code=404, detail="Strategy not found")
     return result
@@ -57,12 +73,16 @@ async def get_strategy(
 async def update_strategy(
     strategy_id: str,
     body: StrategyUpdate,
+    user_id: Optional[str] = Query(default=None),
     svc: StrategyService = Depends(_service),
+    auth_user_id: str = Depends(get_authenticated_user_id),
 ):
     """Update a strategy. Cannot modify active strategies."""
+    enforce_user_scope(user_id, auth_user_id)
     try:
         result = await svc.update_strategy(
             strategy_id,
+            auth_user_id,
             {k: v for k, v in body.model_dump().items() if v is not None},
         )
     except ValueError as exc:
@@ -75,10 +95,13 @@ async def update_strategy(
 @router.post("/{strategy_id}/enable")
 async def enable_strategy(
     strategy_id: str,
+    user_id: Optional[str] = Query(default=None),
     svc: StrategyService = Depends(_service),
+    auth_user_id: str = Depends(get_authenticated_user_id),
 ):
     """Enable a strategy for monitoring."""
-    result = await svc.enable_strategy(strategy_id)
+    enforce_user_scope(user_id, auth_user_id)
+    result = await svc.enable_strategy(strategy_id, user_id=auth_user_id)
     if not result:
         raise HTTPException(status_code=404, detail="Strategy not found")
     return result
@@ -87,10 +110,13 @@ async def enable_strategy(
 @router.post("/{strategy_id}/disable")
 async def disable_strategy(
     strategy_id: str,
+    user_id: Optional[str] = Query(default=None),
     svc: StrategyService = Depends(_service),
+    auth_user_id: str = Depends(get_authenticated_user_id),
 ):
     """Disable a strategy."""
-    result = await svc.disable_strategy(strategy_id)
+    enforce_user_scope(user_id, auth_user_id)
+    result = await svc.disable_strategy(strategy_id, user_id=auth_user_id)
     if not result:
         raise HTTPException(status_code=404, detail="Strategy not found")
     return result
@@ -99,10 +125,13 @@ async def disable_strategy(
 @router.delete("/{strategy_id}")
 async def delete_strategy(
     strategy_id: str,
+    user_id: Optional[str] = Query(default=None),
     svc: StrategyService = Depends(_service),
+    auth_user_id: str = Depends(get_authenticated_user_id),
 ):
     """Delete a strategy."""
-    deleted = await svc.delete_strategy(strategy_id)
+    enforce_user_scope(user_id, auth_user_id)
+    deleted = await svc.delete_strategy(strategy_id, user_id=auth_user_id)
     if not deleted:
         raise HTTPException(status_code=404, detail="Strategy not found")
     return {"status": "deleted", "strategy_id": strategy_id}
@@ -111,25 +140,28 @@ async def delete_strategy(
 @router.post("/{strategy_id}/clone")
 async def clone_strategy(
     strategy_id: str,
-    user_id: str = Query(default="default"),
+    user_id: Optional[str] = Query(default=None),
     svc: StrategyService = Depends(_service),
+    auth_user_id: str = Depends(get_authenticated_user_id),
 ):
     """Clone an existing strategy."""
-    result = await svc.clone_strategy(strategy_id, user_id)
+    enforce_user_scope(user_id, auth_user_id)
+    result = await svc.clone_strategy(strategy_id, auth_user_id)
     if not result:
         raise HTTPException(status_code=404, detail="Original strategy not found")
     return result
 
 
-# ── Signals ──────────────────────────────────────────────────
-
 @router.post("/{strategy_id}/evaluate")
 async def evaluate_strategy(
     strategy_id: str,
+    user_id: Optional[str] = Query(default=None),
     svc: StrategyService = Depends(_service),
+    auth_user_id: str = Depends(get_authenticated_user_id),
 ):
     """Manually evaluate a strategy's entry conditions."""
-    signal = await svc.evaluate_strategy(strategy_id)
+    enforce_user_scope(user_id, auth_user_id)
+    signal = await svc.evaluate_strategy(strategy_id, user_id=auth_user_id)
     if not signal:
         return {"status": "no_signal", "message": "Entry conditions not met"}
     return signal
@@ -140,20 +172,31 @@ async def list_signals(
     strategy_id: str,
     status: str | None = Query(default=None),
     limit: int = Query(default=50, le=100),
+    user_id: Optional[str] = Query(default=None),
     svc: StrategyService = Depends(_service),
+    auth_user_id: str = Depends(get_authenticated_user_id),
 ):
     """List signals generated by a strategy."""
-    return await svc.list_signals(strategy_id=strategy_id, status=status, limit=limit)
+    enforce_user_scope(user_id, auth_user_id)
+    return await svc.list_signals(
+        strategy_id=strategy_id,
+        user_id=auth_user_id,
+        status=status,
+        limit=limit,
+    )
 
 
 @router.post("/signals/{signal_id}/confirm")
 async def confirm_signal(
     signal_id: str,
     confirm: bool = Query(default=True),
+    user_id: Optional[str] = Query(default=None),
     svc: StrategyService = Depends(_service),
+    auth_user_id: str = Depends(get_authenticated_user_id),
 ):
     """Confirm or skip a pending signal."""
-    result = await svc.confirm_signal(signal_id, confirm)
+    enforce_user_scope(user_id, auth_user_id)
+    result = await svc.confirm_signal(signal_id, auth_user_id, confirm)
     if not result:
         raise HTTPException(status_code=404, detail="Signal not found")
     return result

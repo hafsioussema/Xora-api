@@ -2,10 +2,10 @@
 ML Engine Router — training, inference, and model management.
 """
 import logging
-from fastapi import APIRouter, Depends, Query, HTTPException
+from fastapi import APIRouter, Depends, Query, HTTPException, Request
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
-from app.dependencies import get_database
+from app.dependencies import get_database, limiter
 from app.services.ml_engine import MLEngineService
 from app.services.orchestrators import PredictionOrchestrator
 from app.models.predictions import TrainRequest, PredictRequest
@@ -48,7 +48,9 @@ async def train_models(
 # ── Prediction ───────────────────────────────────────────────
 
 @router.post("/predict")
+@limiter.limit("10/minute")
 async def predict(
+    request: Request,
     body: PredictRequest,
     db: AsyncIOMotorDatabase = Depends(_get_db),
 ):

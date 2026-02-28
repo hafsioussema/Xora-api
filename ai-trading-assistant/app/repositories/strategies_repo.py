@@ -11,8 +11,11 @@ class StrategiesRepository(BaseRepository):
     async def create_strategy(self, doc: dict) -> str:
         return await self.insert_one(doc)
 
-    async def get_by_id(self, strategy_id: str) -> dict | None:
-        return await self.find_one({"strategy_id": strategy_id})
+    async def get_by_id(self, strategy_id: str, user_id: str | None = None) -> dict | None:
+        query: dict = {"strategy_id": strategy_id}
+        if user_id:
+            query["user_id"] = user_id
+        return await self.find_one(query)
 
     async def list_strategies(
         self,
@@ -32,11 +35,17 @@ class StrategiesRepository(BaseRepository):
             limit=limit,
         )
 
-    async def update_strategy(self, strategy_id: str, update: dict) -> int:
-        return await self.update_one({"strategy_id": strategy_id}, update)
+    async def update_strategy(self, strategy_id: str, update: dict, user_id: str | None = None) -> int:
+        query: dict = {"strategy_id": strategy_id}
+        if user_id:
+            query["user_id"] = user_id
+        return await self.update_one(query, update)
 
-    async def delete_strategy(self, strategy_id: str) -> int:
-        return await self.delete_one({"strategy_id": strategy_id})
+    async def delete_strategy(self, strategy_id: str, user_id: str | None = None) -> int:
+        query: dict = {"strategy_id": strategy_id}
+        if user_id:
+            query["user_id"] = user_id
+        return await self.delete_one(query)
 
     async def get_active_strategies(self) -> list[dict]:
         """Get all currently active strategies for scheduler monitoring."""
@@ -53,8 +62,11 @@ class StrategySignalsRepository(BaseRepository):
     async def create_signal(self, doc: dict) -> str:
         return await self.insert_one(doc)
 
-    async def get_by_id(self, signal_id: str) -> dict | None:
-        return await self.find_one({"signal_id": signal_id})
+    async def get_by_id(self, signal_id: str, user_id: str | None = None) -> dict | None:
+        query: dict = {"signal_id": signal_id}
+        if user_id:
+            query["user_id"] = user_id
+        return await self.find_one(query)
 
     async def list_signals(
         self,
@@ -74,8 +86,11 @@ class StrategySignalsRepository(BaseRepository):
             limit=limit,
         )
 
-    async def update_signal(self, signal_id: str, update: dict) -> int:
-        return await self.update_one({"signal_id": signal_id}, update)
+    async def update_signal(self, signal_id: str, update: dict, user_id: str | None = None) -> int:
+        query: dict = {"signal_id": signal_id}
+        if user_id:
+            query["user_id"] = user_id
+        return await self.update_one(query, update)
 
     async def get_strategy_stats(self, strategy_id: str) -> dict:
         """Get signal statistics for a strategy."""

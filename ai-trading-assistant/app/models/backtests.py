@@ -97,10 +97,22 @@ class BacktestDocument(BaseModel):
 class BacktestRunRequest(BaseModel):
     """Request body to launch a new backtest."""
 
+    user_id: str | None = Field(default=None)
     strategy_name: str = Field(
         default="ml_prediction",
         examples=["ml_prediction"],
     )
+    symbol: str = Field(default="HBAR/USDT")
+    timeframe: str = Field(default="1h")
+    start_date: datetime | None = Field(
+        default=None,
+        description="If None, use all available data",
+    )
+    end_date: datetime | None = Field(
+        default=None,
+        description="If None, use data up to now",
+    )
+    parameters: BacktestParameters = Field(default_factory=BacktestParameters)
     symbol: str = Field(default="HBAR/USDT")
     timeframe: str = Field(default="1h")
     start_date: datetime | None = Field(
@@ -122,3 +134,20 @@ class BacktestCompareRequest(BaseModel):
     """Request body to compare multiple backtest results."""
 
     backtest_ids: list[str] = Field(min_length=2, max_length=10)
+
+
+class BacktestOptimizeRequest(BaseModel):
+    """Request body to run a grid search optimization."""
+
+    user_id: str | None = Field(default=None)
+    strategy_name: str = Field(
+        default="ml_prediction",
+        examples=["ml_prediction"],
+    )
+    symbol: str = Field(default="HBAR/USDT")
+    timeframe: str = Field(default="1h")
+    start_date: datetime | None = Field(default=None)
+    end_date: datetime | None = Field(default=None)
+    stop_loss_pct_range: list[float] = Field(default=[1.0, 2.0, 3.0])
+    take_profit_pct_range: list[float] = Field(default=[2.0, 5.0, 10.0])
+    walk_forward: bool = Field(default=True)

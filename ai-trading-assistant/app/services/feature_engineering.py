@@ -20,6 +20,7 @@ from app.services.indicators import (
     compute_volume_features,
     compute_lag_features,
     compute_time_features,
+    compute_atr,
 )
 
 logger = logging.getLogger(__name__)
@@ -76,6 +77,8 @@ class FeatureEngineeringService:
         candles = list(reversed(candles))
         closes = [c["close"] for c in candles]
         volumes = [c["volume"] for c in candles]
+        highs = [c.get("high", c["close"]) for c in candles]
+        lows = [c.get("low", c["close"]) for c in candles]
 
         # ── 2. Incremental check ────────────────────────────────
         last_ts = None
@@ -104,10 +107,12 @@ class FeatureEngineeringService:
             # Slice the closes/volumes up to (and including) this candle
             closes_window = closes[: i + 1]
             volumes_window = volumes[: i + 1]
+            highs_window = highs[: i + 1]
+            lows_window = lows[: i + 1]
 
             # Compute all indicator groups
             features = self._compute_all_indicators(
-                closes_window, volumes_window, candle_ts
+                closes_window, volumes_window, highs_window, lows_window, candle_ts
             )
 
             # Merge sentiment + on-chain (same values for all candles)
@@ -158,9 +163,11 @@ class FeatureEngineeringService:
         self,
         closes: list[float],
         volumes: list[float],
+        highs: list[float],
+        lows: list[float],
         timestamp: datetime,
     ) -> dict[str, float | None]:
-        """Compute all 7 indicator groups and merge into a flat dict."""
+        """Compute all 8 indicator groups and merge into a flat dict."""
         features: dict[str, float | None] = {}
 
         # 1. RSI
@@ -189,6 +196,9 @@ class FeatureEngineeringService:
         # 7. Time-based features
         time_feats = compute_time_features(timestamp)
         features.update(time_feats)
+
+        # 8. ATR
+        features["atr_14"] = compute_atr(highs, lows, closes, period=14)
 
         return features
 

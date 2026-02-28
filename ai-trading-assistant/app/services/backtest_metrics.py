@@ -253,6 +253,7 @@ def simulate_prediction_trades(
     stop_loss_pct: float = 2.0,
     take_profit_pct: float = 5.0,
     min_confidence: float = 0.5,
+    slippage_bps: float = 0.0,
 ) -> list[dict]:
     """
     Simulate trades based on prediction signals and actual price data.
@@ -292,14 +293,21 @@ def simulate_prediction_trades(
             continue
 
         current_close = current_price_bar.get("close", 0)
+        slippage_rate = slippage_bps / 10000.0
 
         # Check if we should close existing position
         if position is not None:
             exit_reason = None
+            
+            # Apply slippage to exit price
+            if position["direction"] == "long":
+                actual_exit_price = current_close * (1 - slippage_rate)
+            else:
+                actual_exit_price = current_close * (1 + slippage_rate)
 
             # Stop loss / Take profit check
             if position["direction"] == "long":
-                pnl_pct = ((current_close - position["entry_price"]) / position["entry_price"]) * 100
+                pnl_pct = ((actual_exit_price - position["entry_price"]) / position["entry_price"]) * 100
                 if pnl_pct <= -stop_loss_pct:
                     exit_reason = "stop_loss"
                 elif pnl_pct >= take_profit_pct:
@@ -307,7 +315,7 @@ def simulate_prediction_trades(
                 elif signal == "bearish" and confidence >= min_confidence:
                     exit_reason = "signal_reversal"
             else:  # short
-                pnl_pct = ((position["entry_price"] - current_close) / position["entry_price"]) * 100
+                pnl_pct = ((position["entry_price"] - actual_exit_price) / position["entry_price"]) * 100
                 if pnl_pct <= -stop_loss_pct:
                     exit_reason = "stop_loss"
                 elif pnl_pct >= take_profit_pct:
@@ -321,7 +329,7 @@ def simulate_prediction_trades(
                     "exit_time": ts,
                     "direction": position["direction"],
                     "entry_price": position["entry_price"],
-                    "exit_price": current_close,
+                    "exit_price": actual_exit_price,
                     "pnl_pct": round(pnl_pct, 4),
                     "exit_reason": exit_reason,
                     "bars_held": i - position["entry_idx"],
@@ -330,9 +338,13 @@ def simulate_prediction_trades(
 
         # Open new position
         if position is None and confidence >= min_confidence and signal in ("bullish", "bearish"):
+            direction = "long" if signal == "bullish" else "short"
+            # Apply slippage to entry price
+            actual_entry_price = current_close * (1 + slippage_rate) if direction == "long" else current_close * (1 - slippage_rate)
+            
             position = {
-                "direction": "long" if signal == "bullish" else "short",
-                "entry_price": current_close,
+                "direction": direction,
+                "entry_price": actual_entry_price,
                 "entry_time": ts,
                 "entry_idx": i,
             }
@@ -341,17 +353,21 @@ def simulate_prediction_trades(
     if position is not None and price_list:
         last_bar = price_list[-1]
         last_close = last_bar.get("close", position["entry_price"])
+        slippage_rate = slippage_bps / 10000.0
+        
         if position["direction"] == "long":
-            pnl = ((last_close - position["entry_price"]) / position["entry_price"]) * 100
+            actual_exit_price = last_close * (1 - slippage_rate)
+            pnl = ((actual_exit_price - position["entry_price"]) / position["entry_price"]) * 100
         else:
-            pnl = ((position["entry_price"] - last_close) / position["entry_price"]) * 100
+            actual_exit_price = last_close * (1 + slippage_rate)
+            pnl = ((position["entry_price"] - actual_exit_price) / position["entry_price"]) * 100
 
         trades.append({
             "entry_time": position["entry_time"],
             "exit_time": last_bar.get("timestamp"),
             "direction": position["direction"],
             "entry_price": position["entry_price"],
-            "exit_price": last_close,
+            "exit_price": actual_exit_price,
             "pnl_pct": round(pnl, 4),
             "exit_reason": "end_of_period",
             "bars_held": len(predictions) - position["entry_idx"],

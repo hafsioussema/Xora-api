@@ -84,19 +84,21 @@ def calculate_stop_loss(
     volatility: float,
     prediction: str,
     confidence: float,
+    atr: float | None = None,
     atr_multiplier: float = 2.0,
     min_stop_pct: float = 1.0,
     max_stop_pct: float = 8.0,
 ) -> dict:
     """
-    Calculate dynamic stop loss based on volatility and prediction confidence.
+    Calculate dynamic stop loss based on ATR or volatility and prediction confidence.
 
     Logic:
-      base_distance = volatility * atr_multiplier * entry_price
+      base_distance = atr * atr_multiplier 
+      (Fallback: volatility * atr_multiplier * entry_price)
       Adjust by confidence: higher confidence → tighter stop
       For bearish predictions: use tighter stops
     """
-    if entry_price <= 0 or volatility <= 0:
+    if entry_price <= 0:
         fallback_pct = (min_stop_pct + max_stop_pct) / 2
         return {
             "stop_loss_price": round(entry_price * (1 - fallback_pct / 100), 8),
@@ -108,7 +110,11 @@ def calculate_stop_loss(
         }
 
     # Base stop distance as % of price
-    base_pct = volatility * atr_multiplier * 100
+    if atr is not None and atr > 0:
+        base_pct = (atr * atr_multiplier / entry_price) * 100
+    else:
+        # Fallback to volatility if ATR not provided
+        base_pct = volatility * atr_multiplier * 100 if volatility > 0 else (min_stop_pct + max_stop_pct) / 2
 
     # Confidence adjustment: higher confidence → slightly tighter stop
     confidence_factor = 1.0 - (confidence - 0.5) * 0.3  # 0.85–1.15 range

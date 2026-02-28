@@ -1,12 +1,13 @@
 """
-Pure-Python technical indicator computations.
-No external dependencies (pandas, ta-lib) required.
+Pandas-vectorized technical indicator computations.
 
-Each function takes raw lists (closes, volumes, etc.) and returns
-computed values. Designed for use with the Feature Engineering service.
+Each function takes raw lists (closes, volumes, etc.), converts them to pandas Series,
+and computes values efficiently. Designed for use with the Feature Engineering service.
 """
 import math
 from datetime import datetime
+import pandas as pd
+import numpy as np
 
 
 # ─────────────────────────────────────────────────────────────
@@ -15,49 +16,32 @@ from datetime import datetime
 
 def compute_rsi(closes: list[float], period: int = 14) -> float | None:
     """
-    Compute RSI using Wilder's smoothing method.
+    Compute RSI using Wilder's smoothing method via pandas.
     Returns a value between 0 and 100, or None if insufficient data.
     """
     if len(closes) < period + 1:
         return None
 
-    deltas = [closes[i] - closes[i - 1] for i in range(1, len(closes))]
+    df = pd.Series(closes)
+    delta = df.diff()
+    gain = delta.clip(lower=0)
+    loss = -delta.clip(upper=0)
 
-    # Seed: simple average of first `period` changes
-    gains = [max(d, 0) for d in deltas[:period]]
-    losses = [-min(d, 0) for d in deltas[:period]]
-    avg_gain = sum(gains) / period
-    avg_loss = sum(losses) / period
-
-    # Wilder's smoothed moving average for remaining deltas
-    for d in deltas[period:]:
-        avg_gain = (avg_gain * (period - 1) + max(d, 0)) / period
-        avg_loss = (avg_loss * (period - 1) + (-min(d, 0))) / period
-
-    if avg_loss == 0:
-        return 100.0
-
+    # Wilder's smoothing (EMA with alpha = 1/period)
+    avg_gain = gain.ewm(alpha=1/period, adjust=False).mean()
+    avg_loss = loss.ewm(alpha=1/period, adjust=False).mean()
+    
     rs = avg_gain / avg_loss
-    return round(100.0 - (100.0 / (1.0 + rs)), 4)
-
+    rsi = 100.0 - (100.0 / (1.0 + rs))
+    
+    val = rsi.iloc[-1]
+    if pd.isna(val):
+        return None
+    return round(float(val), 4)
 
 # ─────────────────────────────────────────────────────────────
 #  MACD — Moving Average Convergence Divergence
 # ─────────────────────────────────────────────────────────────
-
-def _ema(values: list[float], period: int) -> list[float]:
-    """Compute exponential moving average series."""
-    if not values or len(values) < period:
-        return []
-
-    multiplier = 2.0 / (period + 1)
-    ema_vals = [sum(values[:period]) / period]  # seed with SMA
-
-    for val in values[period:]:
-        ema_vals.append((val - ema_vals[-1]) * multiplier + ema_vals[-1])
-
-    return ema_vals
-
 
 def compute_macd(
     closes: list[float],
@@ -66,43 +50,32 @@ def compute_macd(
     signal_period: int = 9,
 ) -> dict[str, float | None]:
     """
-    Compute MACD line, signal line, and histogram.
-    Returns dict with macd_line, macd_signal, macd_histogram.
+    Compute MACD line, signal line, and histogram using pandas.
     """
     if len(closes) < slow + signal_period:
         return {"macd_line": None, "macd_signal": None, "macd_histogram": None}
 
-    ema_fast = _ema(closes, fast)
-    ema_slow = _ema(closes, slow)
+    df = pd.Series(closes)
+    
+    ema_fast = df.ewm(span=fast, adjust=False).mean()
+    ema_slow = df.ewm(span=slow, adjust=False).mean()
+    
+    macd_line = ema_fast - ema_slow
+    macd_signal = macd_line.ewm(span=signal_period, adjust=False).mean()
+    macd_histogram = macd_line - macd_signal
+    
+    m_val = float(macd_line.iloc[-1])
+    s_val = float(macd_signal.iloc[-1])
+    h_val = float(macd_histogram.iloc[-1])
 
-    # Align: EMA fast starts at index `fast`, EMA slow at index `slow`
-    # So we need to trim EMA fast to match EMA slow's length
-    offset = slow - fast
-    if offset > len(ema_fast):
+    if pd.isna(m_val) or pd.isna(s_val):
         return {"macd_line": None, "macd_signal": None, "macd_histogram": None}
-
-    ema_fast_aligned = ema_fast[offset:]
-    min_len = min(len(ema_fast_aligned), len(ema_slow))
-    ema_fast_aligned = ema_fast_aligned[:min_len]
-    ema_slow_trimmed = ema_slow[:min_len]
-
-    macd_line_series = [f - s for f, s in zip(ema_fast_aligned, ema_slow_trimmed)]
-
-    if len(macd_line_series) < signal_period:
-        return {"macd_line": None, "macd_signal": None, "macd_histogram": None}
-
-    signal_series = _ema(macd_line_series, signal_period)
-
-    macd_val = macd_line_series[-1] if macd_line_series else None
-    signal_val = signal_series[-1] if signal_series else None
-    histogram = (macd_val - signal_val) if macd_val is not None and signal_val is not None else None
 
     return {
-        "macd_line": round(macd_val, 8) if macd_val is not None else None,
-        "macd_signal": round(signal_val, 8) if signal_val is not None else None,
-        "macd_histogram": round(histogram, 8) if histogram is not None else None,
+        "macd_line": round(m_val, 8),
+        "macd_signal": round(s_val, 8),
+        "macd_histogram": round(h_val, 8),
     }
-
 
 # ─────────────────────────────────────────────────────────────
 #  Bollinger Bands
@@ -113,65 +86,64 @@ def compute_bollinger(
     period: int = 20,
     num_std: float = 2.0,
 ) -> dict[str, float | None]:
-    """
-    Compute Bollinger Bands: upper, middle (SMA), lower, width, %B.
-    """
     if len(closes) < period:
         return {
             "bb_upper": None, "bb_middle": None, "bb_lower": None,
             "bb_width": None, "bb_percent_b": None,
         }
 
-    window = closes[-period:]
-    middle = sum(window) / period
-    variance = sum((x - middle) ** 2 for x in window) / period
-    std_dev = math.sqrt(variance)
+    df = pd.Series(closes)
+    middle = df.rolling(window=period).mean()
+    std_dev = df.rolling(window=period).std(ddof=0)
 
     upper = middle + num_std * std_dev
     lower = middle - num_std * std_dev
-
-    # Width: (upper - lower) / middle — normalized band width
-    width = (upper - lower) / middle if middle != 0 else 0.0
-
-    # %B: (close - lower) / (upper - lower) — position within bands
-    current_close = closes[-1]
+    
+    width = (upper - lower) / middle
     band_range = upper - lower
-    percent_b = (current_close - lower) / band_range if band_range != 0 else 0.5
+    
+    percent_b = np.where(band_range == 0, 0.5, (df - lower) / band_range)
+    percent_b_series = pd.Series(percent_b, index=df.index)
+
+    m = float(middle.iloc[-1])
+    u = float(upper.iloc[-1])
+    l = float(lower.iloc[-1])
+    w = float(width.iloc[-1])
+    pb = float(percent_b_series.iloc[-1])
+
+    if pd.isna(m):
+        return {
+            "bb_upper": None, "bb_middle": None, "bb_lower": None,
+            "bb_width": None, "bb_percent_b": None,
+        }
 
     return {
-        "bb_upper": round(upper, 8),
-        "bb_middle": round(middle, 8),
-        "bb_lower": round(lower, 8),
-        "bb_width": round(width, 6),
-        "bb_percent_b": round(percent_b, 4),
+        "bb_upper": round(u, 8),
+        "bb_middle": round(m, 8),
+        "bb_lower": round(l, 8),
+        "bb_width": round(w, 6) if m != 0 else 0.0,
+        "bb_percent_b": round(pb, 4),
     }
-
 
 # ─────────────────────────────────────────────────────────────
 #  Volatility — Standard deviation of log returns
 # ─────────────────────────────────────────────────────────────
 
 def compute_volatility(closes: list[float], period: int = 20) -> float | None:
-    """
-    Compute annualized volatility as the std dev of log returns.
-    Uses the last `period` closes.
-    """
     if len(closes) < period + 1:
         return None
 
-    window = closes[-(period + 1):]
-    log_returns = []
-    for i in range(1, len(window)):
-        if window[i - 1] > 0 and window[i] > 0:
-            log_returns.append(math.log(window[i] / window[i - 1]))
-
-    if len(log_returns) < 2:
+    df = pd.Series(closes)
+    # Filter zeros to avoid log(0) warnings
+    df = df.replace(0, np.nan)
+    log_returns = np.log(df / df.shift(1))
+    
+    vol = log_returns.rolling(window=period).std(ddof=1)
+    
+    v = vol.iloc[-1]
+    if pd.isna(v):
         return None
-
-    mean = sum(log_returns) / len(log_returns)
-    variance = sum((r - mean) ** 2 for r in log_returns) / (len(log_returns) - 1)
-    return round(math.sqrt(variance), 8)
-
+    return round(float(v), 8)
 
 # ─────────────────────────────────────────────────────────────
 #  Volume Features
@@ -181,45 +153,36 @@ def compute_volume_features(
     volumes: list[float],
     sma_period: int = 20,
 ) -> dict[str, float | None]:
-    """
-    Compute volume-based features:
-    - volume_ratio: current / SMA
-    - volume_sma: simple moving average
-    - volume_zscore: z-score relative to SMA window
-    """
     if len(volumes) < sma_period:
         return {"volume_ratio": None, "volume_sma": None, "volume_zscore": None}
 
-    window = volumes[-sma_period:]
-    sma = sum(window) / sma_period
-    current = volumes[-1]
+    df = pd.Series(volumes)
+    sma = df.rolling(window=sma_period).mean()
+    std_dev = df.rolling(window=sma_period).std(ddof=0)
+    std_dev = np.where(std_dev == 0, 1.0, std_dev)
+    std_dev_series = pd.Series(std_dev, index=df.index)
 
-    # Ratio
-    ratio = current / sma if sma > 0 else 0.0
+    ratio = df / sma
+    zscore = (df - sma) / std_dev_series
+    
+    r_val = float(ratio.iloc[-1])
+    s_val = float(sma.iloc[-1])
+    z_val = float(zscore.iloc[-1])
 
-    # Z-score
-    mean = sma
-    variance = sum((v - mean) ** 2 for v in window) / sma_period
-    std_dev = math.sqrt(variance) if variance > 0 else 1.0
-    zscore = (current - mean) / std_dev
+    if pd.isna(s_val):
+        return {"volume_ratio": None, "volume_sma": None, "volume_zscore": None}
 
     return {
-        "volume_ratio": round(ratio, 4),
-        "volume_sma": round(sma, 2),
-        "volume_zscore": round(zscore, 4),
+        "volume_ratio": round(r_val, 4) if s_val > 0 else 0.0,
+        "volume_sma": round(s_val, 2),
+        "volume_zscore": round(z_val, 4),
     }
 
-
 # ─────────────────────────────────────────────────────────────
-#  Lag Features — Price returns over lookback windows
+#  Lag Features
 # ─────────────────────────────────────────────────────────────
 
 def compute_lag_features(closes: list[float]) -> dict[str, float | None]:
-    """
-    Compute price returns and lagged close values.
-    - return_1, return_3, return_7: percentage returns
-    - close_lag_1, close_lag_3: previous close values
-    """
     result: dict[str, float | None] = {
         "return_1": None, "return_3": None, "return_7": None,
         "close_lag_1": None, "close_lag_3": None,
@@ -228,38 +191,31 @@ def compute_lag_features(closes: list[float]) -> dict[str, float | None]:
     if len(closes) < 2:
         return result
 
-    current = closes[-1]
+    df = pd.Series(closes)
+    ret1 = df.pct_change(periods=1)
+    ret3 = df.pct_change(periods=3)
+    ret7 = df.pct_change(periods=7)
+    lag1 = df.shift(1)
+    lag3 = df.shift(3)
 
-    # 1-period return
-    if len(closes) >= 2 and closes[-2] != 0:
-        result["return_1"] = round((current - closes[-2]) / closes[-2], 6)
-        result["close_lag_1"] = round(closes[-2], 8)
-
-    # 3-period return
-    if len(closes) >= 4 and closes[-4] != 0:
-        result["return_3"] = round((current - closes[-4]) / closes[-4], 6)
-        result["close_lag_3"] = round(closes[-4], 8)
-
-    # 7-period return
-    if len(closes) >= 8 and closes[-8] != 0:
-        result["return_7"] = round((current - closes[-8]) / closes[-8], 6)
+    if not pd.isna(ret1.iloc[-1]):
+        result["return_1"] = round(float(ret1.iloc[-1]), 6)
+        result["close_lag_1"] = round(float(lag1.iloc[-1]), 8)
+    if len(df) >= 4 and not pd.isna(ret3.iloc[-1]):
+        result["return_3"] = round(float(ret3.iloc[-1]), 6)
+        result["close_lag_3"] = round(float(lag3.iloc[-1]), 8)
+    if len(df) >= 8 and not pd.isna(ret7.iloc[-1]):
+        result["return_7"] = round(float(ret7.iloc[-1]), 6)
 
     return result
 
-
 # ─────────────────────────────────────────────────────────────
-#  Time-Based Features — Cyclical encoding
+#  Time-Based Features
 # ─────────────────────────────────────────────────────────────
 
 def compute_time_features(timestamp: datetime) -> dict[str, float]:
-    """
-    Encode time as cyclical features using sin/cos transformation.
-    This lets ML models capture periodicity without discontinuities.
-
-    Returns: hour_sin, hour_cos, dow_sin, dow_cos, is_weekend
-    """
     hour = timestamp.hour + timestamp.minute / 60.0
-    dow = timestamp.weekday()  # 0=Monday, 6=Sunday
+    dow = timestamp.weekday()
 
     return {
         "hour_sin": round(math.sin(2 * math.pi * hour / 24.0), 6),
@@ -268,3 +224,32 @@ def compute_time_features(timestamp: datetime) -> dict[str, float]:
         "dow_cos": round(math.cos(2 * math.pi * dow / 7.0), 6),
         "is_weekend": 1.0 if dow >= 5 else 0.0,
     }
+
+
+# ─────────────────────────────────────────────────────────────
+#  ATR — Average True Range
+# ─────────────────────────────────────────────────────────────
+
+def compute_atr(highs: list[float], lows: list[float], closes: list[float], period: int = 14) -> float | None:
+    """
+    Compute Average True Range (ATR) using pandas.
+    """
+    if len(closes) < period + 1 or len(highs) != len(closes) or len(lows) != len(closes):
+        return None
+
+    df_h = pd.Series(highs)
+    df_l = pd.Series(lows)
+    df_c = pd.Series(closes)
+
+    tr1 = df_h - df_l
+    tr2 = (df_h - df_c.shift(1)).abs()
+    tr3 = (df_l - df_c.shift(1)).abs()
+    
+    tr = pd.concat([tr1, tr2, tr3], axis=1).max(axis=1)
+    # Wilder's smoothing for ATR
+    atr = tr.ewm(alpha=1/period, adjust=False).mean()
+    
+    val = atr.iloc[-1]
+    if pd.isna(val):
+        return None
+    return round(float(val), 8)

@@ -5,6 +5,7 @@ simulates prediction-based trading, and produces structured reports.
 """
 import logging
 import uuid
+import itertools
 from datetime import datetime, timezone
 
 from motor.motor_asyncio import AsyncIOMotorDatabase
@@ -45,6 +46,7 @@ class BacktestingService:
 
     async def run_backtest(
         self,
+        user_id: str,
         strategy_name: str = "ml_prediction",
         symbol: str = "HBAR/USDT",
         timeframe: str = "1h",
@@ -72,6 +74,7 @@ class BacktestingService:
         # Create pending record
         doc = {
             "backtest_id": backtest_id,
+            "user_id": user_id,
             "strategy_name": strategy_name,
             "symbol": symbol,
             "timeframe": timeframe,
@@ -97,7 +100,7 @@ class BacktestingService:
                     f"Insufficient market data: {len(prices)} candles (need >= 10). "
                     "Use 'Update Data' button to fetch candles from Binance first."
                 )
-                await self._mark_failed(backtest_id, msg)
+                await self._mark_failed(backtest_id, user_id, msg)
                 doc["status"] = "failed"
                 doc["error_message"] = msg
                 doc.pop("_id", None)
@@ -106,6 +109,7 @@ class BacktestingService:
             if len(predictions) < 10:
                 await self._mark_failed(
                     backtest_id,
+                    user_id,
                     f"Insufficient predictions: {len(predictions)} (need >= 10). "
                     "Ensure indicator data or ML models are available.",
                 )
@@ -118,6 +122,7 @@ class BacktestingService:
             stop_loss = params.get("stop_loss_pct", 2.0)
             take_profit = params.get("take_profit_pct", 5.0)
             min_conf = params.get("min_confidence", 0.5)
+            slippage = params.get("slippage_bps", 0.0)
 
             if walk_forward:
                 results = self._run_walk_forward(
@@ -128,6 +133,7 @@ class BacktestingService:
                     take_profit_pct=take_profit,
                     min_confidence=min_conf,
                     initial_capital=initial_capital,
+                    slippage_bps=slippage,
                 )
             else:
                 results = self._run_simple(
@@ -136,6 +142,7 @@ class BacktestingService:
                     take_profit_pct=take_profit,
                     min_confidence=min_conf,
                     initial_capital=initial_capital,
+                    slippage_bps=slippage,
                 )
 
             # Validate results for realism
@@ -154,7 +161,7 @@ class BacktestingService:
                 "predictions_used": len(predictions),
                 "completed_at": datetime.now(timezone.utc),
             }
-            await self.backtests_repo.update_full(backtest_id, update)
+            await self.backtests_repo.update_full(backtest_id, update, user_id=user_id)
 
             doc.update(update)
             logger.info(
@@ -169,11 +176,70 @@ class BacktestingService:
 
         except Exception as exc:
             logger.error("  ❌ Backtest %s failed: %s", backtest_id, exc, exc_info=True)
-            await self._mark_failed(backtest_id, str(exc))
+            await self._mark_failed(backtest_id, user_id, str(exc))
             doc["status"] = "failed"
             doc["error_message"] = str(exc)
             doc.pop("_id", None)
             return doc
+
+    async def run_optimization(
+        self,
+        user_id: str,
+        strategy_name: str = "ml_prediction",
+        symbol: str = "HBAR/USDT",
+        timeframe: str = "1h",
+        start_date: datetime | None = None,
+        end_date: datetime | None = None,
+        stop_loss_pct_range: list[float] = [1.0, 2.0, 3.0],
+        take_profit_pct_range: list[float] = [2.0, 5.0, 10.0],
+        walk_forward: bool = True,
+    ) -> dict:
+        """Run grid-search optimization for multiple parameter combinations."""
+        logger.info(f"🔎 Starting Grid Search Optimization for {symbol} on {timeframe}")
+        
+        # Load data once
+        predictions, prices = await self._load_data(symbol, timeframe, start_date, end_date)
+        if len(prices) < 10 or len(predictions) < 10:
+             raise ValueError("Insufficient data for optimization. Min 10 bars required.")
+
+        best_results = []
+        combinations = list(itertools.product(stop_loss_pct_range, take_profit_pct_range))
+        
+        for sl, tp in combinations:
+            if walk_forward:
+                res = self._run_walk_forward(
+                    predictions, prices,
+                    train_window=200, test_window=50,
+                    stop_loss_pct=sl, take_profit_pct=tp,
+                    min_confidence=0.5, initial_capital=10000.0, slippage_bps=0.0
+                )
+            else:
+                res = self._run_simple(
+                    predictions, prices,
+                    stop_loss_pct=sl, take_profit_pct=tp,
+                    min_confidence=0.5, initial_capital=10000.0, slippage_bps=0.0
+                )
+            
+            metrics = res["metrics"]
+            best_results.append({
+                "parameters": {"stop_loss_pct": sl, "take_profit_pct": tp},
+                "metrics": {
+                    "sharpe_ratio": metrics.get("sharpe_ratio", 0.0),
+                    "total_return_pct": metrics.get("total_return_pct", 0.0),
+                    "win_rate": metrics.get("win_rate", 0.0),
+                    "total_trades": metrics.get("total_trades", 0)
+                }
+            })
+            
+        # Sort by sharpe ratio descending
+        best_results.sort(key=lambda x: x["metrics"]["sharpe_ratio"], reverse=True)
+        
+        return {
+            "symbol": symbol,
+            "timeframe": timeframe,
+            "combinations_tested": len(combinations),
+            "top_results": best_results[:5]
+        }
 
     # ── Walk-Forward Engine ──────────────────────────────────
 
@@ -187,6 +253,7 @@ class BacktestingService:
         take_profit_pct: float,
         min_confidence: float,
         initial_capital: float,
+        slippage_bps: float,
     ) -> dict:
         """
         Walk-forward validation: slide a train/test window across time.
@@ -203,7 +270,7 @@ class BacktestingService:
             logger.warning("  ⚠️  Not enough data for walk-forward, falling back to simple")
             return self._run_simple(
                 predictions, prices,
-                stop_loss_pct, take_profit_pct, min_confidence, initial_capital,
+                stop_loss_pct, take_profit_pct, min_confidence, initial_capital, slippage_bps
             )
 
         all_trades = []
@@ -216,7 +283,7 @@ class BacktestingService:
 
             fold_trades = simulate_prediction_trades(
                 test_preds, test_prices,
-                stop_loss_pct, take_profit_pct, min_confidence,
+                stop_loss_pct, take_profit_pct, min_confidence, slippage_bps
             )
 
             fold_metrics = compute_trade_metrics(fold_trades)
@@ -258,11 +325,12 @@ class BacktestingService:
         take_profit_pct: float,
         min_confidence: float,
         initial_capital: float,
+        slippage_bps: float,
     ) -> dict:
         """Simple full-period backtest (no walk-forward)."""
         trades = simulate_prediction_trades(
             predictions, prices,
-            stop_loss_pct, take_profit_pct, min_confidence,
+            stop_loss_pct, take_profit_pct, min_confidence, slippage_bps
         )
 
         trade_metrics = compute_trade_metrics(trades)
@@ -444,26 +512,26 @@ class BacktestingService:
 
         return predictions
 
-    async def _mark_failed(self, backtest_id: str, error: str) -> None:
+    async def _mark_failed(self, backtest_id: str, user_id: str, error: str) -> None:
         await self.backtests_repo.update_full(backtest_id, {
             "status": "failed",
             "error_message": error,
             "completed_at": datetime.now(timezone.utc),
-        })
+        }, user_id=user_id)
 
     # ── Queries ───────────────────────────────────────────────
 
-    async def list_backtests(self, **kwargs) -> list[dict]:
-        return await self.backtests_repo.list_backtests(**kwargs)
+    async def list_backtests(self, user_id: str, **kwargs) -> list[dict]:
+        return await self.backtests_repo.list_backtests(user_id=user_id, **kwargs)
 
-    async def get_backtest(self, backtest_id: str) -> dict | None:
-        return await self.backtests_repo.get_by_id(backtest_id)
+    async def get_backtest(self, backtest_id: str, user_id: str) -> dict | None:
+        return await self.backtests_repo.get_by_id(backtest_id, user_id=user_id)
 
-    async def compare_backtests(self, backtest_ids: list[str]) -> list[dict]:
+    async def compare_backtests(self, backtest_ids: list[str], user_id: str) -> list[dict]:
         """Load multiple backtests for side-by-side comparison."""
         results = []
         for bid in backtest_ids:
-            bt = await self.backtests_repo.get_by_id(bid)
+            bt = await self.backtests_repo.get_by_id(bid, user_id=user_id)
             if bt:
                 results.append({
                     "backtest_id": bt["backtest_id"],
@@ -474,15 +542,15 @@ class BacktestingService:
                 })
         return results
 
-    async def get_strategy_summary(self) -> list[dict]:
-        return await self.backtests_repo.get_strategy_summary()
+    async def get_strategy_summary(self, user_id: str) -> list[dict]:
+        return await self.backtests_repo.get_strategy_summary(user_id=user_id)
 
-    async def delete_backtest(self, backtest_id: str) -> bool:
-        count = await self.backtests_repo.delete_backtest(backtest_id)
+    async def delete_backtest(self, backtest_id: str, user_id: str) -> bool:
+        count = await self.backtests_repo.delete_backtest(backtest_id, user_id=user_id)
         return count > 0
 
-    async def delete_all_backtests(self) -> int:
-        return await self.backtests_repo.delete_all()
+    async def delete_all_backtests(self, user_id: str) -> int:
+        return await self.backtests_repo.delete_all(user_id=user_id)
 
 
 def _serialize_trades(trades: list[dict]) -> list[dict]:

@@ -159,6 +159,26 @@ export class EmbeddingService {
     }
 
     /**
+     * Delete vectors by filter
+     * @param namespace - Pinecone namespace to delete from
+     * @param filter - Metadata filter object
+     */
+    async deleteByFilter(namespace: string, filter: any): Promise<void> {
+        if (!this.index) {
+            this.logger.warn('Pinecone not configured — cannot delete by filter');
+            return;
+        }
+
+        try {
+            await this.index.namespace(namespace).deleteMany({ filter });
+            this.logger.log(`🗑️ Deleted vectors from namespace "${namespace}" matching filter: ${JSON.stringify(filter)}`);
+        } catch (error) {
+            this.logger.error(`❌ Failed to delete vectors by filter: ${error.message}`);
+            throw error;
+        }
+    }
+
+    /**
      * Delete namespace (when deleting knowledge base)
      * @param namespace - The Pinecone namespace to delete
      */

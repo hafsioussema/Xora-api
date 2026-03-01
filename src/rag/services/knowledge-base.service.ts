@@ -129,17 +129,45 @@ export class KnowledgeBaseService {
             throw new BadRequestException('Knowledge base not found');
         }
 
-        // Remove file from array
-        kb.files = kb.files.filter(f => f.id !== fileId);
-
-        // If no files left, clear namespace
-        if (kb.files.length === 0) {
-            await this.embedder.deleteNamespace(kb.pineconeNamespace);
-            kb.totalChunks = 0;
-            kb.totalTokens = 0;
+        // Find file metadata
+        const fileIndex = kb.files.findIndex(f => f.id === fileId);
+        if (fileIndex === -1) {
+            this.logger.warn(`⚠️ File ${fileId} not found in KB ${kbId}`);
+            return;
         }
 
-        await kb.save();
+        const file = kb.files[fileIndex];
+
+        try {
+            // Delete vectors from Pinecone for this specific file
+            this.logger.log(`🗑️ Deleting vectors for file: ${file.originalName} (${file.filename}) from namespace: ${kb.pineconeNamespace}...`);
+            await this.embedder.deleteByFilter(kb.pineconeNamespace, {
+                filename: file.filename
+            });
+
+            // Update stats
+            kb.totalChunks = Math.max(0, kb.totalChunks - (file.chunkCount || 0));
+            // Note: totalTokens is an estimate, we don't store per-file tokens accurately in the array yet
+            // but we can subtract based on a rough 1:1 ratio if we had it. 
+            // For now, let's at least maintain consistency if chunkCount is present.
+
+            // Remove file from array
+            kb.files.splice(fileIndex, 1);
+
+            // If no files left, clear namespace and reset all stats just in case
+            if (kb.files.length === 0) {
+                await this.embedder.deleteNamespace(kb.pineconeNamespace);
+                kb.totalChunks = 0;
+                kb.totalTokens = 0;
+            }
+
+            await kb.save();
+            this.logger.log(`✅ File and vectors successfully deleted: ${file.originalName}`);
+
+        } catch (error) {
+            this.logger.error(`❌ Failed to delete file ${fileId}: ${error.message}`);
+            throw error;
+        }
     }
 
     /**

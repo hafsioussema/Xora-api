@@ -169,6 +169,7 @@ class MLEngineService:
             "status": "predicted",
             "symbol": symbol,
             "timeframe": timeframe,
+            "model_type": model_type,
             **result,
         }
 

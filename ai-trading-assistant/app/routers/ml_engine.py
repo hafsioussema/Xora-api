@@ -71,19 +71,20 @@ async def get_latest_prediction(
     db: AsyncIOMotorDatabase = Depends(_get_db),
 ):
     """
-    Get the most recent prediction.
-    If no stored predictions exist, generates a live indicator-based prediction.
+    Get prediction with live-first behavior.
+    Tries to generate a fresh prediction first (ML + fallback),
+    then falls back to stored prediction if live generation fails.
     """
-    svc = MLEngineService(db)
-    result = await svc.get_latest_prediction(symbol, timeframe, model_type)
-
-    if result and result.get("prediction"):
-        return result
-
-    # No stored prediction → generate one live via orchestrator (ML + indicator fallback)
-    logger.info("No stored predictions for %s — generating live prediction", symbol)
     orch = PredictionOrchestrator(db)
-    live_result = await orch.predict(symbol, timeframe)
+    live_result = await orch.predict(symbol, timeframe, model_type or "ensemble")
+    if live_result and live_result.get("status") == "predicted" and live_result.get("prediction"):
+        return live_result
+
+    svc = MLEngineService(db)
+    stored = await svc.get_latest_prediction(symbol, timeframe, model_type)
+    if stored and stored.get("prediction"):
+        return stored
+
     return live_result
 
 

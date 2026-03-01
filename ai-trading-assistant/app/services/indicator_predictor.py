@@ -63,6 +63,15 @@ class IndicatorPredictor:
         # Load candles
         candles = await self.market_repo.get_candles(symbol, timeframe, limit=limit)
         if not candles or len(candles) < 40:
+            try:
+                from app.services.data_collector import DataCollectorService
+                collector = DataCollectorService(self.market_repo.db)
+                await collector.collect_market_data(symbol=symbol, timeframe=timeframe, limit=max(limit, 200))
+                candles = await self.market_repo.get_candles(symbol, timeframe, limit=max(limit, 200))
+            except Exception as exc:
+                logger.warning("  ⚠️ IndicatorPredictor auto-fetch failed for %s (%s): %s", symbol, timeframe, exc)
+
+        if not candles or len(candles) < 40:
             return {
                 "status": "insufficient_data",
                 "message": f"Need ≥40 candles, got {len(candles) if candles else 0}",
@@ -121,17 +130,32 @@ class IndicatorPredictor:
             scores[k] * self.WEIGHTS[k] for k in self.WEIGHTS
         )
 
+        trend_return_12 = 0.0
+        if len(closes) >= 13 and closes[-13] != 0:
+            trend_return_12 = (closes[-1] - closes[-13]) / closes[-13]
+
         # Map score to prediction
-        if weighted_sum > 0.25:
+        if weighted_sum > 0.15:
             prediction = "bullish"
-        elif weighted_sum < -0.25:
+        elif weighted_sum < -0.15:
             prediction = "bearish"
         else:
-            prediction = "neutral"
+            if trend_return_12 >= 0.01:
+                prediction = "bullish"
+                reasons.append(f"Momentum override bullish ({trend_return_12 * 100:.2f}% over 12 bars)")
+            elif trend_return_12 <= -0.01:
+                prediction = "bearish"
+                reasons.append(f"Momentum override bearish ({trend_return_12 * 100:.2f}% over 12 bars)")
+            else:
+                prediction = "neutral"
 
         # Confidence: how strongly indicators agree (0.5–0.95 range)
-        raw_confidence = min(abs(weighted_sum), 1.0)
-        confidence = round(0.50 + raw_confidence * 0.45, 4)
+        if prediction == "neutral":
+            raw_confidence = min(abs(weighted_sum), 1.0)
+            confidence = round(0.45 + raw_confidence * 0.25, 4)
+        else:
+            strength = max(abs(weighted_sum), min(abs(trend_return_12) * 8, 1.0))
+            confidence = round(min(0.92, 0.52 + strength * 0.35), 4)
 
         # Probabilities
         if prediction == "bullish":

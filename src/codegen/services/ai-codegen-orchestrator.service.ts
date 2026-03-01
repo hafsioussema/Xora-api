@@ -80,8 +80,8 @@ export class AICodeGenerationOrchestratorService {
       this.logger.log(`✅ Direct Solidity generated (${code.length} chars)`);
 
       // Extract contract name from the generated code
-      const contractNameMatch = code.match(/contract\s+(\w+)/);
-      const contractName = contractNameMatch ? contractNameMatch[1] : 'GeneratedContract';
+      // Prefer PascalCase names (skip common lowercase words the LLM might use)
+      const contractName = this.extractContractName(code);
 
       // Create a minimal blueprint for response structure
       const minimalBlueprint: ContractBlueprint = {
@@ -293,5 +293,44 @@ export class AICodeGenerationOrchestratorService {
    */
   async compileCode(code: string, contractName: string = 'GeneratedContract'): Promise<any> {
     return this.hardhatCompiler.compileCode(code, contractName);
+  }
+
+  /**
+   * Extract a proper PascalCase contract name from generated Solidity code.
+   * Skips common lowercase English words the LLM might accidentally use as
+   * the contract name (e.g. "contract facilitates {").
+   */
+  private extractContractName(code: string): string {
+    // Find all "contract SomeName" declarations
+    const allMatches = [...code.matchAll(/contract\s+(\w+)/g)];
+    if (allMatches.length === 0) return 'GeneratedContract';
+
+    // Common English words that should NOT be used as contract names
+    const skipWords = new Set([
+      'facilitates', 'implements', 'provides', 'enables', 'supports',
+      'manages', 'handles', 'creates', 'builds', 'allows', 'defines',
+      'contains', 'represents', 'describes', 'generates', 'processes',
+      'is', 'for', 'the', 'that', 'this', 'with', 'from',
+    ]);
+
+    // Prefer names that start with uppercase (PascalCase) and aren't skip words
+    for (const m of allMatches) {
+      const name = m[1];
+      if (/^[A-Z]/.test(name) && !skipWords.has(name.toLowerCase())) {
+        return name;
+      }
+    }
+
+    // Fallback: any name that starts with uppercase
+    for (const m of allMatches) {
+      if (/^[A-Z]/.test(m[1])) return m[1];
+    }
+
+    // Last resort: first match, but PascalCase it
+    const raw = allMatches[0][1];
+    if (skipWords.has(raw.toLowerCase())) {
+      return 'GeneratedContract';
+    }
+    return raw.charAt(0).toUpperCase() + raw.slice(1);
   }
 }

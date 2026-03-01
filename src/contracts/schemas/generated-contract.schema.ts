@@ -54,6 +54,12 @@ export class GeneratedContract extends Document {
 
   @Prop({ type: Object })
   metadata?: Record<string, any>;
+
+  @Prop({ type: Object })
+  auditResult?: Record<string, any>;
+
+  @Prop()
+  lastAuditedAt?: Date;
 }
 
 export const GeneratedContractSchema = SchemaFactory.createForClass(GeneratedContract);

@@ -34,7 +34,7 @@ export class GroqProvider implements IAiProvider {
                         content: prompt,
                     },
                 ],
-                model: 'llama-3.1-70b-versatile',
+                model: 'llama-3.3-70b-versatile',
                 temperature: 0.5,
                 max_tokens: 4096,
             });

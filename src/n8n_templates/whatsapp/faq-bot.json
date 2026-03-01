@@ -1,0 +1,357 @@
+{
+    "name": "{{BOT_NAME}} - FAQ",
+    "nodes": [
+        {
+            "parameters": {
+                "path": "webhook-{{WEBHOOK_ID}}",
+                "responseMode": "onReceived",
+                "options": {},
+                "httpMethod": "POST"
+            },
+            "id": "whatsapp-trigger",
+            "name": "WhatsApp Trigger",
+            "type": "n8n-nodes-base.webhook",
+            "typeVersion": 1.1,
+            "position": [
+                -768,
+                -64
+            ],
+            "webhookId": "{{WEBHOOK_ID}}"
+        },
+        {
+            "parameters": {
+                "jsCode": "// Platform adapter - normalize WhatsApp (Twilio) input\nconst body = $input.item.json.body || $input.item.json;\nconst text = body.Body || '';\n// Extract just the phone number digits safely\nlet userId = (body.WaId || body.From || '').toString();\nuserId = userId.replace('whatsapp:', '').replace('+', '');\nconst firstName = body.ProfileName || 'User';\n\nreturn {\n  json: {\n    message: { text: text, from: { id: userId, first_name: firstName, last_name: '' } }\n  }\n};"
+            },
+            "id": "normalize-input",
+            "name": "Normalize Input",
+            "type": "n8n-nodes-base.code",
+            "typeVersion": 2,
+            "position": [
+                -608,
+                -64
+            ]
+        },
+        {
+            "parameters": {
+                "conditions": {
+                    "string": [
+                        {
+                            "value1": "={{$json.message.text}}",
+                            "operation": "isNotEmpty"
+                        }
+                    ]
+                }
+            },
+            "id": "d967d799-4cad-48ba-87e7-6dca824771ee",
+            "name": "Has Text Message",
+            "type": "n8n-nodes-base.if",
+            "typeVersion": 1,
+            "position": [
+                -444,
+                -64
+            ]
+        },
+        {
+            "parameters": {
+                "operation": "append",
+                "documentId": {
+                    "__rl": true,
+                    "value": "{{GOOGLE_SHEET_ID}}",
+                    "mode": "id"
+                },
+                "sheetName": {
+                    "__rl": true,
+                    "value": "gid=0",
+                    "mode": "list",
+                    "cachedResultName": "{{SHEET_NAME}}",
+                    "cachedResultUrl": "https://docs.google.com/spreadsheets/d/{{GOOGLE_SHEET_ID}}/edit#gid=0"
+                },
+                "columns": {
+                    "mappingMode": "defineBelow",
+                    "value": {
+                        "Question": "={{ $('Normalize Input').item.json.message.text }}",
+                        "Timestamp": "={{new Date().toISOString()}}",
+                        "User": "={{ $('Normalize Input').item.json.message.from.first_name }}"
+                    },
+                    "matchingColumns": [],
+                    "schema": [
+                        {
+                            "id": "Question",
+                            "displayName": "Question",
+                            "required": false,
+                            "defaultMatch": false,
+                            "display": true,
+                            "type": "string",
+                            "canBeUsedToMatch": true
+                        },
+                        {
+                            "id": "Answer",
+                            "displayName": "Answer",
+                            "required": false,
+                            "defaultMatch": false,
+                            "display": true,
+                            "type": "string",
+                            "canBeUsedToMatch": true,
+                            "removed": false
+                        },
+                        {
+                            "id": "Timestamp",
+                            "displayName": "Timestamp",
+                            "required": false,
+                            "defaultMatch": false,
+                            "display": true,
+                            "type": "string",
+                            "canBeUsedToMatch": true
+                        },
+                        {
+                            "id": "User",
+                            "displayName": "User",
+                            "required": false,
+                            "defaultMatch": false,
+                            "display": true,
+                            "type": "string",
+                            "canBeUsedToMatch": true
+                        }
+                    ],
+                    "attemptToConvertTypes": false,
+                    "convertFieldsToString": false
+                },
+                "options": {}
+            },
+            "id": "2ccfbfc4-a704-4af0-a8e7-e0e419107e60",
+            "name": "Log Question",
+            "type": "n8n-nodes-base.googleSheets",
+            "typeVersion": 4,
+            "position": [
+                64,
+                64
+            ],
+            "credentials": {
+                "googleSheetsOAuth2Api": {
+                    "id": "{{GOOGLE_SHEETS_CREDENTIAL_ID}}",
+                    "name": "Google Sheets"
+                }
+            }
+        },
+        {
+            "parameters": {
+                "documentId": {
+                    "__rl": true,
+                    "value": "{{GOOGLE_SHEET_ID}}",
+                    "mode": "id"
+                },
+                "sheetName": {
+                    "__rl": true,
+                    "value": "gid=0",
+                    "mode": "list",
+                    "cachedResultName": "{{SHEET_NAME}}",
+                    "cachedResultUrl": "https://docs.google.com/spreadsheets/d/{{GOOGLE_SHEET_ID}}/edit#gid=0"
+                },
+                "filtersUI": {
+                    "values": [
+                        {
+                            "lookupColumn": "Question",
+                            "lookupValue": "={{ $json.message.text }}"
+                        }
+                    ]
+                },
+                "options": {}
+            },
+            "id": "ede68b23-cdb7-4272-9c05-30e11b8052f4",
+            "name": "Search FAQ",
+            "type": "n8n-nodes-base.googleSheets",
+            "typeVersion": 4,
+            "position": [
+                -220,
+                -64
+            ],
+            "alwaysOutputData": true,
+            "credentials": {
+                "googleSheetsOAuth2Api": {
+                    "id": "{{GOOGLE_SHEETS_CREDENTIAL_ID}}",
+                    "name": "Google Sheets"
+                }
+            }
+        },
+        {
+            "parameters": {
+                "conditions": {
+                    "string": [
+                        {
+                            "value1": "={{$json.Answer}}",
+                            "operation": "isNotEmpty"
+                        }
+                    ]
+                }
+            },
+            "id": "79637934-11b5-4b71-8cae-dac5544e2322",
+            "name": "Answer Found?",
+            "type": "n8n-nodes-base.if",
+            "typeVersion": 1,
+            "position": [
+                -96,
+                -64
+            ]
+        },
+        {
+            "parameters": {
+                "method": "POST",
+                "url": "https://api.twilio.com/2010-04-01/Accounts/{{TWILIO_ACCOUNT_SID}}/Messages.json",
+                "authentication": "genericCredentialType",
+                "genericAuthType": "httpBasicAuth",
+                "sendBody": true,
+                "contentType": "form-urlencoded",
+                "bodyParameters": {
+                    "parameters": [
+                        {
+                            "name": "From",
+                            "value": "=whatsapp:+{{ ('{{WHATSAPP_NUMBER}}').replace(/[^0-9]/g, '') }}"
+                        },
+                        {
+                            "name": "To",
+                            "value": "={{ $('WhatsApp Trigger').item.json.body.From }}"
+                        },
+                        {
+                            "name": "Body",
+                            "value": "={{$json.Answer}}"
+                        }
+                    ]
+                },
+                "options": {}
+            },
+            "id": "1ee87216-fe05-4a2f-b18c-1cffdce51082",
+            "name": "Send Answer",
+            "type": "n8n-nodes-base.httpRequest",
+            "typeVersion": 4.2,
+            "position": [
+                192,
+                -192
+            ],
+            "credentials": {
+                "httpBasicAuth": {
+                    "id": "{{TWILIO_CREDENTIAL_ID}}",
+                    "name": "Twilio"
+                }
+            }
+        },
+        {
+            "parameters": {
+                "method": "POST",
+                "url": "https://api.twilio.com/2010-04-01/Accounts/{{TWILIO_ACCOUNT_SID}}/Messages.json",
+                "authentication": "genericCredentialType",
+                "genericAuthType": "httpBasicAuth",
+                "sendBody": true,
+                "contentType": "form-urlencoded",
+                "bodyParameters": {
+                    "parameters": [
+                        {
+                            "name": "From",
+                            "value": "=whatsapp:+{{ ('{{WHATSAPP_NUMBER}}').replace(/[^0-9]/g, '') }}"
+                        },
+                        {
+                            "name": "To",
+                            "value": "={{ $('WhatsApp Trigger').item.json.body.From }}"
+                        },
+                        {
+                            "name": "Body",
+                            "value": "{{FALLBACK_MESSAGE}}"
+                        }
+                    ]
+                },
+                "options": {}
+            },
+            "id": "4c54689d-4269-49fb-be97-445711a856a3",
+            "name": "Send Fallback",
+            "type": "n8n-nodes-base.httpRequest",
+            "typeVersion": 4.2,
+            "position": [
+                256,
+                80
+            ],
+            "credentials": {
+                "httpBasicAuth": {
+                    "id": "{{TWILIO_CREDENTIAL_ID}}",
+                    "name": "Twilio"
+                }
+            }
+        }
+    ],
+    "connections": {
+        "WhatsApp Trigger": {
+            "main": [
+                [
+                    {
+                        "node": "Normalize Input",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Normalize Input": {
+            "main": [
+                [
+                    {
+                        "node": "Has Text Message",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Has Text Message": {
+            "main": [
+                [
+                    {
+                        "node": "Search FAQ",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Log Question": {
+            "main": [
+                [
+                    {
+                        "node": "Send Fallback",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Search FAQ": {
+            "main": [
+                [
+                    {
+                        "node": "Answer Found?",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Answer Found?": {
+            "main": [
+                [
+                    {
+                        "node": "Send Answer",
+                        "type": "main",
+                        "index": 0
+                    }
+                ],
+                [
+                    {
+                        "node": "Log Question",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        }
+    },
+    "settings": {
+        "executionOrder": "v1"
+    }
+}

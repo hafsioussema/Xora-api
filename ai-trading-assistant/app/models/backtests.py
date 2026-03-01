@@ -16,6 +16,10 @@ class BacktestParameters(BaseModel):
         description="Minimum prediction confidence to enter a trade",
     )
     initial_capital: float = Field(default=10000.0, gt=0)
+    fee_bps: float = Field(
+        default=10.0, ge=0.0, le=200.0,
+        description="Trading fee in basis points per side (mandatory execution cost)",
+    )
     train_window: int = Field(
         default=200, ge=20,
         description="Walk-forward training window (bars)",
@@ -38,6 +42,7 @@ class TradeRecord(BaseModel):
     pnl_pct: float
     exit_reason: str = ""
     bars_held: int = 0
+    entry_confidence: float | None = None
 
 
 class BacktestResults(BaseModel):
@@ -58,6 +63,8 @@ class BacktestResults(BaseModel):
 
     # Risk metrics
     sharpe_ratio: float = 0.0
+    sortino_ratio: float = 0.0
+    annualized_return_pct: float = 0.0
     max_drawdown_pct: float = 0.0
     max_drawdown_duration_bars: int = 0
 
@@ -68,6 +75,7 @@ class BacktestResults(BaseModel):
     # Walk-forward
     walk_forward_folds: int = 0
     per_fold_results: list[dict] = Field(default_factory=list)
+    confidence_reliability: list[dict] = Field(default_factory=list)
 
 
 class BacktestDocument(BaseModel):

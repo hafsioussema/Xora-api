@@ -18,6 +18,9 @@ from app.services.backtest_metrics import (
     compute_trade_metrics,
     build_equity_curve,
     compute_sharpe_ratio,
+    compute_sortino_ratio,
+    compute_annualized_return,
+    compute_confidence_reliability,
     generate_walk_forward_splits,
     simulate_prediction_trades,
     validate_backtest_metrics,
@@ -121,20 +124,36 @@ class BacktestingService:
             initial_capital = params.get("initial_capital", 10000.0)
             stop_loss = params.get("stop_loss_pct", 2.0)
             take_profit = params.get("take_profit_pct", 5.0)
-            min_conf = params.get("min_confidence", 0.5)
+            min_conf = params.get("min_confidence", 0.4)
             slippage = params.get("slippage_bps", 0.0)
+            fee_bps = params.get("fee_bps", 10.0)
 
             if walk_forward:
                 results = self._run_walk_forward(
                     predictions, prices,
-                    train_window=params.get("train_window", 200),
-                    test_window=params.get("test_window", 50),
+                    train_window=params.get("train_window", 80),
+                    test_window=params.get("test_window", 20),
                     stop_loss_pct=stop_loss,
                     take_profit_pct=take_profit,
                     min_confidence=min_conf,
                     initial_capital=initial_capital,
                     slippage_bps=slippage,
+                    fee_bps=fee_bps,
+                    timeframe=timeframe,
                 )
+                # Auto-fallback: if walk-forward produced 0 trades, retry with simple mode
+                if results["metrics"].get("total_trades", 0) == 0:
+                    logger.warning("  ⚠️  Walk-forward produced 0 trades, falling back to simple mode")
+                    results = self._run_simple(
+                        predictions, prices,
+                        stop_loss_pct=stop_loss,
+                        take_profit_pct=take_profit,
+                        min_confidence=min_conf,
+                        initial_capital=initial_capital,
+                        slippage_bps=slippage,
+                        fee_bps=fee_bps,
+                        timeframe=timeframe,
+                    )
             else:
                 results = self._run_simple(
                     predictions, prices,
@@ -143,7 +162,30 @@ class BacktestingService:
                     min_confidence=min_conf,
                     initial_capital=initial_capital,
                     slippage_bps=slippage,
+                    fee_bps=fee_bps,
+                    timeframe=timeframe,
                 )
+
+            # Final fallback for sparse/neutral ML outputs: rebuild indicator predictions and rerun
+            if results["metrics"].get("total_trades", 0) == 0 and strategy_name == "ml_prediction":
+                indicator_preds = self._build_indicator_predictions(prices, symbol, timeframe)
+                if len(indicator_preds) >= 10:
+                    logger.warning(
+                        "  ⚠️  0 trades with ML predictions; retrying with indicator-derived predictions (%d)",
+                        len(indicator_preds),
+                    )
+                    results = self._run_simple(
+                        indicator_preds,
+                        prices,
+                        stop_loss_pct=stop_loss,
+                        take_profit_pct=take_profit,
+                        min_confidence=min_conf,
+                        initial_capital=initial_capital,
+                        slippage_bps=slippage,
+                        fee_bps=fee_bps,
+                        timeframe=timeframe,
+                    )
+                    results["metrics"]["signal_source"] = "indicator_fallback"
 
             # Validate results for realism
             validation_warnings = validate_backtest_metrics(results["metrics"])
@@ -211,13 +253,13 @@ class BacktestingService:
                     predictions, prices,
                     train_window=200, test_window=50,
                     stop_loss_pct=sl, take_profit_pct=tp,
-                    min_confidence=0.5, initial_capital=10000.0, slippage_bps=0.0
+                    min_confidence=0.5, initial_capital=10000.0, slippage_bps=0.0, fee_bps=10.0, timeframe=timeframe
                 )
             else:
                 res = self._run_simple(
                     predictions, prices,
                     stop_loss_pct=sl, take_profit_pct=tp,
-                    min_confidence=0.5, initial_capital=10000.0, slippage_bps=0.0
+                    min_confidence=0.5, initial_capital=10000.0, slippage_bps=0.0, fee_bps=10.0, timeframe=timeframe
                 )
             
             metrics = res["metrics"]
@@ -254,6 +296,8 @@ class BacktestingService:
         min_confidence: float,
         initial_capital: float,
         slippage_bps: float,
+        fee_bps: float,
+        timeframe: str,
     ) -> dict:
         """
         Walk-forward validation: slide a train/test window across time.
@@ -270,7 +314,7 @@ class BacktestingService:
             logger.warning("  ⚠️  Not enough data for walk-forward, falling back to simple")
             return self._run_simple(
                 predictions, prices,
-                stop_loss_pct, take_profit_pct, min_confidence, initial_capital, slippage_bps
+                stop_loss_pct, take_profit_pct, min_confidence, initial_capital, slippage_bps, fee_bps, timeframe
             )
 
         all_trades = []
@@ -283,7 +327,7 @@ class BacktestingService:
 
             fold_trades = simulate_prediction_trades(
                 test_preds, test_prices,
-                stop_loss_pct, take_profit_pct, min_confidence, slippage_bps
+                stop_loss_pct, take_profit_pct, min_confidence, slippage_bps, fee_bps
             )
 
             fold_metrics = compute_trade_metrics(fold_trades)
@@ -295,12 +339,23 @@ class BacktestingService:
         trade_metrics = compute_trade_metrics(all_trades)
         equity_points, drawdown_stats = build_equity_curve(all_trades, initial_capital)
         returns = [t["pnl_pct"] for t in all_trades]
-        sharpe = compute_sharpe_ratio(returns)
+        periods_per_year = _periods_per_year(timeframe)
+        sharpe = compute_sharpe_ratio(returns, periods_per_year=periods_per_year)
+        sortino = compute_sortino_ratio(returns, periods_per_year=periods_per_year)
+        annualized_return = compute_annualized_return(
+            drawdown_stats.get("equity_return_pct", trade_metrics.get("total_return_pct", 0.0)),
+            periods=max(len(prices), 1),
+            periods_per_year=periods_per_year,
+        )
+        confidence_reliability = compute_confidence_reliability(all_trades)
 
         metrics = {
             **trade_metrics,
             "sharpe_ratio": sharpe,
+            "sortino_ratio": sortino,
+            "annualized_return_pct": annualized_return,
             **drawdown_stats,
+            "confidence_reliability": confidence_reliability,
             "walk_forward_folds": len(splits),
             "per_fold_results": fold_results,
         }
@@ -326,22 +381,35 @@ class BacktestingService:
         min_confidence: float,
         initial_capital: float,
         slippage_bps: float,
+        fee_bps: float,
+        timeframe: str,
     ) -> dict:
         """Simple full-period backtest (no walk-forward)."""
         trades = simulate_prediction_trades(
             predictions, prices,
-            stop_loss_pct, take_profit_pct, min_confidence, slippage_bps
+            stop_loss_pct, take_profit_pct, min_confidence, slippage_bps, fee_bps
         )
 
         trade_metrics = compute_trade_metrics(trades)
         equity_points, drawdown_stats = build_equity_curve(trades, initial_capital)
         returns = [t["pnl_pct"] for t in trades]
-        sharpe = compute_sharpe_ratio(returns)
+        periods_per_year = _periods_per_year(timeframe)
+        sharpe = compute_sharpe_ratio(returns, periods_per_year=periods_per_year)
+        sortino = compute_sortino_ratio(returns, periods_per_year=periods_per_year)
+        annualized_return = compute_annualized_return(
+            drawdown_stats.get("equity_return_pct", trade_metrics.get("total_return_pct", 0.0)),
+            periods=max(len(prices), 1),
+            periods_per_year=periods_per_year,
+        )
+        confidence_reliability = compute_confidence_reliability(trades)
 
         metrics = {
             **trade_metrics,
             "sharpe_ratio": sharpe,
+            "sortino_ratio": sortino,
+            "annualized_return_pct": annualized_return,
             **drawdown_stats,
+            "confidence_reliability": confidence_reliability,
             "walk_forward_folds": 0,
             "per_fold_results": [],
         }
@@ -381,7 +449,7 @@ class BacktestingService:
                 from app.services.data_collector import DataCollectorService
                 collector = DataCollectorService(self.market_repo.db)
                 result = await collector.collect_market_data(
-                    symbol=symbol, timeframe=timeframe, limit=500
+                    symbol=symbol, timeframe=timeframe, limit=1000
                 )
                 logger.info(
                     "  ✅ Fetched %d candles from Binance",
@@ -563,3 +631,17 @@ def _serialize_trades(trades: list[dict]) -> list[dict]:
                 st[k] = st[k].isoformat()
         serialized.append(st)
     return serialized
+
+
+def _periods_per_year(timeframe: str) -> float:
+    mapping = {
+        "1m": 365 * 24 * 60,
+        "5m": 365 * 24 * 12,
+        "15m": 365 * 24 * 4,
+        "30m": 365 * 24 * 2,
+        "1h": 365 * 24,
+        "4h": 365 * 6,
+        "1d": 365,
+        "1w": 52,
+    }
+    return mapping.get(timeframe, 365 * 24)

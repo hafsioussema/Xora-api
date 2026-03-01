@@ -7,6 +7,7 @@ import {
     Min,
     IsDateString,
 } from 'class-validator';
+import { Type } from 'class-transformer';
 
 export type SupportedCurrency = 'ETH' | 'WETH' | 'HBAR' | 'MATIC' | 'SOL' | 'BNB';
 export type SupportedChain = 'ethereum' | 'hedera' | 'polygon' | 'solana' | 'binance';
@@ -111,12 +112,14 @@ export class FilterListingsDto {
 
     @ApiPropertyOptional({ description: 'Minimum price filter' })
     @IsOptional()
+    @Type(() => Number)
     @IsNumber()
     @Min(0)
     minPrice?: number;
 
     @ApiPropertyOptional({ description: 'Maximum price filter' })
     @IsOptional()
+    @Type(() => Number)
     @IsNumber()
     @Min(0)
     maxPrice?: number;
@@ -128,12 +131,14 @@ export class FilterListingsDto {
 
     @ApiPropertyOptional({ default: 1 })
     @IsOptional()
+    @Type(() => Number)
     @IsNumber()
     @Min(1)
     page?: number;
 
     @ApiPropertyOptional({ default: 20 })
     @IsOptional()
+    @Type(() => Number)
     @IsNumber()
     @Min(1)
     limit?: number;

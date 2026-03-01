@@ -31,6 +31,10 @@ class Settings(BaseSettings):
     api_host: str = Field(default="0.0.0.0")
     api_port: int = Field(default=8000)
     api_debug: bool = Field(default=False)
+    cors_allowed_origins: str = Field(
+        default="http://localhost:3000,http://127.0.0.1:3000",
+        description="Comma-separated list of allowed CORS origins",
+    )
 
     # ── Hedera ───────────────────────────────────────────────
     hedera_mirror_node_url: str = Field(
@@ -51,6 +55,14 @@ class Settings(BaseSettings):
     )
 
     # ── LLM (optional) ───────────────────────────────────────
+    trading_assistant_name: str = Field(
+        default="AI Trading Assistant",
+        description="Display name used in deterministic chat responses",
+    )
+    trading_supported_symbols: str = Field(
+        default="HBAR/USDT,BTC/USDT,ETH/USDT,SOL/USDT,BNB/USDT,ADA/USDT,XRP/USDT,DOGE/USDT",
+        description="Comma-separated list of supported symbols for tool calling",
+    )
     claude_api_key: str = Field(
         default="",
         description="Anthropic API key for optional LLM explanations",
@@ -105,6 +117,20 @@ class Settings(BaseSettings):
     # ── Scheduler ────────────────────────────────────────────
     scheduler_enabled: bool = Field(default=True)
     data_collection_interval_minutes: int = Field(default=15)
+
+    # ── ML Training & Monitoring ─────────────────────────────
+    training_random_state: int | None = Field(
+        default=None,
+        description="Optional random seed for train/test split and model training",
+    )
+    training_cv_folds: int = Field(
+        default=3,
+        description="Number of stratified cross-validation folds",
+    )
+    drift_zscore_threshold: float = Field(
+        default=3.0,
+        description="Absolute z-score threshold used for basic feature drift alerts",
+    )
 
     model_config = {
         "env_file": [

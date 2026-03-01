@@ -33,6 +33,16 @@ class CompileCheckDto {
   code: string;
 }
 
+class CompileFullDto {
+  @IsString()
+  @IsNotEmpty()
+  code: string;
+
+  @IsString()
+  @IsOptional()
+  contractName?: string;
+}
+
 @Controller('codegen/editor')
 @UseGuards(JwtAuthGuard)
 @ApiBearerAuth('JWT')
@@ -77,5 +87,22 @@ export class VisualEditorController {
   }> {
     this.logger.log('🔨 Compile check request');
     return this.visualEditorService.compileCheck(dto.code);
+  }
+
+  /**
+   * POST /api/codegen/editor/compile-full
+   * Full compilation — returns ABI + bytecode for deployment
+   */
+  @Post('compile-full')
+  async compileFull(@Body() dto: CompileFullDto): Promise<{
+    success: boolean;
+    abi: string;
+    bytecode: string;
+    contractName: string;
+    errors: { message: string; line?: number; severity: string }[];
+    warnings: string[];
+  }> {
+    this.logger.log('🔨 Full compilation request (for deployment)');
+    return this.visualEditorService.compileFull(dto.code, dto.contractName);
   }
 }

@@ -521,6 +521,56 @@ Return ONLY valid JSON. No markdown, no extra text.`;
     }
   }
 
+  /**
+   * Full compilation — returns ABI + bytecode + errors/warnings.
+   * Used by the audit page to prepare a contract for re-deployment after fixes.
+   */
+  async compileFull(code: string, contractNameHint?: string): Promise<{
+    success: boolean;
+    abi: string;
+    bytecode: string;
+    contractName: string;
+    errors: { message: string; line?: number; severity: string }[];
+    warnings: string[];
+  }> {
+    this.logger.log('🔨 Running full compilation (with ABI + bytecode)...');
+
+    const contractName = contractNameHint || this.extractContractName(code);
+    try {
+      const result = await this.hardhatCompiler.compileCode(code, contractName);
+
+      const errors = (result.errors || []).map(e => ({
+        message: e.message,
+        line: e.line,
+        severity: e.severity || 'error',
+      }));
+
+      const warnings = errors
+        .filter(e => e.severity === 'warning')
+        .map(e => e.message);
+      const compileErrors = errors.filter(e => e.severity !== 'warning');
+
+      return {
+        success: result.success,
+        abi: result.abi || '[]',
+        bytecode: result.bytecode || '0x',
+        contractName,
+        errors: compileErrors,
+        warnings,
+      };
+    } catch (error) {
+      this.logger.error(`❌ Full compilation failed: ${error.message}`);
+      return {
+        success: false,
+        abi: '[]',
+        bytecode: '0x',
+        contractName,
+        errors: [{ message: error.message, severity: 'error' }],
+        warnings: [],
+      };
+    }
+  }
+
   // ── AI Provider Methods ──
 
   private async editWithOllama(prompt: string): Promise<EditResult> {

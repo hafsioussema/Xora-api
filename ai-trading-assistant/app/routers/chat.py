@@ -172,35 +172,37 @@ async def _emit_followups_background(agent: ChatAgentService, message: str, resp
 
 
 async def _generate_follow_ups(agent: ChatAgentService, message: str, response_text: str) -> list[str]:
-    system = "Generate exactly 3 concise follow-up trading questions."
-    context = f"Previous Q: {message}\nResponse: {(response_text or '')[:240]}"
-    try:
-        text = await agent._call_ollama(system, context)
-    except Exception:
+    """Return intent-aware hardcoded follow-ups — no LLM call needed."""
+    msg = (message or "").lower()
+    if any(w in msg for w in ["buy", "sell", "long", "short"]):
         return [
-            "Do you want a risk check on HBAR/USDT?",
-            "Should I fetch the latest prediction first?",
-            "Do you want entry and stop-loss levels?",
+            "What's the current risk level for HBAR?",
+            "Show me my portfolio balance",
+            "What's the latest prediction for HBAR?",
         ]
-
-    lines = [ln.strip("- \t ") for ln in (text or "").splitlines() if "?" in ln]
-    questions = [q for q in lines if q]
-    if len(questions) >= 3:
-        return questions[:3]
-    regex_questions = re.findall(r"[^.?!\n]*\?", text or "")
-    merged = questions + [q.strip() for q in regex_questions if q.strip()]
-    deduped: list[str] = []
-    for q in merged:
-        if q not in deduped:
-            deduped.append(q)
-    if len(deduped) >= 3:
-        return deduped[:3]
-    fallback = [
-        "Do you want a risk check on HBAR/USDT?",
-        "Should I fetch the latest prediction first?",
-        "Do you want entry and stop-loss levels?",
+    if any(w in msg for w in ["risk", "safe", "danger"]):
+        return [
+            "What's the price of HBAR right now?",
+            "Should I buy or wait?",
+            "Show me the market prediction",
+        ]
+    if any(w in msg for w in ["portfolio", "wallet", "balance"]):
+        return [
+            "What's the current risk on my holdings?",
+            "What's the HBAR price right now?",
+            "Should I sell any positions?",
+        ]
+    if any(w in msg for w in ["predict", "forecast"]):
+        return [
+            "What's the risk level right now?",
+            "Should I buy based on this prediction?",
+            "Explain the current market trend",
+        ]
+    return [
+        "What's the current price of HBAR?",
+        "Show me a risk analysis",
+        "What does my portfolio look like?",
     ]
-    return (deduped + fallback)[:3]
 
 
 @router.get("/chat/history")

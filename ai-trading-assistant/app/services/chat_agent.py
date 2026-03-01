@@ -43,28 +43,17 @@ from motor.motor_asyncio import AsyncIOMotorDatabase
 
 from app.services.ollama_handler import OllamaHandler, PROMPT_INJECTION_PATTERNS
 from app.services.semantic_cache import SemanticCache
+from app.services.deterministic_responder import DeterministicResponder
 from app.utils.performance_monitor import PerformanceMonitor
 
 logger = logging.getLogger(__name__)
 
 # ── Ollama Prompt ──────────────────────────────────────────
 
-IMPROVED_SYSTEM = """You are MarketMind, a friendly crypto trading assistant for HBAR.
-
-RULES:
-1) If a tool is needed, output on FIRST line: TOOL:{"tool":"name","args":{...}}
-2) Answer in 2-3 short sentences MAX. Use simple words anyone can understand.
-3) Use emojis and bullet points. No jargon.
-4) For greetings, just reply naturally. No tools.
-
-TOOLS: get_price, buy, sell, portfolio, predict, risk, explain
-
-STYLE:
-- Explain like talking to a friend who is new to crypto
-- Instead of "RSI is oversold at 28" say "📉 Price dropped a lot and looks cheap right now"
-- Instead of "MACD crossover" say "📈 Momentum is turning positive"
-- Give a clear emoji verdict: 🟢 Good to buy, 🟡 Wait, 🔴 Risky
-- Keep it SHORT and actionable
+IMPROVED_SYSTEM = """You are MarketMind, a friendly HBAR crypto assistant.
+Reply in 1-2 short sentences with emojis. Be simple and clear.
+If user asks about price/buy/sell/portfolio/predict/risk: output TOOL:{"tool":"name","args":{...}} on line 1.
+Available tools: get_price, buy, sell, portfolio, predict, risk, explain
 """
 
 
@@ -99,6 +88,7 @@ class ChatAgentService:
         
         self.ollama_handler = OllamaHandler(self.ollama_url, self.ollama_model)
         self.semantic_cache = SemanticCache(self.embedding_service)
+        self.deterministic = DeterministicResponder()
         
         try:
             self.vector_store = VectorStoreService()
@@ -175,6 +165,34 @@ class ChatAgentService:
                 "message_length": len(message or ""),
             },
         )
+
+        # ── Deterministic fast-path (no LLM needed) ──
+        if self.deterministic.can_handle(intent, message):
+            logger.info(
+                "deterministic_fast_path",
+                extra={"user_id": user_id, "session_id": session_id, "intent": intent.value},
+            )
+            if intent == UserIntent.SMALL_TALK:
+                result = self.deterministic.format_greeting()
+            else:
+                tool_name, tool_args = self.deterministic.resolve_tool(intent, message)
+                tool_output = await self._execute_tool(tool_name, tool_args, user_id, intent=intent)
+                result = self.deterministic.format_tool_response(tool_name, tool_output)
+            result["intent"] = intent.value
+            result["policy"] = response_policy
+            result["session_id"] = session_id
+            now = datetime.now(timezone.utc).isoformat()
+            await self._save_message(user_id, session_id, {"id": str(uuid4()), "role": "user", "content": message, "timestamp": now})
+            await asyncio.gather(
+                self._auto_title_if_needed(user_id, session_id, message),
+                self._save_message(user_id, session_id, {
+                    "id": str(uuid4()), "role": "assistant", "content": result.get("response", ""),
+                    "tool": result.get("tool", "none"), "engine": result.get("engine"),
+                    "confidence": result.get("confidence"), "sources": result.get("sources", []),
+                    "timestamp": now,
+                }),
+            )
+            return result
 
         # 1. Try Ollama (Primary) - 100% local, no rate limits!
         if self.ollama_enabled:
@@ -349,22 +367,32 @@ class ChatAgentService:
         response_policy = get_response_policy(intent, user_profile)
         await self._save_intent_to_session(user_id, session_id, intent.value)
 
-        # For greetings, yield the full response at once (no streaming needed)
-        if self._is_greeting_only(message) and self.ollama_enabled:
-            try:
-                raw = await self._call_ollama(
-                    "You are a concise trading assistant. Reply naturally to the greeting in one short sentence. Do not call tools or output JSON.",
-                    f"user: {message}",
-                )
-                text = self._sanitize_response_text(raw.strip() or "Hi! How can I help you with HBAR today?")
-                yield {"type": "token", "content": text}
-                now = datetime.now(timezone.utc).isoformat()
-                await self._save_message(user_id, session_id, {"id": str(uuid4()), "role": "user", "content": message, "timestamp": now})
-                await self._save_message(user_id, session_id, {"id": str(uuid4()), "role": "assistant", "content": text, "timestamp": now})
-                yield {"type": "done", "session_id": session_id, "response": text}
-                return
-            except Exception:
-                pass  # Fall through to full pipeline
+        # ── Deterministic fast-path (no LLM needed) ──
+        if self.deterministic.can_handle(intent, message):
+            logger.info("deterministic_stream_fast_path", extra={"intent": intent.value})
+            if intent == UserIntent.SMALL_TALK:
+                result = self.deterministic.format_greeting()
+            else:
+                tool_name, tool_args = self.deterministic.resolve_tool(intent, message)
+                tool_output = await self._execute_tool(tool_name, tool_args, user_id, intent=intent)
+                result = self.deterministic.format_tool_response(tool_name, tool_output)
+                if tool_name != "none":
+                    yield {"type": "tool_result", "tool": tool_name, "output": tool_output, "formatted": result["response"]}
+            yield {"type": "token", "content": result["response"]}
+            yield {"type": "sources", "sources": result.get("sources", [])}
+            yield {"type": "source_details", "source_details": result.get("source_details", [])}
+            now = datetime.now(timezone.utc).isoformat()
+            await self._save_message(user_id, session_id, {"id": str(uuid4()), "role": "user", "content": message, "timestamp": now})
+            await asyncio.gather(
+                self._auto_title_if_needed(user_id, session_id, message),
+                self._save_message(user_id, session_id, {
+                    "id": str(uuid4()), "role": "assistant", "content": result["response"],
+                    "tool": result.get("tool", "none"), "engine": "deterministic",
+                    "sources": result.get("sources", []), "timestamp": now,
+                }),
+            )
+            yield {"type": "done", "session_id": session_id, "response": result["response"]}
+            return
 
         # Build context
         context, sources, source_details = await self._build_context_with_memory(
@@ -374,11 +402,9 @@ class ChatAgentService:
         allowed_tools = self._allowed_tools_for_intent(intent)
         selected_model = await self.model_router.route(intent, user_profile)
         system_prompt = (
-            f"{IMPROVED_SYSTEM}\n\n"
-            f"ALLOWED_TOOLS_FOR_THIS_REQUEST: {', '.join(allowed_tools) if allowed_tools else 'none'}\n"
-            "TOOL JSON SCHEMA (STRICT):\n"
-            f"{ToolSchema.get_schema_str_for_tools(allowed_tools)}\n"
-            "If calling a tool, output valid JSON only on the first line prefixed by TOOL:."
+            f"{IMPROVED_SYSTEM}\n"
+            f"ALLOWED_TOOLS: {', '.join(allowed_tools) if allowed_tools else 'none'}\n"
+            "If calling a tool, output TOOL:{{\"tool\":\"name\",\"args\":{{}}}} on line 1."
         )
 
         # Stream tokens from Ollama
@@ -877,7 +903,7 @@ class ChatAgentService:
         user_id: str,
         session_id: str,
         *,
-        limit: int = 200,
+        limit: int = 10,
         before: datetime | None = None,
     ) -> dict:
         session = await self.chat_sessions.find_one({"user_id": user_id, "session_id": session_id}, {"_id": 0})
@@ -1517,17 +1543,13 @@ class ChatAgentService:
             skipped=(self.hybrid_rag_service is None),
         )
 
-        # Inject market context
+        # Inject market context (compressed single-line format)
         try:
+            data_parts: list[str] = []
             market = await self.market_repo.get_latest(symbol, timeframe)
             if market:
                 price = market.get("close", 0)
-                high = market.get("high")
-                low = market.get("low")
-                context = f"[Market] {symbol} {timeframe} close: ${price}"
-                if high is not None and low is not None:
-                    context += f" (H: ${high}, L: ${low})"
-                lines.append(context)
+                data_parts.append(f"{symbol} ${price}")
                 source_types.append("market_data")
                 source_details.append(
                     {
@@ -1540,14 +1562,13 @@ class ChatAgentService:
 
             pred = await self.prediction_orch.ml_engine.get_latest_prediction(symbol, timeframe)
             if pred and pred.get("prediction"):
-                lines.append(
-                    f"[Prediction] {pred['prediction']} (confidence: {pred.get('confidence', 0):.0%})"
-                )
+                conf = pred.get("confidence", 0)
+                data_parts.append(f"pred:{pred['prediction']}({conf:.0%})")
                 source_types.append("ml_prediction")
                 source_details.append(
                     {
                         "type": "ml_prediction",
-                        "content": f"{pred.get('prediction')} ({pred.get('confidence', 0):.2f})",
+                        "content": f"{pred.get('prediction')} ({conf:.2f})",
                         "timestamp": now,
                         "model": pred.get("model_type", "unknown"),
                     }
@@ -1555,9 +1576,7 @@ class ChatAgentService:
 
             risk = await self.risk_repo.get_latest(symbol, timeframe)
             if risk and risk.get("risk_level"):
-                lines.append(
-                    f"[Risk] {risk.get('risk_level')} (score: {risk.get('risk_score', 0)})"
-                )
+                data_parts.append(f"risk:{risk.get('risk_level')}({risk.get('risk_score', 0)})")
                 source_types.append("risk_engine")
                 source_details.append(
                     {
@@ -1566,6 +1585,9 @@ class ChatAgentService:
                         "timestamp": now,
                     }
                 )
+
+            if data_parts:
+                lines.append(f"[Data] {' | '.join(data_parts)}")
 
         except Exception:
             pass  # Non-critical — continue without context

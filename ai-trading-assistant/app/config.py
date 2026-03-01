@@ -60,8 +60,8 @@ class Settings(BaseSettings):
         description="Ollama API base URL (local or remote)",
     )
     ollama_model: str = Field(
-        default="llama3.2:latest",
-        description="Ollama model to use (e.g., llama3.2:latest, mistral, gemma2)",
+        default="qwen2.5:3b",
+        description="Ollama model to use (e.g., qwen2.5:3b, llama3.2:latest, mistral, gemma2)",
     )
     ollama_enabled: bool = Field(
         default=True,
@@ -107,7 +107,10 @@ class Settings(BaseSettings):
     data_collection_interval_minutes: int = Field(default=15)
 
     model_config = {
-        "env_file": str(Path(__file__).parent.parent.parent / ".env"),
+        "env_file": [
+            str(Path(__file__).parent.parent / ".env"),
+            str(Path(__file__).parent.parent.parent / ".env"),
+        ],
         "env_file_encoding": "utf-8",
         # Allow extra fields in .env (like comments or unused vars)
         "extra": "ignore", 

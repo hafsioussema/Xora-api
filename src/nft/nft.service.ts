@@ -114,13 +114,13 @@ export class NFTService {
     }
 
     try {
-      const { prompt, modelId, supply, styles, steps = 1, provider = 'free', apiKey } = generateNFTDto;
+      const { prompt, modelId, supply, styles, steps = 1, provider = 'free', apiKey, referenceImage } = generateNFTDto;
       const count = generateNFTDto.singleImage ? 1 : supply;
       const savedNFTs = [];
 
       for (let i = 0; i < count; i++) {
         // 1) Generate image with AI
-        const imageUrl = await this.generateImage(prompt, modelId, styles, i, provider, apiKey);
+        const imageUrl = await this.generateImage(prompt, modelId, styles, i, provider, apiKey, referenceImage);
 
         // 2) Upload to IPFS (image + metadata)
         const { ipfsImageUrl, tokenURI } = await this.uploadToIPFS(
@@ -173,7 +173,7 @@ export class NFTService {
 
   // ═════════════════════ AI IMAGE GEN ═════════════════════
 
-  private async generateImage(prompt: string, modelId: string, styles: string[], index: number, provider: string, apiKey?: string): Promise<string> {
+  private async generateImage(prompt: string, modelId: string, styles: string[], index: number, provider: string, apiKey?: string, referenceImage?: string): Promise<string> {
     const styleStr = styles.length > 0 ? `, ${styles.join(', ')} style` : '';
     const fullPrompt = `${prompt}${styleStr}, high quality, detailed, digital art, NFT artwork`;
 
@@ -183,9 +183,11 @@ export class NFTService {
       case 'openai':
         return this.generateImageOpenAI(fullPrompt, apiKey);
       case 'fal':
-        return this.generateImageFal(fullPrompt, modelId, apiKey);
+        return this.generateImageFal(fullPrompt, modelId, apiKey, referenceImage);
       case 'free':
       default:
+        // Pass referenceImage to free provider if supported (Pollinations supports init_image occasionally depending on endpoint, 
+        // but fal is the main endpoint for this feature. We will just pass it to fal primarily).
         return this.generateImageFree(fullPrompt, index);
     }
   }
@@ -309,15 +311,21 @@ export class NFTService {
     }
   }
 
-  private async generateImageFal(fullPrompt: string, modelId: string, customApiKey?: string): Promise<string> {
+  private async generateImageFal(fullPrompt: string, modelId: string, customApiKey?: string, referenceImage?: string): Promise<string> {
     if (!customApiKey) throw new BadRequestException('Fal.ai API key is required');
     console.log(`[NFTService] Generating with Fal.ai...`);
 
     try {
       fal.config({ credentials: customApiKey });
-      const response = await fal.subscribe(modelId || 'fal-ai/flux/schnell', {
-        input: { prompt: fullPrompt, num_images: 1, image_size: { width: 1024, height: 1024 } }
-      });
+      const input: any = { prompt: fullPrompt, num_images: 1, image_size: { width: 1024, height: 1024 } };
+
+      if (referenceImage) {
+        input.image_url = referenceImage;
+        input.strength = 0.85; // Image-to-image default strength
+        console.log('[NFTService] Passing reference image to Fal.ai');
+      }
+
+      const response = await fal.subscribe(modelId || 'fal-ai/flux/schnell', { input });
 
       const imageUrl = response.data?.images?.[0]?.url;
       if (imageUrl) {

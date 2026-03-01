@@ -33,6 +33,10 @@ export class GenerateNFTDto {
   @IsOptional()
   @IsString()
   apiKey?: string;
+
+  @IsOptional()
+  @IsString()
+  referenceImage?: string;
 }
 
 export class NFTResponseDto {

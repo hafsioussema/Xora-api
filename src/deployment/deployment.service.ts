@@ -4,16 +4,42 @@ import { ethers, ContractFactory } from 'ethers';
 
 /**
  * On-chain deployment service
- * Handles compilation artifacts and contract deployment
+ * Handles compilation artifacts and contract deployment to Hedera
  */
 @Injectable()
 export class DeploymentService {
   private readonly logger = new Logger(DeploymentService.name);
   private providers: Map<string, ethers.Provider> = new Map();
   private signers: Map<string, ethers.Signer> = new Map();
+  private deploymentKeys: Map<string, string> = new Map();
 
   constructor(private configService: ConfigService) {
     this.initializeProviders();
+    this.initializeDeploymentKeys();
+  }
+
+  /**
+   * Initialize per-network deployment keys
+   * Supports: HEDERA_MAINNET_PRIVATE_KEY, HEDERA_TESTNET_PRIVATE_KEY, HEDERA_PREVIEWNET_PRIVATE_KEY
+   * Falls back to HEDERA_DEPLOYMENT_ACCOUNT_PRIVATE_KEY for any network
+   */
+  private initializeDeploymentKeys(): void {
+    const fallback = this.configService.get<string>('HEDERA_DEPLOYMENT_ACCOUNT_PRIVATE_KEY', '');
+
+    const keyMap: Record<string, string> = {
+      'hedera':           this.configService.get<string>('HEDERA_MAINNET_PRIVATE_KEY', fallback),
+      'hedera-testnet':   this.configService.get<string>('HEDERA_TESTNET_PRIVATE_KEY', fallback),
+      'hedera-previewnet': this.configService.get<string>('HEDERA_PREVIEWNET_PRIVATE_KEY', fallback),
+    };
+
+    Object.entries(keyMap).forEach(([net, key]) => {
+      if (key) {
+        this.deploymentKeys.set(net, key);
+        this.logger.log(`🔑 Deployment key configured for ${net}`);
+      } else {
+        this.logger.warn(`⚠️ No deployment key for ${net}`);
+      }
+    });
   }
 
   /**
@@ -42,7 +68,7 @@ export class DeploymentService {
   }
 
   /**
-   * Deploy contract to blockchain
+   * Deploy contract to blockchain using user's private key
    */
   async deployContract(
     abi: string,
@@ -103,6 +129,159 @@ export class DeploymentService {
         error: error.message,
       };
     }
+  }
+
+  /**
+   * Deploy contract using system deployment account (testnet only)
+   * Simplified deployment for frontend - no private key handling
+   */
+  async deployContractWithServiceAccount(
+    abi: string,
+    bytecode: string,
+    constructorArgs: any[] = [],
+    network: string = 'hedera-testnet',
+  ): Promise<{
+    success: boolean;
+    contractAddress?: string;
+    transactionHash?: string;
+    explorerUrl?: string;
+    accountId?: string;
+    network?: string;
+    error?: string;
+  }> {
+    this.logger.log(`🚀 Deploying to ${network} using service account`);
+
+    // Validate network
+    const validNetworks = ['hedera', 'hedera-testnet', 'hedera-previewnet'];
+    if (!validNetworks.includes(network)) {
+      return { success: false, error: `Unknown network: ${network}. Valid: ${validNetworks.join(', ')}` };
+    }
+
+    // Get deployment key for the requested network
+    const privateKey = this.deploymentKeys.get(network);
+    if (!privateKey) {
+      this.logger.warn(`⚠️ No deployment key for ${network}`);
+      return {
+        success: false,
+        error: `No deployment key configured for ${network}. Set the appropriate env var (HEDERA_${network === 'hedera' ? 'MAINNET' : network.replace('hedera-', '').toUpperCase()}_PRIVATE_KEY).`,
+      };
+    }
+
+    // Extra safety log for mainnet
+    if (network === 'hedera') {
+      this.logger.warn(`⚠️ MAINNET deployment requested — real HBAR will be spent!`);
+    }
+
+    try {
+      this.logger.log(`🔑 Creating signer for ${network}...`);
+      const signer = this.getSigner(privateKey, network);
+
+      // Parse ABI and Bytecode
+      this.logger.log(`📋 Parsing ABI (length: ${typeof abi === 'string' ? abi.length : 'object'}) and Bytecode (length: ${bytecode?.length || 0})`);
+      let parsedAbi;
+      try {
+        parsedAbi = typeof abi === 'string' ? JSON.parse(abi) : abi;
+      } catch (parseError) {
+        this.logger.error(`❌ Failed to parse ABI: ${parseError.message}`);
+        return { success: false, error: `Invalid ABI format: ${parseError.message}` };
+      }
+
+      if (!bytecode || bytecode.length < 4) {
+        this.logger.error(`❌ Invalid bytecode: too short (${bytecode?.length || 0} chars)`);
+        return { success: false, error: 'Invalid bytecode: empty or too short' };
+      }
+
+      const cleanBytecode = bytecode.startsWith('0x') ? bytecode : `0x${bytecode}`;
+      this.logger.log(`✅ ABI has ${Array.isArray(parsedAbi) ? parsedAbi.length : '?'} entries, bytecode is ${cleanBytecode.length} chars`);
+
+      // Create contract factory
+      const factory = new ContractFactory(parsedAbi, cleanBytecode, signer);
+
+      // Deploy with timeout
+      this.logger.log(`📝 Sending deployment transaction to ${network}...`);
+      
+      const deployPromise = async () => {
+        const contract = await factory.deploy(...constructorArgs, {
+          gasLimit: 3000000,
+        });
+        this.logger.log(`📝 Transaction sent, waiting for confirmation...`);
+        await contract.deploymentTransaction?.()?.wait();
+        const address = await contract.getAddress();
+        const txHash = contract.deploymentTransaction?.()?.hash;
+        return { address, txHash };
+      };
+
+      const timeoutPromise = new Promise<never>((_, reject) =>
+        setTimeout(() => reject(new Error(`Deployment timeout: ${network} RPC did not respond within 60 seconds`)), 60000)
+      );
+
+      const { address, txHash } = await Promise.race([deployPromise(), timeoutPromise]);
+
+      // Dynamic explorer URL based on network
+      const networkSlug = network === 'hedera' ? 'mainnet' : network.replace('hedera-', '');
+      const explorerUrl = `https://hashscan.io/${networkSlug}/contract/${address}`;
+
+      this.logger.log(`✅ Deployed successfully at ${address} on ${network}`);
+
+      return {
+        success: true,
+        contractAddress: address,
+        transactionHash: txHash,
+        explorerUrl,
+        network,
+        accountId: (await signer.getAddress()),
+      };
+    } catch (error) {
+      this.logger.error(`❌ Deployment failed: ${error.message}`);
+      this.logger.error(`Stack: ${error.stack}`);
+      return {
+        success: false,
+        error: error.message,
+      };
+    }
+  }
+
+  /**
+   * Get supported networks and their configuration status
+   */
+  getSupportedNetworks(): {
+    networks: Array<{
+      id: string;
+      name: string;
+      rpcUrl: string;
+      explorerUrl: string;
+      hasDeploymentKey: boolean;
+      isTestnet: boolean;
+    }>;
+  } {
+    return {
+      networks: [
+        {
+          id: 'hedera-testnet',
+          name: 'Hedera Testnet',
+          rpcUrl: 'https://testnet.hashio.io/api',
+          explorerUrl: 'https://hashscan.io/testnet',
+          hasDeploymentKey: this.deploymentKeys.has('hedera-testnet'),
+          isTestnet: true,
+        },
+        {
+          id: 'hedera',
+          name: 'Hedera Mainnet',
+          rpcUrl: 'https://mainnet.hashio.io/api',
+          explorerUrl: 'https://hashscan.io/mainnet',
+          hasDeploymentKey: this.deploymentKeys.has('hedera'),
+          isTestnet: false,
+        },
+        {
+          id: 'hedera-previewnet',
+          name: 'Hedera Previewnet',
+          rpcUrl: 'https://previewnet.hashio.io/api',
+          explorerUrl: 'https://hashscan.io/previewnet',
+          hasDeploymentKey: this.deploymentKeys.has('hedera-previewnet'),
+          isTestnet: true,
+        },
+      ],
+    };
   }
 
   /**
@@ -170,8 +349,8 @@ export class DeploymentService {
     this.logger.log(`✓ Verifying contract on HashScan: ${contractAddress}`);
 
     try {
-      const networkPrefix = network === 'hedera' ? 'mainnet' : 'testnet';
-      const verificationUrl = `https://hashscan.io/${networkPrefix}/contract/${contractAddress}`;
+      const networkSlug = network === 'hedera' ? 'mainnet' : network.replace('hedera-', '');
+      const verificationUrl = `https://hashscan.io/${networkSlug}/contract/${contractAddress}`;
 
       this.logger.log(`✅ Contract viewable at: ${verificationUrl}`);
 

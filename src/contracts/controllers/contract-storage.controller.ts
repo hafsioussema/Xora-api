@@ -79,6 +79,19 @@ export class ContractStorageController {
   }
 
   /**
+   * POST /api/contracts/:id/code
+   * Update contract Solidity source code (manual edits from the editor)
+   */
+  @Post(':id/code')
+  async updateCode(
+    @Param('id') contractId: string,
+    @Body() request: { solidityCode: string; contractName?: string },
+  ): Promise<any> {
+    this.logger.log(`✏️ Updating source code for contract: ${contractId}`);
+    return this.storageService.updateContractCode(contractId, request.solidityCode, request.contractName);
+  }
+
+  /**
    * POST /api/contracts/:id/status
    * Update contract status
    */

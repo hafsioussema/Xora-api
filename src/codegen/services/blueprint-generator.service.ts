@@ -169,9 +169,10 @@ Return ONLY valid JSON, no additional text or markdown.`;
    */
   private async generateWithGemini(systemPrompt: string, userPrompt: string): Promise<ContractBlueprint> {
     const model = this.genAI.getGenerativeModel({
-      model: 'gemini-2.0-flash',
+      model: 'gemini-2.5-flash',
       generationConfig: {
         responseMimeType: 'application/json',
+        maxOutputTokens: 4096,
       },
     });
 
@@ -414,7 +415,10 @@ RULES:
 5. Do NOT use any imports or external libraries
 6. Make sure all variables are declared before use
 7. Make sure all functions have correct return statements
-8. Do NOT output explanations, only the complete Solidity code`;
+8. Do NOT output explanations, only the complete Solidity code
+9. Do NOT use NatSpec tags (@return, @param, @dev) — use plain // comments only
+10. Keep functions short (max 10-12 local variables) to avoid "Stack too deep" errors — split big functions into helpers
+11. Only use valid Solidity types: uint8/16/32/64/128/256, NOT uint252 or other non-standard sizes`;
 
     try {
       let code: string;
@@ -459,6 +463,11 @@ CRITICAL SOLIDITY PITFALLS (NEVER do these):
 15. NEVER use .push() on a fixed-size array. Only use .push() on dynamic arrays (declared without a size).
 16. NEVER compare strings with ==. Use keccak256(abi.encodePacked(a)) == keccak256(abi.encodePacked(b)).
 17. ALWAYS declare mappings as state variables, never inside structs that need assignment.
+18. NEVER use NatSpec @return tags unless you specify the exact return variable name first (e.g. @return myVar The description). If unsure, do NOT use @return at all. Prefer plain // comments.
+19. NEVER use @dev, @param, @return NatSpec tags — use plain // or /* */ comments only.
+20. Keep functions SHORT — max 10-12 local variables per function to avoid "Stack too deep" errors. Split complex logic into helper functions.
+21. ONLY use standard Solidity types: uint8, uint16, ..., uint256, int8, ..., int256, bytes1...bytes32. NEVER use non-standard types like uint252, uint12, bytes33, etc.
+22. Avoid returning too many values from a single function (max 4-5). Use a struct return instead.
 
 For access control, use this inline pattern:
     address public owner;
@@ -487,13 +496,20 @@ Output ONLY the complete Solidity code. No markdown, no explanations, no comment
    */
   private async generateCodeWithGemini(systemPrompt: string, userPrompt: string): Promise<string> {
     const model = this.genAI.getGenerativeModel({
-      model: 'gemini-2.0-flash',
+      model: 'gemini-2.5-flash',
+      generationConfig: {
+        maxOutputTokens: 8192,
+      } as any,
     });
 
-    const response = await model.generateContent([
-      { text: systemPrompt },
-      { text: userPrompt },
-    ]);
+    const response = await model.generateContent({
+      contents: [{ role: 'user', parts: [{ text: systemPrompt }, { text: userPrompt }] }],
+      generationConfig: {
+        maxOutputTokens: 8192,
+        // Limit thinking budget to reduce latency (API supports this even if SDK types don't)
+        ...(({ thinkingConfig: { thinkingBudget: 2048 } }) as any),
+      },
+    });
 
     const content = response.response.candidates?.[0]?.content?.parts?.[0]?.text;
     if (!content) {

@@ -14,6 +14,7 @@ import { ContractsModule } from './contracts/contracts.module';
 import { DeploymentModule } from './deployment/deployment.module';
 import { OptimizationModule } from './optimization/optimization.module';
 import { SecurityAuditModule } from './security-audit/security-audit.module';
+import { MigrationModule } from './migration/migration.module';
 
 /**
  * Module racine de l'application
@@ -47,6 +48,7 @@ import { RagModule } from './rag/rag.module';
     DeploymentModule,
     OptimizationModule,
     SecurityAuditModule,
+    MigrationModule,
     ScrapingModule,
     AIModule,
     RagModule,

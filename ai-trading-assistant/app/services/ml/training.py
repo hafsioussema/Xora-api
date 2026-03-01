@@ -8,9 +8,10 @@ import os
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
+from statistics import mean, pstdev
 
 import joblib
-from sklearn.model_selection import train_test_split
+from sklearn.model_selection import StratifiedKFold, cross_val_score, train_test_split
 from sklearn.metrics import accuracy_score, f1_score, precision_score, recall_score
 
 from app.config import settings
@@ -19,6 +20,10 @@ logger = logging.getLogger(__name__)
 
 LABEL_MAP = {0: "bearish", 1: "neutral", 2: "bullish"}
 LABEL_MAP_INV = {"bearish": 0, "neutral": 1, "bullish": 2}
+
+
+def _training_seed() -> int | None:
+    return settings.training_random_state
 
 
 def _get_models_dir() -> Path:
@@ -130,15 +135,16 @@ def train_xgboost(
         eval_metric="mlogloss",
         use_label_encoder=False,
         verbosity=0,
-        random_state=42,
+        random_state=_training_seed(),
     )
 
     logger.info("🌳 Training XGBoost (%d samples)…", len(X_train))
+    cv_metrics = _compute_cv_metrics(model, X_train, y_train)
     model.fit(X_train, y_train)
 
     # Evaluate
     y_pred = model.predict(X_test)
-    metrics = _compute_metrics(y_test, y_pred)
+    metrics = {**_compute_metrics(y_test, y_pred), **cv_metrics}
 
     # Save
     version_id = f"xgboost_v{uuid.uuid4().hex[:8]}"
@@ -172,15 +178,16 @@ def train_lightgbm(
         objective="multiclass",
         num_class=3,
         verbose=-1,
-        random_state=42,
+        random_state=_training_seed(),
     )
 
     logger.info("🌿 Training LightGBM (%d samples)…", len(X_train))
+    cv_metrics = _compute_cv_metrics(model, X_train, y_train)
     model.fit(X_train, y_train)
 
     # Evaluate
     y_pred = model.predict(X_test)
-    metrics = _compute_metrics(y_test, y_pred)
+    metrics = {**_compute_metrics(y_test, y_pred), **cv_metrics}
 
     # Save
     version_id = f"lightgbm_v{uuid.uuid4().hex[:8]}"
@@ -213,12 +220,13 @@ def train_lstm_placeholder(
     logger.info("🧠 Training LSTM placeholder (%d samples)…", len(X_train))
 
     model = GradientBoostingClassifier(
-        n_estimators=100, max_depth=4, random_state=42,
+        n_estimators=100, max_depth=4, random_state=_training_seed(),
     )
+    cv_metrics = _compute_cv_metrics(model, X_train, y_train)
     model.fit(X_train, y_train)
 
     y_pred = model.predict(X_test)
-    metrics = _compute_metrics(y_test, y_pred)
+    metrics = {**_compute_metrics(y_test, y_pred), **cv_metrics}
 
     version_id = f"lstm_v{uuid.uuid4().hex[:8]}"
     model_path = _save_model(model, symbol, "lstm", version_id)
@@ -245,6 +253,72 @@ def _compute_metrics(y_true: list, y_pred: list) -> dict:
         "precision": round(precision_score(y_true, y_pred, average="weighted", zero_division=0), 4),
         "recall": round(recall_score(y_true, y_pred, average="weighted", zero_division=0), 4),
         "training_samples": len(y_true),
+    }
+
+
+def _compute_cv_metrics(model, X_train: list, y_train: list) -> dict:
+    """Compute cross-validation metrics when class coverage allows it."""
+    if not X_train or not y_train:
+        return {"cv_enabled": False}
+
+    class_counts: dict[int, int] = {}
+    for label in y_train:
+        class_counts[label] = class_counts.get(label, 0) + 1
+
+    if len(class_counts) < 2:
+        return {"cv_enabled": False, "cv_reason": "single_class"}
+
+    min_class_count = min(class_counts.values())
+    requested_folds = max(2, int(settings.training_cv_folds))
+    n_splits = min(requested_folds, min_class_count)
+    if n_splits < 2:
+        return {"cv_enabled": False, "cv_reason": "insufficient_class_samples"}
+
+    splitter = StratifiedKFold(n_splits=n_splits, shuffle=True, random_state=_training_seed())
+    acc_scores = cross_val_score(model, X_train, y_train, cv=splitter, scoring="accuracy")
+    f1_scores = cross_val_score(model, X_train, y_train, cv=splitter, scoring="f1_weighted")
+    return {
+        "cv_enabled": True,
+        "cv_folds": int(n_splits),
+        "cv_accuracy_mean": round(float(acc_scores.mean()), 4),
+        "cv_accuracy_std": round(float(acc_scores.std()), 4),
+        "cv_f1_mean": round(float(f1_scores.mean()), 4),
+        "cv_f1_std": round(float(f1_scores.std()), 4),
+    }
+
+
+def _build_training_profile(X: list[list[float]], labels: list[int], feature_names: list[str]) -> dict:
+    """Create baseline profile for post-training drift monitoring."""
+    if not X or not labels:
+        return {
+            "feature_stats": {},
+            "label_distribution": {},
+            "drift_threshold_zscore": settings.drift_zscore_threshold,
+        }
+
+    label_distribution = {
+        LABEL_MAP.get(label, str(label)): round(labels.count(label) / len(labels), 4)
+        for label in sorted(set(labels))
+    }
+
+    feature_stats: dict[str, dict[str, float]] = {}
+    num_features = min(len(feature_names), len(X[0])) if X else 0
+    for idx in range(num_features):
+        values = [row[idx] for row in X if len(row) > idx]
+        if not values:
+            continue
+        feature_stats[feature_names[idx]] = {
+            "mean": round(float(mean(values)), 8),
+            "std": round(float(pstdev(values)), 8),
+            "min": round(float(min(values)), 8),
+            "max": round(float(max(values)), 8),
+        }
+
+    return {
+        "feature_stats": feature_stats,
+        "label_distribution": label_distribution,
+        "drift_threshold_zscore": settings.drift_zscore_threshold,
+        "samples": len(labels),
     }
 
 
@@ -300,10 +374,11 @@ def run_training_pipeline(
 
     # Extract features
     X, feature_names = _extract_feature_matrix(labeled_docs)
+    training_profile = _build_training_profile(X, labels, feature_names)
 
     # Split
     X_train, X_test, y_train, y_test = train_test_split(
-        X, labels, test_size=test_size, random_state=42, stratify=labels,
+        X, labels, test_size=test_size, random_state=_training_seed(), stratify=labels,
     )
 
     logger.info(
@@ -326,6 +401,7 @@ def run_training_pipeline(
                 symbol, timeframe, feature_names,
             )
             result["test_samples"] = len(X_test)
+            result["training_profile"] = training_profile
             results.append(result)
             logger.info(
                 "  ✅ %s trained — accuracy=%.3f, f1=%.3f",

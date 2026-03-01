@@ -3,6 +3,7 @@ ML Engine Orchestrator Service.
 Bridges the training pipeline, inference, and ensemble with MongoDB repositories.
 """
 import logging
+from math import fabs
 from datetime import datetime, timezone
 
 from motor.motor_asyncio import AsyncIOMotorDatabase
@@ -88,6 +89,13 @@ class MLEngineService:
                 "test_samples": result["test_samples"],
                 "feature_names": result["feature_names"],
                 "hyperparameters": result["hyperparameters"],
+                "cv_enabled": result.get("cv_enabled", False),
+                "cv_folds": result.get("cv_folds"),
+                "cv_accuracy_mean": result.get("cv_accuracy_mean"),
+                "cv_accuracy_std": result.get("cv_accuracy_std"),
+                "cv_f1_mean": result.get("cv_f1_mean"),
+                "cv_f1_std": result.get("cv_f1_std"),
+                "training_profile": result.get("training_profile", {}),
                 "model_path": result["model_path"],
                 "is_active": True,
                 "created_at": datetime.now(timezone.utc),
@@ -189,6 +197,7 @@ class MLEngineService:
         model = load_model(version["model_path"], version["version_id"])
         result = predict_single(model, features, version.get("feature_names", []))
         result["model_version"] = version["version_id"]
+        result["monitoring"] = self._compute_drift_alert(features, version)
         return result
 
     async def _predict_ensemble(
@@ -209,7 +218,54 @@ class MLEngineService:
 
         result = ensemble_predict(active_versions, features)
         result["model_version"] = "ensemble"
+        drift_checks = [self._compute_drift_alert(features, version) for version in active_versions]
+        flagged = [d for d in drift_checks if d.get("drift_detected")]
+        result["monitoring"] = {
+            "drift_detected": len(flagged) > 0,
+            "models_checked": len(drift_checks),
+            "models_flagged": len(flagged),
+            "details": drift_checks,
+        }
         return result
+
+    def _compute_drift_alert(self, features: dict, version: dict) -> dict:
+        """Compute lightweight z-score drift signal versus training baseline."""
+        profile = version.get("training_profile") or {}
+        stats = profile.get("feature_stats") or {}
+        threshold = profile.get("drift_threshold_zscore", 3.0)
+        if not stats:
+            return {
+                "drift_detected": False,
+                "checked_features": 0,
+                "flagged_features": [],
+                "reason": "missing_training_profile",
+            }
+
+        flagged_features: list[dict] = []
+        checked = 0
+        for feature_name, feature_stats in stats.items():
+            value = features.get(feature_name)
+            if value is None:
+                continue
+            std = feature_stats.get("std") or 0.0
+            if std <= 0:
+                continue
+            checked += 1
+            z_score = fabs((float(value) - float(feature_stats.get("mean", 0.0))) / float(std))
+            if z_score >= float(threshold):
+                flagged_features.append(
+                    {
+                        "feature": feature_name,
+                        "z_score": round(z_score, 4),
+                        "threshold": float(threshold),
+                    }
+                )
+
+        return {
+            "drift_detected": len(flagged_features) > 0,
+            "checked_features": checked,
+            "flagged_features": flagged_features,
+        }
 
     # ── Queries ───────────────────────────────────────────────
 

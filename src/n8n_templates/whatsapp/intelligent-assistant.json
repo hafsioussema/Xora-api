@@ -1,0 +1,188 @@
+{
+    "name": "{{BOT_NAME}}",
+    "nodes": [
+        {
+            "parameters": {
+                "path": "webhook-{{WEBHOOK_ID}}",
+                "responseMode": "onReceived",
+                "options": {},
+                "httpMethod": "POST"
+            },
+            "id": "whatsapp-trigger",
+            "name": "WhatsApp Trigger",
+            "type": "n8n-nodes-base.webhook",
+            "typeVersion": 1.1,
+            "position": [
+                -324,
+                -64
+            ],
+            "webhookId": "{{WEBHOOK_ID}}"
+        },
+        {
+            "parameters": {
+                "jsCode": "// Platform adapter - normalize WhatsApp (Twilio) input\nconst body = $input.item.json.body || $input.item.json;\nconst text = body.Body || '';\n// Extract just the phone number digits safely\nlet userId = (body.WaId || body.From || '').toString();\nuserId = userId.replace('whatsapp:', '').replace('+', '');\nconst firstName = body.ProfileName || 'User';\n\nreturn {\n  json: {\n    message: { text: text, from: { id: userId, first_name: firstName, last_name: '' } }\n  }\n};"
+            },
+            "id": "normalize-input",
+            "name": "Normalize Input",
+            "type": "n8n-nodes-base.code",
+            "typeVersion": 2,
+            "position": [
+                -124,
+                -64
+            ]
+        },
+        {
+            "parameters": {
+                "sessionIdType": "customKey",
+                "sessionKey": "={{$json.message.from.id}}"
+            },
+            "type": "@n8n/n8n-nodes-langchain.memoryBufferWindow",
+            "typeVersion": 1.3,
+            "position": [
+                200,
+                112
+            ],
+            "id": "memory",
+            "name": "Conversation Memory"
+        },
+        {
+            "parameters": {
+                "model": "{{AI_MODEL}}",
+                "options": {}
+            },
+            "type": "@n8n/n8n-nodes-langchain.lmChatGroq",
+            "typeVersion": 1,
+            "position": [
+                56,
+                112
+            ],
+            "id": "groq-model",
+            "name": "Groq Chat Model",
+            "credentials": {
+                "groqApi": {
+                    "id": "{{GROQ_CREDENTIAL_ID}}",
+                    "name": "Groq"
+                }
+            }
+        },
+        {
+            "parameters": {
+                "promptType": "define",
+                "text": "={{ $json.message.text }}",
+                "options": {
+                    "systemMessage": "={{$parameter.systemPrompt || '{{SYSTEM_PROMPT}}'}}"
+                }
+            },
+            "type": "@n8n/n8n-nodes-langchain.agent",
+            "typeVersion": 3.1,
+            "position": [
+                100,
+                -64
+            ],
+            "id": "ai-agent",
+            "name": "AI Agent1"
+        },
+        {
+            "parameters": {
+                "method": "POST",
+                "url": "https://api.twilio.com/2010-04-01/Accounts/{{TWILIO_ACCOUNT_SID}}/Messages.json",
+                "authentication": "genericCredentialType",
+                "genericAuthType": "httpBasicAuth",
+                "sendBody": true,
+                "contentType": "form-urlencoded",
+                "bodyParameters": {
+                    "parameters": [
+                        {
+                            "name": "From",
+                            "value": "=whatsapp:+{{ ('{{WHATSAPP_NUMBER}}').replace(/[^0-9]/g, '') }}"
+                        },
+                        {
+                            "name": "To",
+                            "value": "={{ $('WhatsApp Trigger').item.json.body.From }}"
+                        },
+                        {
+                            "name": "Body",
+                            "value": "={{$json.output}}"
+                        }
+                    ]
+                },
+                "options": {}
+            },
+            "id": "whatsapp-response",
+            "name": "WhatsApp Response",
+            "type": "n8n-nodes-base.httpRequest",
+            "typeVersion": 4.2,
+            "position": [
+                356,
+                -64
+            ],
+            "credentials": {
+                "httpBasicAuth": {
+                    "id": "{{TWILIO_CREDENTIAL_ID}}",
+                    "name": "Twilio"
+                }
+            }
+        }
+    ],
+    "connections": {
+        "WhatsApp Trigger": {
+            "main": [
+                [
+                    {
+                        "node": "Normalize Input",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Normalize Input": {
+            "main": [
+                [
+                    {
+                        "node": "AI Agent1",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Conversation Memory": {
+            "ai_memory": [
+                [
+                    {
+                        "node": "AI Agent1",
+                        "type": "ai_memory",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Groq Chat Model": {
+            "ai_languageModel": [
+                [
+                    {
+                        "node": "AI Agent1",
+                        "type": "ai_languageModel",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "AI Agent1": {
+            "main": [
+                [
+                    {
+                        "node": "WhatsApp Response",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        }
+    },
+    "settings": {
+        "executionOrder": "v1"
+    },
+    "tags": []
+}

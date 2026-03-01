@@ -1,16 +1,32 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { Observable, Subject } from 'rxjs';
+import { MessageEvent } from '@nestjs/common';
 import { AnalysisService, AnalysisResponse } from '../analysis/analysis.service';
 import { AICodeGenerationOrchestratorService } from '../codegen/services/ai-codegen-orchestrator.service';
 import { SecurityAuditService } from '../security-audit/security-audit.service';
+import { ContractStorageService } from '../contracts/services/contract-storage.service';
+
+type StreamEvent = {
+    type: 'progress' | 'complete' | 'error';
+    step?: 'analysis' | 'generation' | 'compilation' | 'saving';
+    message: string;
+    iteration?: number;
+    data?: any;
+    timestamp: number;
+};
 
 @Injectable()
 export class IntegrationService {
     private readonly logger = new Logger(IntegrationService.name);
 
+    // In-memory job store for SSE streaming (jobId → { prompt, maxIterations, userId })
+    private readonly pendingJobs = new Map<string, { prompt: string; maxIterations: number; userId?: string }>();
+
     constructor(
         private readonly analysisService: AnalysisService,
         private readonly codegenOrchestrator: AICodeGenerationOrchestratorService,
         private readonly securityAuditService: SecurityAuditService,
+        private readonly contractStorage: ContractStorageService,
     ) { }
 
     /**
@@ -23,10 +39,12 @@ export class IntegrationService {
     async analyzeAndGenerate(
         prompt: string,
         maxIterations: number = 3,
+        userId?: string,
     ): Promise<{
         analysis: AnalysisResponse;
         codeGeneration: any;
         securityAudit?: any;
+        savedContractId?: string;
         success: boolean;
         totalTime: number;
         message: string;
@@ -63,10 +81,27 @@ export class IntegrationService {
                 maxIterations,
             });
 
+            // Phase 3: Auto-save to MongoDB
+            let savedContractId: string | undefined;
+            if (codeGenResult.success) {
+                try {
+                    const saved = await this.contractStorage.saveGeneratedContract(
+                        prompt,
+                        codeGenResult,
+                        userId,
+                    );
+                    savedContractId = (saved as any)._id?.toString();
+                    this.logger.log(`💾 Contract auto-saved with ID: ${savedContractId}`);
+                } catch (saveError) {
+                    this.logger.warn(`⚠️ Auto-save failed (non-blocking): ${saveError.message}`);
+                }
+            }
+
             if (!codeGenResult.success) {
                 return {
                     analysis,
                     codeGeneration: codeGenResult,
+                    savedContractId,
                     success: false,
                     totalTime: Date.now() - startTime,
                     message: `Code generation failed after ${codeGenResult.totalIterations} iterations`,
@@ -77,13 +112,13 @@ export class IntegrationService {
                 `✅ Code generated in ${codeGenResult.totalIterations} iterations`,
             );
 
-            // Security audit is NOT auto-triggered — user can launch it manually
             const totalTime = Date.now() - startTime;
             this.logger.log(`🎉 Full pipeline completed in ${totalTime}ms`);
 
             return {
                 analysis,
                 codeGeneration: codeGenResult,
+                savedContractId,
                 success: true,
                 totalTime,
                 message: `Smart contract generated successfully in ${totalTime}ms`,
@@ -98,6 +133,117 @@ export class IntegrationService {
                 totalTime,
                 message: `Pipeline error: ${error.message}`,
             };
+        }
+    }
+
+    /**
+     * SSE Step 1 — Create a streaming job, returns a one-time jobId.
+     * The client then connects to GET /stream/:jobId to receive events.
+     */
+    createStreamJob(prompt: string, maxIterations: number, userId?: string): string {
+        const jobId = crypto.randomUUID();
+        this.pendingJobs.set(jobId, { prompt, maxIterations, userId });
+        // Auto-expire job after 5 minutes if never consumed
+        setTimeout(() => this.pendingJobs.delete(jobId), 5 * 60 * 1000);
+        this.logger.log(`🔑 Stream job created: ${jobId}`);
+        return jobId;
+    }
+
+    /**
+     * SSE Step 2 — Returns an Observable that streams generation events.
+     * Emits: progress events → complete event (with full result).
+     */
+    getStreamObservable(jobId: string): Observable<MessageEvent> {
+        const job = this.pendingJobs.get(jobId);
+        if (!job) throw new NotFoundException(`Stream job "${jobId}" not found or expired`);
+
+        // Consume job immediately (one-use token)
+        this.pendingJobs.delete(jobId);
+
+        const subject = new Subject<MessageEvent>();
+
+        const emit = (event: StreamEvent) => {
+            subject.next({ data: JSON.stringify(event) } as MessageEvent);
+        };
+
+        this.runGenerationWithStream(job.prompt, job.maxIterations, job.userId, emit)
+            .then(() => subject.complete())
+            .catch((err) => {
+                emit({ type: 'error', message: err.message, timestamp: Date.now() });
+                subject.complete();
+            });
+
+        return subject.asObservable();
+    }
+
+    /**
+     * Core streaming pipeline: Analysis → Generation → Auto-save → emit events
+     */
+    private async runGenerationWithStream(
+        prompt: string,
+        maxIterations: number,
+        userId: string | undefined,
+        emit: (event: StreamEvent) => void,
+    ): Promise<void> {
+        const startTime = Date.now();
+
+        try {
+            // Phase 1: Analyze
+            emit({ type: 'progress', step: 'analysis', message: '🔍 Analyzing intent...', timestamp: Date.now() });
+            const analysis = await this.analysisService.analyzeIntent({ prompt });
+            emit({
+                type: 'progress', step: 'analysis',
+                message: `✅ Intent detected: ${analysis.detectedType} (confidence: ${analysis.confidenceScore}%)`,
+                data: { analysis },
+                timestamp: Date.now(),
+            });
+
+            const enrichedPrompt = this.buildEnrichedPrompt(prompt, analysis);
+
+            // Phase 2: Generate with live iteration progress
+            emit({ type: 'progress', step: 'generation', message: '🧠 Starting code generation...', timestamp: Date.now() });
+            const codeGenResult = await this.codegenOrchestrator.generateDirectSolidity(
+                { prompt: enrichedPrompt, maxIterations },
+                (event) => {
+                    emit({
+                        type: 'progress',
+                        step: event.step === 'compilation' ? 'compilation' : 'generation',
+                        message: event.message,
+                        iteration: event.iteration,
+                        timestamp: event.timestamp,
+                    });
+                },
+            );
+
+            // Phase 3: Auto-save
+            let savedContractId: string | undefined;
+            if (codeGenResult.success) {
+                emit({ type: 'progress', step: 'saving', message: '💾 Saving contract to history...', timestamp: Date.now() });
+                try {
+                    const saved = await this.contractStorage.saveGeneratedContract(prompt, codeGenResult, userId);
+                    savedContractId = (saved as any)._id?.toString();
+                    emit({ type: 'progress', step: 'saving', message: `✅ Saved (ID: ${savedContractId})`, timestamp: Date.now() });
+                } catch (saveError) {
+                    this.logger.warn(`⚠️ Stream auto-save failed: ${saveError.message}`);
+                }
+            }
+
+            // Final complete event
+            emit({
+                type: 'complete',
+                message: codeGenResult.success ? '🎉 Contract generated successfully!' : '⚠️ Generation finished with errors',
+                data: {
+                    analysis,
+                    codeGeneration: codeGenResult,
+                    savedContractId,
+                    success: codeGenResult.success,
+                    totalTime: Date.now() - startTime,
+                },
+                timestamp: Date.now(),
+            });
+        } catch (error) {
+            this.logger.error(`❌ Stream generation failed: ${error.message}`);
+            emit({ type: 'error', message: `Pipeline error: ${error.message}`, timestamp: Date.now() });
         }
     }
 

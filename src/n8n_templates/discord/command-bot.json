@@ -1,0 +1,260 @@
+{
+    "name": "{{BOT_NAME}} - Commands",
+    "nodes": [
+        {
+            "parameters": {
+                "httpMethod": "POST",
+                "path": "discord-webhook-{{WEBHOOK_ID}}",
+                "responseMode": "responseNode",
+                "options": {
+                    "rawBody": true
+                }
+            },
+            "id": "discord-webhook",
+            "name": "Discord Webhook",
+            "type": "n8n-nodes-base.webhook",
+            "typeVersion": 1.1,
+            "position": [
+                240,
+                400
+            ],
+            "webhookId": "{{WEBHOOK_ID}}"
+        },
+        {
+            "parameters": {
+                "jsCode": "const message = $input.item.json.message.text;\nconst chatId = $input.item.json.message.chat.id;\n\nconst commands = {{COMMANDS_JSON}};\n\nlet response = '';\nlet found = false;\n\nfor (const cmd of commands) {\n  if (message === cmd.command || message.startsWith(cmd.command + ' ')) {\n    response = cmd.response;\n    found = true;\n    break;\n  }\n}\n\nif (!found) {\n  if (message === '/start') {\n    response = 'Bienvenue! Voici mes commandes:\\n\\n';\n    commands.forEach(cmd => {\n      response += `${cmd.command} - ${cmd.description}\\n`;\n    });\n  } else if (message === '/help') {\n    response = 'Commandes disponibles:\\n\\n';\n    commands.forEach(cmd => {\n      response += `${cmd.command} - ${cmd.description}\\n`;\n    });\n  } else {\n    response = '❌ Commande inconnue. Tapez /help pour voir les commandes.';\n  }\n}\n\nreturn {\n  json: {\n    chatId: chatId,\n    response: response\n  }\n};"
+            },
+            "id": "command-router",
+            "name": "Command Router",
+            "type": "n8n-nodes-base.code",
+            "typeVersion": 2,
+            "position": [
+                460,
+                400
+            ]
+        },
+        {
+            "parameters": {
+                "resource": "message",
+                "operation": "send",
+                "guildId": {
+                    "__rl": true,
+                    "value": "={{ $('Normalize Input').item.json.message.chat.guild || $json.guildId || $json.message?.chat?.guild }}",
+                    "mode": "id"
+                },
+                "channelId": {
+                    "__rl": true,
+                    "value": "={{ $('Normalize Input').item.json.message.chat.id || $json.chatId || $json.message?.chat?.id }}",
+                    "mode": "id"
+                },
+                "content": "={{$json.response}}",
+                "options": {}
+            },
+            "id": "send-response",
+            "name": "Send Response",
+            "type": "n8n-nodes-base.discord",
+            "typeVersion": 2,
+            "position": [
+                680,
+                400
+            ],
+            "credentials": {
+                "discordBotApi": {
+                    "id": "{{DISCORD_CREDENTIAL_ID}}",
+                    "name": "{{BOT_NAME}}"
+                }
+            }
+        },
+        {
+            "parameters": {
+                "jsCode": "const crypto = require('crypto');\n\nconst RAW_BODY = $input.item.json.body;\nconst SIGNATURE = $input.item.json.headers['x-signature-ed25519'];\nconst TIMESTAMP = $input.item.json.headers['x-signature-timestamp'];\nconst PUBLIC_KEY = \"{{PUBLIC_KEY}}\"; // Injected by PromptChain\n\nif (!SIGNATURE || !TIMESTAMP || !RAW_BODY) {\n  return [{ json: { verified: false, error: \"Missing headers or body\" } }];\n}\n\ntry {\n  const prefix = '302a300506032b6570032100'; // DER prefix for Ed25519\n  const publicKey = crypto.createPublicKey({\n    key: Buffer.from(prefix + PUBLIC_KEY, 'hex'),\n    format: 'der',\n    type: 'spki'\n  });\n\n  const message = Buffer.from(TIMESTAMP + (typeof RAW_BODY === 'string' ? RAW_BODY : JSON.stringify(RAW_BODY)));\n  \n  const isVerified = crypto.verify(\n    null,\n    message,\n    publicKey,\n    Buffer.from(SIGNATURE, 'hex')\n  );\n\n  return [{ json: { verified: isVerified, body: typeof RAW_BODY === 'string' ? JSON.parse(RAW_BODY) : RAW_BODY } }];\n} catch (e) {\n  return [{ json: { verified: false, error: e.message } }];\n}"
+            },
+            "id": "verify-signature",
+            "name": "Verify Discord Signature",
+            "type": "n8n-nodes-base.code",
+            "typeVersion": 2,
+            "position": [
+                490,
+                400
+            ]
+        },
+        {
+            "parameters": {
+                "conditions": {
+                    "boolean": [
+                        {
+                            "value1": "={{ $json.verified }}",
+                            "value2": true
+                        }
+                    ]
+                }
+            },
+            "id": "if-verified",
+            "name": "Is Signature Verified?",
+            "type": "n8n-nodes-base.if",
+            "typeVersion": 1,
+            "position": [
+                740,
+                400
+            ]
+        },
+        {
+            "parameters": {
+                "respondWith": "text",
+                "responseBody": "invalid request signature",
+                "options": {
+                    "responseCode": 401
+                }
+            },
+            "id": "respond-401",
+            "name": "Respond 401",
+            "type": "n8n-nodes-base.respondToWebhook",
+            "typeVersion": 1,
+            "position": [
+                740,
+                650
+            ]
+        },
+        {
+            "parameters": {
+                "jsCode": "const msg = $input.item.json.body || {};\n\n// If Discord is Ping-ing us, respond with PONG\nif (msg.type === 1) {\n  return {\n    json: {\n      isPong: true,\n      message: null\n    }\n  };\n}\n\n// Otherwise, it's a real interaction. We must ACK it (type 5).\nlet text = msg.data && msg.data.options ? msg.data.options[0].value : '';\nif (!text && msg.data && msg.data.name) text = msg.data.name;\n\nlet userId = msg.member?.user?.id || msg.user?.id || '';\nlet chatId = msg.channel_id || '';\nlet guildId = msg.guild_id || '';\nlet username = msg.member?.user?.username || msg.user?.username || 'User';\n\nreturn {\n  json: {\n    isPong: false,\n    message: { \n        text: text, \n        from: { id: userId, first_name: username, username: username, last_name: '' },\n        chat: { id: chatId, guild: guildId }\n    },\n    raw: msg\n  }\n};"
+            },
+            "id": "normalize-input",
+            "name": "Normalize Input",
+            "type": "n8n-nodes-base.code",
+            "typeVersion": 2,
+            "position": [
+                990,
+                350
+            ]
+        },
+        {
+            "parameters": {
+                "conditions": {
+                    "boolean": [
+                        {
+                            "value1": "={{ $json.isPong }}",
+                            "value2": true
+                        }
+                    ]
+                }
+            },
+            "id": "is-pong",
+            "name": "Is PONG?",
+            "type": "n8n-nodes-base.if",
+            "typeVersion": 1,
+            "position": [
+                1240,
+                350
+            ]
+        },
+        {
+            "parameters": {
+                "respondWith": "json",
+                "responseBody": "={{ $json.isPong ? { type: 1 } : { type: 5 } }}",
+                "options": {}
+            },
+            "id": "respond-discord",
+            "name": "Respond to Discord",
+            "type": "n8n-nodes-base.respondToWebhook",
+            "typeVersion": 1,
+            "position": [
+                1490,
+                350
+            ]
+        }
+    ],
+    "connections": {
+        "Command Router": {
+            "main": [
+                [
+                    {
+                        "node": "Send Response",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Discord Webhook": {
+            "main": [
+                [
+                    {
+                        "node": "Verify Discord Signature",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Verify Discord Signature": {
+            "main": [
+                [
+                    {
+                        "node": "Is Signature Verified?",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Is Signature Verified?": {
+            "main": [
+                [
+                    {
+                        "node": "Normalize Input",
+                        "type": "main",
+                        "index": 0
+                    }
+                ],
+                [
+                    {
+                        "node": "Respond 401",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Normalize Input": {
+            "main": [
+                [
+                    {
+                        "node": "Is PONG?",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Is PONG?": {
+            "main": [
+                [
+                    {
+                        "node": "Respond to Discord",
+                        "type": "main",
+                        "index": 0
+                    }
+                ],
+                [
+                    {
+                        "node": "Respond to Discord",
+                        "type": "main",
+                        "index": 0
+                    },
+                    {
+                        "node": "Command Router",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        }
+    },
+    "settings": {
+        "executionOrder": "v1"
+    },
+    "staticData": null,
+    "tags": [],
+    "triggerCount": 1
+}

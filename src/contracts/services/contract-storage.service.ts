@@ -117,6 +117,21 @@ export class ContractStorageService {
   }
 
   /**
+   * Update contract Solidity source code
+   */
+  async updateContractCode(
+    contractId: string,
+    solidityCode: string,
+    contractName?: string,
+  ): Promise<GeneratedContract> {
+    const update: Record<string, any> = { solidityCode };
+    if (contractName) update.contractName = contractName;
+    return this.contractModel
+      .findByIdAndUpdate(contractId, update, { new: true })
+      .exec();
+  }
+
+  /**
    * Update contract status
    */
   async updateContractStatus(
@@ -151,6 +166,43 @@ export class ContractStorageService {
         { new: true },
       )
       .exec();
+  }
+
+  /**
+   * Save audit result on a contract
+   */
+  async saveAuditResult(
+    contractId: string,
+    auditResult: Record<string, any>,
+  ): Promise<GeneratedContract> {
+    this.logger.log(`🔒 Saving audit result for contract: ${contractId}`);
+    return this.contractModel
+      .findByIdAndUpdate(
+        contractId,
+        { auditResult, lastAuditedAt: new Date() },
+        { new: true },
+      )
+      .exec();
+  }
+
+  /**
+   * Get contracts that have been audited
+   */
+  async getAuditedContracts(
+    limit: number = 20,
+    skip: number = 0,
+  ): Promise<{ contracts: GeneratedContract[]; total: number }> {
+    const filter = { auditResult: { $exists: true, $ne: null } };
+    const [contracts, total] = await Promise.all([
+      this.contractModel
+        .find(filter)
+        .sort({ lastAuditedAt: -1 })
+        .limit(limit)
+        .skip(skip)
+        .exec(),
+      this.contractModel.countDocuments(filter).exec(),
+    ]);
+    return { contracts, total };
   }
 
   /**

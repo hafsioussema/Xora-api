@@ -12,9 +12,9 @@ export class CreateWorkflowDto {
     @IsOptional()
     description?: string;
 
-    @ApiProperty({ enum: ['telegram', 'whatsapp', 'manual'], description: 'Type de trigger pour le bot' })
+    @ApiProperty({ enum: ['telegram', 'whatsapp', 'discord', 'manual'], description: 'Type de trigger pour le bot' })
     @IsString()
-    @IsEnum(['telegram', 'whatsapp', 'manual'])
+    @IsEnum(['telegram', 'whatsapp', 'discord', 'manual'])
     triggerType: string;
 
     @ApiProperty({

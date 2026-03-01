@@ -1,0 +1,496 @@
+{
+    "name": "{{BOT_NAME}} - RAG Agent",
+    "nodes": [
+        {
+            "parameters": {
+                "httpMethod": "POST",
+                "path": "discord-webhook-{{WEBHOOK_ID}}",
+                "responseMode": "responseNode",
+                "options": {
+                    "rawBody": true
+                }
+            },
+            "id": "discord-webhook",
+            "name": "Discord Webhook",
+            "type": "n8n-nodes-base.webhook",
+            "typeVersion": 1.1,
+            "position": [
+                -500,
+                400
+            ],
+            "webhookId": "{{WEBHOOK_ID}}"
+        },
+        {
+            "parameters": {
+                "jsCode": "const crypto = require('crypto');\n\nconst RAW_BODY = $input.item.json.body;\nconst SIGNATURE = $input.item.json.headers['x-signature-ed25519'];\nconst TIMESTAMP = $input.item.json.headers['x-signature-timestamp'];\nconst PUBLIC_KEY = \"{{PUBLIC_KEY}}\";\n\nif (!SIGNATURE || !TIMESTAMP || !RAW_BODY) {\n  return [{ json: { verified: false, error: \"Missing headers or body\" } }];\n}\n\ntry {\n  const prefix = '302a300506032b6570032100';\n  const publicKey = crypto.createPublicKey({\n    key: Buffer.from(prefix + PUBLIC_KEY, 'hex'),\n    format: 'der',\n    type: 'spki'\n  });\n\n  const message = Buffer.from(TIMESTAMP + (typeof RAW_BODY === 'string' ? RAW_BODY : JSON.stringify(RAW_BODY)));\n  \n  const isVerified = crypto.verify(\n    null,\n    message,\n    publicKey,\n    Buffer.from(SIGNATURE, 'hex')\n  );\n\n  return [{ json: { verified: isVerified, body: typeof RAW_BODY === 'string' ? JSON.parse(RAW_BODY) : RAW_BODY } }];\n} catch (e) {\n  return [{ json: { verified: false, error: e.message } }];\n}"
+            },
+            "id": "verify-signature",
+            "name": "Verify Discord Signature",
+            "type": "n8n-nodes-base.code",
+            "typeVersion": 2,
+            "position": [
+                -300,
+                400
+            ]
+        },
+        {
+            "parameters": {
+                "conditions": {
+                    "boolean": [
+                        {
+                            "value1": "={{ $json.verified }}",
+                            "value2": true
+                        }
+                    ]
+                }
+            },
+            "id": "if-verified",
+            "name": "Is Signature Verified?",
+            "type": "n8n-nodes-base.if",
+            "typeVersion": 1,
+            "position": [
+                -100,
+                400
+            ]
+        },
+        {
+            "parameters": {
+                "respondWith": "text",
+                "responseBody": "invalid request signature",
+                "options": {
+                    "responseCode": 401
+                }
+            },
+            "id": "respond-401",
+            "name": "Respond 401",
+            "type": "n8n-nodes-base.respondToWebhook",
+            "typeVersion": 1,
+            "position": [
+                -100,
+                600
+            ]
+        },
+        {
+            "parameters": {
+                "jsCode": "const msg = $input.item.json.body || {};\n\nif (msg.type === 1) {\n  return {\n    json: {\n      isPong: true,\n      message: null\n    }\n  };\n}\n\nlet text = msg.data && msg.data.options ? msg.data.options[0].value : '';\nif (!text && msg.data && msg.data.name) text = msg.data.name;\n\nlet userId = msg.member?.user?.id || msg.user?.id || '';\nlet chatId = msg.channel_id || '';\nlet guildId = msg.guild_id || '';\nlet username = msg.member?.user?.username || msg.user?.username || 'User';\n\nreturn {\n  json: {\n    isPong: false,\n    chatId: chatId,\n    guildId: guildId,\n    chatInput: text,\n    userId: userId,\n    username: username,\n    raw: msg\n  }\n};"
+            },
+            "id": "extract-question",
+            "name": "Extract Question / Check PONG",
+            "type": "n8n-nodes-base.code",
+            "typeVersion": 2,
+            "position": [
+                100,
+                400
+            ]
+        },
+        {
+            "parameters": {
+                "conditions": {
+                    "boolean": [
+                        {
+                            "value1": "={{ $json.isPong }}",
+                            "value2": true
+                        }
+                    ]
+                }
+            },
+            "id": "is-pong",
+            "name": "Is PONG?",
+            "type": "n8n-nodes-base.if",
+            "typeVersion": 1,
+            "position": [
+                300,
+                400
+            ]
+        },
+        {
+            "parameters": {
+                "respondWith": "json",
+                "responseBody": "={{ $json.isPong ? { type: 1 } : { type: 5 } }}",
+                "options": {}
+            },
+            "id": "respond-discord",
+            "name": "Respond to Discord",
+            "type": "n8n-nodes-base.respondToWebhook",
+            "typeVersion": 1,
+            "position": [
+                550,
+                400
+            ]
+        },
+        {
+            "parameters": {
+                "conditions": {
+                    "string": [
+                        {
+                            "value1": "={{$json.chatInput}}",
+                            "operation": "isNotEmpty"
+                        }
+                    ]
+                }
+            },
+            "id": "has-question",
+            "name": "Has Question?",
+            "type": "n8n-nodes-base.if",
+            "typeVersion": 1,
+            "position": [
+                550,
+                600
+            ]
+        },
+        {
+            "parameters": {
+                "options": {
+                    "systemMessage": "Tu es un assistant intelligent qui répond aux questions en utilisant les informations disponibles dans ta base de connaissances.\n\nRègles importantes:\n1. Utilise l'outil \"knowledge_base\" pour chercher des informations pertinentes avant de répondre\n2. Base tes réponses sur les documents trouvés\n3. Si l'information n'est pas trouvée, dis \"Je n'ai pas cette information dans ma base de connaissances\"\n4. Sois précis et concis\n5. Réponds dans la langue de la question"
+                }
+            },
+            "id": "ai-agent",
+            "name": "AI Agent",
+            "type": "@n8n/n8n-nodes-langchain.agent",
+            "typeVersion": 1.7,
+            "position": [
+                800,
+                600
+            ]
+        },
+        {
+            "parameters": {
+                "modelName": "models/gemini-2.0-flash",
+                "options": {
+                    "temperature": 0.3
+                }
+            },
+            "id": "gemini-chat-model",
+            "name": "Gemini Chat Model",
+            "type": "@n8n/n8n-nodes-langchain.lmChatGoogleGemini",
+            "typeVersion": 1,
+            "position": [
+                700,
+                820
+            ],
+            "credentials": {
+                "googlePalmApi": {
+                    "id": "{{GEMINI_CREDENTIAL_ID}}",
+                    "name": "Gemini"
+                }
+            }
+        },
+        {
+            "parameters": {
+                "sessionIdType": "customKey",
+                "sessionKey": "chatId"
+            },
+            "id": "window-buffer-memory",
+            "name": "Window Buffer Memory",
+            "type": "@n8n/n8n-nodes-langchain.memoryBufferWindow",
+            "typeVersion": 1.3,
+            "position": [
+                880,
+                820
+            ]
+        },
+        {
+            "parameters": {
+                "name": "knowledge_base",
+                "description": "Recherche des informations dans la base de connaissances de l'entreprise. Utilise cet outil pour répondre aux questions des utilisateurs."
+            },
+            "id": "vector-store-tool",
+            "name": "Vector Store Tool",
+            "type": "@n8n/n8n-nodes-langchain.toolVectorStore",
+            "typeVersion": 1,
+            "position": [
+                1160,
+                820
+            ]
+        },
+        {
+            "parameters": {
+                "pineconeIndex": {
+                    "__rl": true,
+                    "mode": "list",
+                    "value": "{{PINECONE_INDEX}}",
+                    "cachedResultName": "{{PINECONE_INDEX}}"
+                },
+                "options": {
+                    "pineconeNamespace": "{{PINECONE_NAMESPACE}}"
+                }
+            },
+            "id": "pinecone-vector-store",
+            "name": "Pinecone Vector Store",
+            "type": "@n8n/n8n-nodes-langchain.vectorStorePinecone",
+            "typeVersion": 1,
+            "position": [
+                1060,
+                1020
+            ],
+            "credentials": {
+                "pineconeApi": {
+                    "id": "{{PINECONE_CREDENTIAL_ID}}",
+                    "name": "Pinecone"
+                }
+            }
+        },
+        {
+            "parameters": {
+                "modelName": "models/gemini-embedding-001"
+            },
+            "id": "gemini-embeddings-retrieval",
+            "name": "Embeddings Google Gemini",
+            "type": "@n8n/n8n-nodes-langchain.embeddingsGoogleGemini",
+            "typeVersion": 1,
+            "position": [
+                1020,
+                1200
+            ],
+            "credentials": {
+                "googlePalmApi": {
+                    "id": "{{GEMINI_CREDENTIAL_ID}}",
+                    "name": "Gemini"
+                }
+            }
+        },
+        {
+            "parameters": {
+                "modelName": "models/gemini-2.0-flash",
+                "options": {}
+            },
+            "id": "gemini-chat-model-retrieval",
+            "name": "Gemini Chat Model (retrieval)",
+            "type": "@n8n/n8n-nodes-langchain.lmChatGoogleGemini",
+            "typeVersion": 1,
+            "position": [
+                1360,
+                1020
+            ],
+            "credentials": {
+                "googlePalmApi": {
+                    "id": "{{GEMINI_CREDENTIAL_ID}}",
+                    "name": "Gemini"
+                }
+            }
+        },
+        {
+            "parameters": {
+                "jsCode": "// Format response for Discord\nconst agentOutput = $input.item.json.output || $input.item.json.text || 'Désolé, je n\\'ai pas pu traiter votre question.';\nconst chatId = $('Extract Question / Check PONG').item.json.chatId;\nconst guildId = $('Extract Question / Check PONG').item.json.guildId;\n\nreturn {\n  json: {\n    chatId,\n    guildId,\n    response: agentOutput\n  }\n};"
+            },
+            "id": "format-response",
+            "name": "Format Response",
+            "type": "n8n-nodes-base.code",
+            "typeVersion": 2,
+            "position": [
+                1060,
+                600
+            ]
+        },
+        {
+            "parameters": {
+                "resource": "message",
+                "operation": "send",
+                "guildId": {
+                    "__rl": true,
+                    "value": "={{$json.guildId}}",
+                    "mode": "id"
+                },
+                "channelId": {
+                    "__rl": true,
+                    "value": "={{$json.chatId}}",
+                    "mode": "id"
+                },
+                "content": "={{$json.response}}",
+                "options": {}
+            },
+            "id": "send-response",
+            "name": "Send Answer",
+            "type": "n8n-nodes-base.discord",
+            "typeVersion": 2,
+            "position": [
+                1260,
+                600
+            ],
+            "credentials": {
+                "discordBotApi": {
+                    "id": "{{DISCORD_CREDENTIAL_ID}}",
+                    "name": "{{BOT_NAME}}"
+                }
+            }
+        }
+    ],
+    "connections": {
+        "Discord Webhook": {
+            "main": [
+                [
+                    {
+                        "node": "Verify Discord Signature",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Verify Discord Signature": {
+            "main": [
+                [
+                    {
+                        "node": "Is Signature Verified?",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Is Signature Verified?": {
+            "main": [
+                [
+                    {
+                        "node": "Extract Question / Check PONG",
+                        "type": "main",
+                        "index": 0
+                    }
+                ],
+                [
+                    {
+                        "node": "Respond 401",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Extract Question / Check PONG": {
+            "main": [
+                [
+                    {
+                        "node": "Is PONG?",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Is PONG?": {
+            "main": [
+                [
+                    {
+                        "node": "Respond to Discord",
+                        "type": "main",
+                        "index": 0
+                    }
+                ],
+                [
+                    {
+                        "node": "Respond to Discord",
+                        "type": "main",
+                        "index": 0
+                    },
+                    {
+                        "node": "Has Question?",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Has Question?": {
+            "main": [
+                [
+                    {
+                        "node": "AI Agent",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Gemini Chat Model": {
+            "ai_languageModel": [
+                [
+                    {
+                        "node": "AI Agent",
+                        "type": "ai_languageModel",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Window Buffer Memory": {
+            "ai_memory": [
+                [
+                    {
+                        "node": "AI Agent",
+                        "type": "ai_memory",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Vector Store Tool": {
+            "ai_tool": [
+                [
+                    {
+                        "node": "AI Agent",
+                        "type": "ai_tool",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Pinecone Vector Store": {
+            "ai_vectorStore": [
+                [
+                    {
+                        "node": "Vector Store Tool",
+                        "type": "ai_vectorStore",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Embeddings Google Gemini": {
+            "ai_embedding": [
+                [
+                    {
+                        "node": "Pinecone Vector Store",
+                        "type": "ai_embedding",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Gemini Chat Model (retrieval)": {
+            "ai_languageModel": [
+                [
+                    {
+                        "node": "Vector Store Tool",
+                        "type": "ai_languageModel",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "AI Agent": {
+            "main": [
+                [
+                    {
+                        "node": "Format Response",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Format Response": {
+            "main": [
+                [
+                    {
+                        "node": "Send Answer",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        }
+    },
+    "settings": {
+        "executionOrder": "v1"
+    }
+}

@@ -169,10 +169,17 @@ app = FastAPI(
 app.state.limiter = limiter
 app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 
+configured_origins = [
+    origin.strip()
+    for origin in settings.cors_allowed_origins.split(",")
+    if origin.strip()
+]
+if not configured_origins:
+    configured_origins = ["http://localhost:3000", "http://127.0.0.1:3000"]
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    # Keep wildcard origins valid for browser CORS by disabling credentials.
+    allow_origins=configured_origins,
     allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],

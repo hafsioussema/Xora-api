@@ -33,22 +33,33 @@ class BinanceWebSocketManager:
         """
         Initialize Binance exchange connection.
         Uses API credentials if available for faster/reliable connections.
+        When credentials are absent, uses public-only mode (no private SAPI calls).
         """
         try:
-            exchange_config = {
-                'apiKey': settings.binance_api_key or '',
-                'secret': settings.binance_api_secret or '',
+            exchange_config: dict = {
                 'enableRateLimit': True,
                 'options': {
                     'defaultType': 'spot',
-                    'enableStreaming': True,
-                }
+                },
             }
-            
+
+            # Only attach credentials when both key AND secret are provided.
+            # Passing empty strings causes ccxt to attempt authenticated
+            # private endpoints (e.g. /sapi/v1/capital/config/getall) which
+            # fail and flood the event-loop.
+            api_key = (settings.binance_api_key or '').strip()
+            api_secret = (settings.binance_api_secret or '').strip()
+            if api_key and api_secret:
+                exchange_config['apiKey'] = api_key
+                exchange_config['secret'] = api_secret
+                logger.info("🔑 Binance credentials configured")
+            else:
+                logger.warning("⚠️  No Binance API credentials – using public endpoints only")
+
             self.exchange = ccxt_pro.binance(exchange_config)
-            logger.info("✅ Binance True WebSocket initialized via ccxt.pro")
+            logger.info("✅ Binance WebSocket initialized via ccxt.pro")
             return True
-        
+
         except Exception as exc:
             logger.error(f"❌ Failed to initialize WebSocket: {exc}")
             return False
@@ -105,9 +116,11 @@ class BinanceWebSocketManager:
             
             return price_data
         
+        except asyncio.CancelledError:
+            raise
         except Exception as exc:
             logger.error(f"❌ Failed to watch {symbol}: {exc}")
-            return None
+            raise  # Let stream_loop handle backoff
 
     async def start_streaming(self, symbol: str, callback: Callable = None) -> asyncio.Task:
         """
@@ -141,11 +154,12 @@ class BinanceWebSocketManager:
             
             while True:
                 try:
-                    logger.info(f"🔄 Starting stream for {symbol}")
+                    logger.info(f"🔄 Starting stream for {symbol} (attempt {attempt})")
                     
                     while True:
                         # Will yield control until the socket pushes a new tick
                         await self.watch_price(symbol)
+                        attempt = 0  # Reset on each successful tick
                 
                 except asyncio.CancelledError:
                     logger.info(f"🛑 Stream cancelled for {symbol}")
@@ -154,11 +168,13 @@ class BinanceWebSocketManager:
                 except Exception as exc:
                     attempt += 1
                     if attempt > self.max_reconnect_attempts:
-                        logger.error(f"❌ Max reconnection attempts reached for {symbol}")
+                        logger.error(f"❌ Max reconnection attempts reached for {symbol} – giving up")
+                        # Remove from watchers so it can be restarted later
+                        self.watchers.pop(symbol, None)
                         break
                     
-                    delay = self.reconnect_delay * (2 ** attempt)  # Exponential backoff
-                    logger.warning(f"⚠️  Stream error for {symbol} (attempt {attempt}), retrying in {delay}s: {exc}")
+                    delay = min(self.reconnect_delay * (2 ** attempt), 120)  # Exponential backoff, max 2 min
+                    logger.warning(f"⚠️  Stream error for {symbol} (attempt {attempt}/{self.max_reconnect_attempts}), retrying in {delay}s: {exc}")
                     await asyncio.sleep(delay)
         
         task = asyncio.create_task(stream_loop())

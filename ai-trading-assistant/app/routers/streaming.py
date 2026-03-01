@@ -29,7 +29,7 @@ active_balance_streams: set = set()
 #  Price Streaming Endpoint
 # ─────────────────────────────────────────────────────────────
 
-@router.websocket("/ws/price/{symbol}")
+@router.websocket("/ws/price/{symbol:path}")
 async def websocket_price_stream(websocket: WebSocket, symbol: str, db: AsyncIOMotorDatabase = Depends(get_database)):
     """
     WebSocket endpoint for real-time price streaming.

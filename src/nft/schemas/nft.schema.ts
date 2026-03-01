@@ -38,6 +38,18 @@ export class NFT {
   @Prop()
   tokenId?: string;
 
+  @Prop()
+  ipfsImageUrl?: string;
+
+  @Prop()
+  tokenURI?: string;
+
+  @Prop()
+  hederaTokenId?: string;
+
+  @Prop()
+  hederaSerialNumber?: number;
+
   @Prop({ type: Object })
   metadata?: {
     name: string;

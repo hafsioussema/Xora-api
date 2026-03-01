@@ -20,6 +20,7 @@ import { MigrationModule } from './migration/migration.module';
  * Module racine de l'application
  */
 import { WorkflowsModule } from './workflows/workflows.module';
+import { MarketplaceModule } from './marketplace/marketplace.module';
 import { ScrapingModule } from './scraping/scraping.module';
 import { AIModule } from './ai/ai.module';
 import { RagModule } from './rag/rag.module';
@@ -48,6 +49,7 @@ import { RagModule } from './rag/rag.module';
     DeploymentModule,
     OptimizationModule,
     SecurityAuditModule,
+    MarketplaceModule,
     MigrationModule,
     ScrapingModule,
     AIModule,

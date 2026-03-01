@@ -28,6 +28,7 @@
   "author": "PromptChain Team",
   "license": "MIT",
   "dependencies": {
+    "@fal-ai/client": "^1.9.2",
     "@anthropic-ai/sdk": "^0.78.0",
     "@google/generative-ai": "^0.24.1",
     "@hashgraph/sdk": "^2.80.0",
@@ -68,6 +69,7 @@
     "passport": "^0.6.0",
     "passport-jwt": "^4.0.0",
     "passport-local": "^1.0.0",
+    "pinata": "^2.5.5",
     "pdf-parse": "^2.4.5",
     "puppeteer": "^24.37.5",
     "reflect-metadata": "^0.1.13",

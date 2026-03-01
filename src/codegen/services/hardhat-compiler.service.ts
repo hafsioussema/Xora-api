@@ -229,13 +229,19 @@ export class HardhatCompilerService {
           const artifactPath = path.join(artifactsDir, `${contractName}.json`);
           if (fs.existsSync(artifactPath)) {
             const artifact = JSON.parse(fs.readFileSync(artifactPath, 'utf-8'));
-            return {
-              success: true,
-              code: solidityCode,
-              abi: JSON.stringify(artifact.abi, null, 2),
-              bytecode: artifact.bytecode || '',
-              compileTime: Date.now() - startTime,
-            };
+            const hBytecode = artifact.bytecode || '';
+            if (!hBytecode || hBytecode.replace(/^0x/, '').length < 2) {
+              this.logger.warn(`⚠️ Hardhat artifact found but bytecode is empty (abstract contract or interface?) — falling through to solc-js`);
+            } else {
+              this.logger.log(`✅ Hardhat compiled successfully — bytecode ${hBytecode.length} chars`);
+              return {
+                success: true,
+                code: solidityCode,
+                abi: JSON.stringify(artifact.abi, null, 2),
+                bytecode: hBytecode,
+                compileTime: Date.now() - startTime,
+              };
+            }
           }
         }
       }
@@ -291,12 +297,48 @@ export class HardhatCompilerService {
 
         // Get ABI from output
         const contractOut = output.contracts[`${contractName}.sol`]?.[contractName];
+        if (!contractOut) {
+          // Contract name mismatch — try to find any contract in the output
+          const fileContracts = output.contracts[`${contractName}.sol`];
+          const contractNames = fileContracts ? Object.keys(fileContracts) : [];
+          this.logger.warn(`⚠️ Contract "${contractName}" not found in solc output. Available: [${contractNames.join(', ')}]`);
+          if (contractNames.length > 0) {
+            const fallbackName = contractNames[0];
+            this.logger.log(`↪️ Using "${fallbackName}" instead`);
+            const fallbackContract = fileContracts[fallbackName];
+            const fbBytecode = fallbackContract?.evm?.bytecode?.object || '';
+            return {
+              success: fbBytecode.length > 0,
+              code: solidityCode,
+              abi: JSON.stringify(fallbackContract?.abi, null, 2),
+              bytecode: fbBytecode ? `0x${fbBytecode}` : '',
+              compileTime: Date.now() - startTime,
+              errors: fbBytecode.length === 0 ? [{ file: contractName, line: 0, column: 0, message: 'Compilation produced no bytecode', severity: 'error' }] : undefined,
+            };
+          }
+          return {
+            success: false,
+            code: solidityCode,
+            errors: [{ file: contractName, line: 0, column: 0, message: `Contract "${contractName}" not found in compilation output. Available: [${contractNames.join(', ')}]`, severity: 'error' }],
+            compileTime: Date.now() - startTime,
+          };
+        }
         const solcBytecode = contractOut?.evm?.bytecode?.object || '';
+        if (!solcBytecode) {
+          this.logger.warn(`⚠️ solc-js compiled but bytecode is empty`);
+          return {
+            success: false,
+            code: solidityCode,
+            errors: [{ file: contractName, line: 0, column: 0, message: 'Compilation succeeded but produced no bytecode (abstract contract or interface?)', severity: 'error' }],
+            compileTime: Date.now() - startTime,
+          };
+        }
+        this.logger.log(`✅ solc-js compiled successfully — bytecode ${solcBytecode.length} hex chars`);
         return {
           success: true,
           code: solidityCode,
           abi: JSON.stringify(contractOut?.abi, null, 2),
-          bytecode: solcBytecode ? `0x${solcBytecode}` : '',
+          bytecode: `0x${solcBytecode}`,
           compileTime: Date.now() - startTime,
         };
       } catch (solcErr) {

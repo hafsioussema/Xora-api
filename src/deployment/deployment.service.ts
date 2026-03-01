@@ -87,19 +87,47 @@ export class DeploymentService {
     error?: string;
   }> {
     this.logger.log(`🚀 Deploying to ${deploymentConfig.network}`);
+    this.logger.log(`📋 Received ABI (length: ${typeof abi === 'string' ? abi.length : 'object'}) and Bytecode (length: ${bytecode?.length || 0})`);
 
     try {
+      // Validate bytecode before anything
+      if (!bytecode || bytecode.replace(/^0x/, '').length < 2) {
+        this.logger.error(`❌ Invalid bytecode: empty or too short (${bytecode?.length || 0} chars)`);
+        return { success: false, error: 'Invalid bytecode: empty or too short. Make sure the contract was compiled successfully.' };
+      }
+
       const signer = this.getSigner(
         deploymentConfig.privateKey,
         deploymentConfig.network,
       );
 
       // Parse ABI and Bytecode
-      const parsedAbi = typeof abi === 'string' ? JSON.parse(abi) : abi;
-      const cleanBytecode = bytecode.startsWith('0x') ? bytecode : `0x${bytecode}`;
+      let parsedAbi;
+      try {
+        parsedAbi = typeof abi === 'string' ? JSON.parse(abi) : abi;
+      } catch (parseError) {
+        this.logger.error(`❌ Failed to parse ABI: ${parseError.message}`);
+        return { success: false, error: `Invalid ABI format: ${parseError.message}` };
+      }
 
-      // Create contract factory
+      // Clean and validate bytecode as proper hex
+      let hexBody = bytecode.replace(/^0x/i, '').trim();
+      hexBody = hexBody.replace(/[^0-9a-fA-F]/g, ''); // strip any non-hex chars
+      if (hexBody.length < 2) {
+        this.logger.error(`❌ Bytecode is empty after hex cleanup`);
+        return { success: false, error: 'Bytecode is empty. Make sure the contract was compiled successfully.' };
+      }
+      const cleanBytecode = `0x${hexBody}`;
+      this.logger.log(`✅ ABI has ${Array.isArray(parsedAbi) ? parsedAbi.length : '?'} entries, bytecode is ${cleanBytecode.length} chars`);
+      this.logger.log(`🔍 Bytecode preview: ${cleanBytecode.substring(0, 66)}...`);
+
+      // Create contract factory and verify
       const factory = new ContractFactory(parsedAbi, cleanBytecode, signer);
+      this.logger.log(`🔍 Factory.bytecode length: ${factory.bytecode?.length || 0}`);
+      if (!factory.bytecode || factory.bytecode.replace(/^0x/i, '').length < 2) {
+        this.logger.error(`❌ ContractFactory has empty bytecode!`);
+        return { success: false, error: 'ContractFactory rejected the bytecode. Ensure ABI and bytecode match.' };
+      }
 
       // Deploy
       this.logger.log(`📝 Sending deployment transaction...`);
@@ -186,16 +214,29 @@ export class DeploymentService {
         return { success: false, error: `Invalid ABI format: ${parseError.message}` };
       }
 
-      if (!bytecode || bytecode.length < 4) {
+      if (!bytecode || bytecode.replace(/^0x/, '').length < 2) {
         this.logger.error(`❌ Invalid bytecode: too short (${bytecode?.length || 0} chars)`);
-        return { success: false, error: 'Invalid bytecode: empty or too short' };
+        return { success: false, error: 'Invalid bytecode: empty or too short. Make sure the contract was compiled successfully.' };
       }
 
-      const cleanBytecode = bytecode.startsWith('0x') ? bytecode : `0x${bytecode}`;
+      // Clean and validate bytecode as proper hex
+      let hexBody = bytecode.replace(/^0x/i, '').trim();
+      hexBody = hexBody.replace(/[^0-9a-fA-F]/g, ''); // strip any non-hex chars
+      if (hexBody.length < 2) {
+        this.logger.error(`❌ Bytecode is empty after hex cleanup`);
+        return { success: false, error: 'Bytecode is empty after cleanup. Make sure the contract was compiled successfully.' };
+      }
+      const cleanBytecode = `0x${hexBody}`;
       this.logger.log(`✅ ABI has ${Array.isArray(parsedAbi) ? parsedAbi.length : '?'} entries, bytecode is ${cleanBytecode.length} chars`);
+      this.logger.log(`🔍 Bytecode preview: ${cleanBytecode.substring(0, 66)}...`);
 
-      // Create contract factory
+      // Create contract factory and verify
       const factory = new ContractFactory(parsedAbi, cleanBytecode, signer);
+      this.logger.log(`🔍 Factory.bytecode length: ${factory.bytecode?.length || 0}`);
+      if (!factory.bytecode || factory.bytecode.replace(/^0x/i, '').length < 2) {
+        this.logger.error(`❌ ContractFactory has empty bytecode!`);
+        return { success: false, error: 'ContractFactory rejected the bytecode. Ensure ABI and bytecode match.' };
+      }
 
       // Deploy with timeout
       this.logger.log(`📝 Sending deployment transaction to ${network}...`);

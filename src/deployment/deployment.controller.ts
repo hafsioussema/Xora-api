@@ -31,6 +31,22 @@ export class DeploymentController {
   ): Promise<any> {
     this.logger.log(`🚀 Deployment request for ${request.network}`);
 
+    // Early validation — reject requests with missing/empty bytecode or ABI
+    if (!request.bytecode || request.bytecode.replace(/^0x/, '').trim().length < 2) {
+      this.logger.error(`❌ Deployment rejected: bytecode is empty or missing`);
+      return {
+        success: false,
+        error: 'Bytecode is required for deployment. Make sure the contract was compiled successfully before deploying.',
+      };
+    }
+    if (!request.abi) {
+      this.logger.error(`❌ Deployment rejected: ABI is missing`);
+      return {
+        success: false,
+        error: 'ABI is required for deployment.',
+      };
+    }
+
     // If private key provided, use user key; otherwise use service account
     if (request.privateKey) {
       return this.deploymentService.deployContract(

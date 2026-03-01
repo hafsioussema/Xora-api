@@ -35,6 +35,11 @@ class ServiceContainer:
 
     async def close_all(self) -> None:
         async with self._lock:
+            if self._agent_service is not None:
+                try:
+                    await self._agent_service.close()
+                except Exception:
+                    pass
             self._agent_service = None
             self._db = None
             self._initialized = False

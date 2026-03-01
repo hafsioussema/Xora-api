@@ -72,13 +72,31 @@ Output JSON only:
         greeting_tokens = {"hi", "hello", "hey", "bonjour", "salut"}
         if tokens and all(t in greeting_tokens for t in tokens):
             return UserIntent.SMALL_TALK, {}
-        if any(x in tokens for x in ["buy", "sell", "long", "short"]):
+
+        educational_keywords = {
+            "explain", "backtesting", "backtest", "strategy", "beginner", "step", "checklist",
+            "pitfall", "pitfalls", "overfitting", "bias", "look", "ahead", "how", "what",
+        }
+        educational_phrases = [
+            "what is", "how does", "how do", "step by step", "step-by-step",
+            "educational question", "not a buy/sell signal", "not buy", "not sell",
+            "look-ahead bias", "go live", "before going live",
+        ]
+        if any(k in tokens for k in educational_keywords) or any(p in msg for p in educational_phrases):
+            return UserIntent.EDUCATION, {}
+
+        has_trade_words = any(x in tokens for x in ["buy", "sell", "long", "short", "entry", "exit", "tp"])
+        has_trade_command_cue = (
+            bool(re.match(r"^\s*(please\s+)?(buy|sell|long|short)\b", msg))
+            or any(p in msg for p in ["place order", "execute", "market buy", "market sell", "open position", "close position"])
+        )
+        if has_trade_words and has_trade_command_cue:
             return UserIntent.TRADE_EXECUTION, {}
-        if any(x in tokens for x in ["portfolio", "wallet", "balance", "holdings"]):
+        if any(x in tokens for x in ["portfolio", "wallet", "balance", "holdings", "allocation", "exposure", "pnl"]):
             return UserIntent.PORTFOLIO_CHECK, {}
-        if any(x in tokens for x in ["risk", "safe", "danger"]):
+        if any(x in tokens for x in ["risk", "safe", "danger", "drawdown", "volatility", "position", "sizing", "stop", "loss", "leverage", "sl"]):
             return UserIntent.RISK_CHECK, {}
-        if any(x in tokens for x in ["explain", "rsi", "macd"]):
+        if any(x in tokens for x in ["explain", "rsi", "macd", "ema", "sma", "bollinger", "support", "resistance", "strategy", "candle", "trend"]):
             return UserIntent.EDUCATION, {}
         if "what is" in msg or "how does" in msg:
             return UserIntent.EDUCATION, {}

@@ -4,6 +4,20 @@ import json
 import re
 from typing import Any
 
+from app.config import settings
+
+
+def _parse_supported_symbols() -> list[str]:
+    raw = settings.trading_supported_symbols or ""
+    symbols = [s.strip().upper() for s in raw.split(",") if s.strip()]
+    if not symbols:
+        return ["HBAR/USDT", "BTC/USDT", "ETH/USDT"]
+    return list(dict.fromkeys(symbols))
+
+
+SUPPORTED_SYMBOLS = _parse_supported_symbols()
+SUPPORTED_TIMEFRAMES = ["1h", "4h", "1d"]
+
 
 class ToolSchema:
     tools: dict[str, dict[str, Any]] = {
@@ -13,7 +27,7 @@ class ToolSchema:
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "symbol": {"type": "string", "enum": ["HBAR/USDT", "BTC/USDT", "ETH/USDT"]},
+                    "symbol": {"type": "string", "enum": SUPPORTED_SYMBOLS},
                 },
                 "required": ["symbol"],
             },
@@ -24,7 +38,7 @@ class ToolSchema:
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "symbol": {"type": "string", "enum": ["HBAR/USDT", "BTC/USDT", "ETH/USDT"]},
+                    "symbol": {"type": "string", "enum": SUPPORTED_SYMBOLS},
                     "amount": {"type": "number", "minimum": 0.01, "maximum": 100000},
                     "limit_price": {"type": "number"},
                 },
@@ -37,7 +51,7 @@ class ToolSchema:
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "symbol": {"type": "string", "enum": ["HBAR/USDT", "BTC/USDT", "ETH/USDT"]},
+                    "symbol": {"type": "string", "enum": SUPPORTED_SYMBOLS},
                     "amount": {"type": "number", "minimum": 0.01, "maximum": 100000},
                     "limit_price": {"type": "number"},
                 },
@@ -55,8 +69,8 @@ class ToolSchema:
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "symbol": {"type": "string", "enum": ["HBAR/USDT", "BTC/USDT", "ETH/USDT"]},
-                    "timeframe": {"type": "string", "enum": ["1h", "4h", "1d"]},
+                    "symbol": {"type": "string", "enum": SUPPORTED_SYMBOLS},
+                    "timeframe": {"type": "string", "enum": SUPPORTED_TIMEFRAMES},
                 },
                 "required": ["symbol", "timeframe"],
             },
@@ -67,8 +81,8 @@ class ToolSchema:
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "symbol": {"type": "string", "enum": ["HBAR/USDT", "BTC/USDT", "ETH/USDT"]},
-                    "timeframe": {"type": "string", "enum": ["1h", "4h", "1d"]},
+                    "symbol": {"type": "string", "enum": SUPPORTED_SYMBOLS},
+                    "timeframe": {"type": "string", "enum": SUPPORTED_TIMEFRAMES},
                 },
                 "required": ["symbol", "timeframe"],
             },
@@ -79,8 +93,8 @@ class ToolSchema:
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "symbol": {"type": "string", "enum": ["HBAR/USDT", "BTC/USDT", "ETH/USDT"]},
-                    "timeframe": {"type": "string", "enum": ["1h", "4h", "1d"]},
+                    "symbol": {"type": "string", "enum": SUPPORTED_SYMBOLS},
+                    "timeframe": {"type": "string", "enum": SUPPORTED_TIMEFRAMES},
                 },
                 "required": ["symbol", "timeframe"],
             },

@@ -30,7 +30,12 @@ from app.services.rag_context_assembler import ContextAssembler
 from app.services.hybrid_rag import HybridRAGService
 from app.services.intent_classifier import IntentClassifierService, UserIntent
 from app.services.response_policies import get_response_policy
-from app.services.function_calling import FunctionCallingService, ToolSchema
+from app.services.function_calling import (
+    FunctionCallingService,
+    ToolSchema,
+    SUPPORTED_SYMBOLS,
+    SUPPORTED_TIMEFRAMES,
+)
 from app.services.response_safety import ResponseSafetyChecker
 from app.services.model_router import ModelRouter
 from app.services.eval_service import EvalService
@@ -50,9 +55,26 @@ logger = logging.getLogger(__name__)
 
 # ── Ollama Prompt ──────────────────────────────────────────
 
-IMPROVED_SYSTEM = """You are MarketMind, a friendly HBAR crypto assistant.
-Reply in 1-2 short sentences with emojis. Be simple and clear.
-If user asks about price/buy/sell/portfolio/predict/risk: output TOOL:{"tool":"name","args":{...}} on line 1.
+SUPPORTED_SYMBOL_SET = {s.upper() for s in SUPPORTED_SYMBOLS}
+SUPPORTED_BASE_ASSETS = {s.split("/")[0] for s in SUPPORTED_SYMBOL_SET}
+DEFAULT_SYMBOL = "HBAR/USDT" if "HBAR/USDT" in SUPPORTED_SYMBOL_SET else next(iter(SUPPORTED_SYMBOL_SET), "HBAR/USDT")
+SUPPORTED_TIMEFRAME_SET = {t.lower() for t in SUPPORTED_TIMEFRAMES}
+DEFAULT_TIMEFRAME = "1h" if "1h" in SUPPORTED_TIMEFRAME_SET else next(iter(SUPPORTED_TIMEFRAME_SET), "1h")
+SYMBOL_ALIASES = {
+    "bitcoin": "BTC",
+    "ethereum": "ETH",
+    "solana": "SOL",
+    "ripple": "XRP",
+    "hedera": "HBAR",
+    "binance coin": "BNB",
+    "dogecoin": "DOGE",
+    "cardano": "ADA",
+}
+
+IMPROVED_SYSTEM = """You are MarketMind, a trading assistant focused on crypto markets and strategy education.
+Always answer trading-related questions (market structure, indicators, risk, portfolio, entries/exits, psychology, and execution).
+When live data or actions are needed, call a tool on line 1 using TOOL:{"tool":"name","args":{...}}.
+If no tool is needed, answer directly in concise, practical language.
 Available tools: get_price, buy, sell, portfolio, predict, risk, explain
 """
 
@@ -95,6 +117,12 @@ class ChatAgentService:
             self.hybrid_rag_service = HybridRAGService(self.vector_store, self.embedding_service, db)
         except Exception as exc:
             logger.warning("RAG services init failed: %s", exc)
+
+    async def close(self) -> None:
+        try:
+            await self.ollama_handler.close()
+        except Exception:
+            pass
 
     # ── Public ────────────────────────────────────────────────
 
@@ -173,7 +201,7 @@ class ChatAgentService:
                 extra={"user_id": user_id, "session_id": session_id, "intent": intent.value},
             )
             if intent == UserIntent.SMALL_TALK:
-                result = self.deterministic.format_greeting()
+                result = self.deterministic.format_greeting(message)
             else:
                 tool_name, tool_args = self.deterministic.resolve_tool(intent, message)
                 tool_output = await self._execute_tool(tool_name, tool_args, user_id, intent=intent)
@@ -371,7 +399,7 @@ class ChatAgentService:
         if self.deterministic.can_handle(intent, message):
             logger.info("deterministic_stream_fast_path", extra={"intent": intent.value})
             if intent == UserIntent.SMALL_TALK:
-                result = self.deterministic.format_greeting()
+                result = self.deterministic.format_greeting(message)
             else:
                 tool_name, tool_args = self.deterministic.resolve_tool(intent, message)
                 tool_output = await self._execute_tool(tool_name, tool_args, user_id, intent=intent)
@@ -392,6 +420,39 @@ class ChatAgentService:
                 }),
             )
             yield {"type": "done", "session_id": session_id, "response": result["response"]}
+            return
+
+        preferred_tool = self._preferred_tool_for_message(intent, message)
+        if preferred_tool in {"predict", "risk", "explain"}:
+            preferred_args = {
+                "symbol": self._extract_symbol(message),
+                "timeframe": self._extract_timeframe(message),
+            }
+            tool_output = await self._execute_tool(preferred_tool, preferred_args, user_id, intent=intent)
+            tool_text = self._format_tool_output(preferred_tool, tool_output)
+            yield {"type": "tool_result", "tool": preferred_tool, "output": tool_output, "formatted": tool_text}
+            yield {"type": "token", "content": tool_text}
+            yield {"type": "sources", "sources": [f"tool_{preferred_tool}"]}
+            yield {
+                "type": "source_details",
+                "source_details": [
+                    {
+                        "type": "tool_first_routing",
+                        "content": f"Forced tool-first routing to {preferred_tool}",
+                    }
+                ],
+            }
+            now = datetime.now(timezone.utc).isoformat()
+            await self._save_message(user_id, session_id, {"id": str(uuid4()), "role": "user", "content": message, "timestamp": now})
+            await asyncio.gather(
+                self._auto_title_if_needed(user_id, session_id, message),
+                self._save_message(user_id, session_id, {
+                    "id": str(uuid4()), "role": "assistant", "content": tool_text,
+                    "tool": preferred_tool, "engine": "deterministic",
+                    "sources": [f"tool_{preferred_tool}"], "timestamp": now,
+                }),
+            )
+            yield {"type": "done", "session_id": session_id, "response": tool_text}
             return
 
         # Build context
@@ -537,7 +598,15 @@ class ChatAgentService:
     # ── Ollama Logic ──────────────────────────────────────────
 
     @PerformanceMonitor.measure_phase("ollama_inference")
-    async def _call_ollama(self, system_prompt: str, context: str, model: str | None = None) -> str:
+    async def _call_ollama(
+        self,
+        system_prompt: str,
+        context: str,
+        model: str | None = None,
+        *,
+        request_timeout_seconds: float | None = None,
+        num_predict: int | None = None,
+    ) -> str:
         logger.info(
             "ollama_request_payload",
             extra={
@@ -547,7 +616,13 @@ class ChatAgentService:
                 "prompt_chars": len(system_prompt or "") + len(context or "") + 2,
             },
         )
-        return await self.ollama_handler.call(system_prompt, context, model=model)
+        return await self.ollama_handler.call(
+            system_prompt,
+            context,
+            model=model,
+            request_timeout_seconds=request_timeout_seconds,
+            num_predict=num_predict,
+        )
 
     async def _process_with_ollama(
         self,
@@ -597,6 +672,32 @@ class ChatAgentService:
         cached = await self.semantic_cache.check(message, intent.value)
         if cached:
             return cached
+
+        preferred_tool = self._preferred_tool_for_message(intent, message)
+        if preferred_tool in {"predict", "risk", "explain"}:
+            preferred_args = {
+                "symbol": self._extract_symbol(message),
+                "timeframe": self._extract_timeframe(message),
+            }
+            tool_output = await self._execute_tool(preferred_tool, preferred_args, user_id, intent=intent)
+            response_text = self._format_tool_output(preferred_tool, tool_output)
+            return {
+                "response": self._sanitize_response_text(response_text),
+                "tool": preferred_tool,
+                "tool_output": tool_output,
+                "thought": f"Tool-first ({preferred_tool})",
+                "engine": "deterministic",
+                "confidence": 0.86,
+                "sources": [f"tool_{preferred_tool}"],
+                "source_details": [
+                    {
+                        "type": "tool_first_routing",
+                        "content": f"Forced tool-first routing to {preferred_tool}",
+                        "timestamp": datetime.now(timezone.utc).isoformat(),
+                    }
+                ],
+                "has_data": True,
+            }
 
         injection_hits = self.ollama_handler.detect_prompt_injection(message)
         if injection_hits:
@@ -650,7 +751,13 @@ class ChatAgentService:
                 "system_prompt_chars": len(system_prompt),
             },
         )
-        raw = await self._call_ollama(system_prompt, context, model=selected_model)
+        raw = await self._call_ollama(
+            system_prompt,
+            context,
+            model=selected_model,
+            request_timeout_seconds=35.0,
+            num_predict=160,
+        )
 
         # Parse output (tool-call envelope or plain assistant text)
         tool_name = "none"
@@ -1188,27 +1295,55 @@ class ChatAgentService:
         symbol = self._extract_symbol(msg)
         timeframe = self._extract_timeframe(msg)
 
-        if any(w in msg for w in ["price", "cost", "quote", "worth"]):
+        educational_markers = [
+            "educational question",
+            "not a buy/sell signal",
+            "not buy",
+            "not sell",
+            "beginner-friendly",
+            "step by step",
+            "step-by-step",
+            "checklist",
+            "overfitting",
+            "look-ahead bias",
+            "before going live",
+            "backtesting",
+            "how it works",
+        ]
+        if any(marker in msg for marker in educational_markers):
+            return "explain", {"symbol": symbol, "timeframe": timeframe}
+
+        if any(w in msg for w in ["price", "cost", "quote", "worth", "spot", "last price"]):
             return "get_price", {"symbol": symbol}
         
-        if any(w in msg for w in ["buy", "purchase", "long"]):
+        if any(w in msg for w in ["buy", "purchase", "long", "entry", "open position"]):
+            if not (
+                re.match(r"^(please\s+)?(buy|purchase|long)\b", msg)
+                or any(p in msg for p in ["place order", "execute", "market buy", "open position"])
+            ):
+                return "explain", {"symbol": symbol, "timeframe": timeframe}
             amt = self._extract_amount(msg)
             return "buy", {"symbol": symbol, "amount": amt}
             
-        if any(w in msg for w in ["sell", "dump", "short"]):
+        if any(w in msg for w in ["sell", "dump", "short", "exit", "close position", "take profit"]):
+            if not (
+                re.match(r"^(please\s+)?(sell|dump|short)\b", msg)
+                or any(p in msg for p in ["place order", "execute", "market sell", "close position"])
+            ):
+                return "explain", {"symbol": symbol, "timeframe": timeframe}
             amt = self._extract_amount(msg)
             return "sell", {"symbol": symbol, "amount": amt}
             
-        if any(w in msg for w in ["portfolio", "holdings", "wallet", "balance"]):
+        if any(w in msg for w in ["portfolio", "holdings", "wallet", "balance", "allocation", "exposure"]):
             return "portfolio", {}
             
-        if any(w in msg for w in ["predict", "forecast", "direction"]):
+        if any(w in msg for w in ["predict", "forecast", "direction", "signal", "next move", "probability"]):
             return "predict", {"symbol": symbol, "timeframe": timeframe}
             
-        if any(w in msg for w in ["risk", "safe", "danger"]):
+        if any(w in msg for w in ["risk", "safe", "danger", "drawdown", "stop loss", "position size", "volatility", "leverage"]):
             return "risk", {"symbol": symbol, "timeframe": timeframe}
 
-        if any(w in msg for w in ["explain", "analysis", "why"]):
+        if any(w in msg for w in ["explain", "analysis", "why", "trend", "support", "resistance", "rsi", "macd", "ema", "bollinger", "strategy"]):
             return "explain", {"symbol": symbol, "timeframe": timeframe}
 
         return "none", {}
@@ -1217,14 +1352,15 @@ class ChatAgentService:
         """Templates for local response."""
         if tool_name == "none":
             return (
-                "🤖 **Local Mode**\n"
-                "AI brain (Ollama) is currently offline. I'm using keyword-based commands!\n\n"
+                "🤖 **Local Trading Mode**\n"
+                "I can still answer core trading requests using local tools.\n\n"
                 "Try:\n"
-                "• \"Price HBAR\"\n"
-                "• \"Buy 100 HBAR\"\n"
-                "• \"Predict HBAR\"\n"
-                "• \"Show portfolio\"\n\n"
-                "💡 **Tip**: Start Ollama with `ollama serve` to enable full AI chat!"
+                "• \"Price SOL\"\n"
+                "• \"Predict BTC 4h\"\n"
+                "• \"Risk for ETH 1d\"\n"
+                "• \"Explain HBAR trend\"\n"
+                "• \"Show portfolio allocation\"\n\n"
+                "💡 Tip: start `ollama serve` for richer conversational answers."
             )
         
         if output and output.get("error"):
@@ -1242,18 +1378,20 @@ class ChatAgentService:
         intent: UserIntent | None = None,
     ) -> Any:
         try:
-            sym = (args.get("symbol", "HBAR/USDT") or "HBAR/USDT").upper().strip()
+            sym = (args.get("symbol", DEFAULT_SYMBOL) or DEFAULT_SYMBOL).upper().strip()
             if "/" not in sym:
                 sym = f"{sym}/USDT"
-            if sym not in {"HBAR/USDT", "BTC/USDT", "ETH/USDT"}:
+            if sym not in SUPPORTED_SYMBOL_SET:
+                allowed = ", ".join(SUPPORTED_SYMBOLS[:8])
                 return {
                     "error": f"Symbol not supported: {sym}",
-                    "suggestion": "Try HBAR/USDT, BTC/USDT, or ETH/USDT",
+                    "suggestion": f"Try one of: {allowed}",
                 }
 
-            tf = (args.get("timeframe", "1h") or "1h").lower().strip()
-            if tf not in {"1h", "4h", "1d"}:
-                return {"error": f"Invalid timeframe: {tf}", "suggestion": "Use 1h, 4h, or 1d"}
+            tf = (args.get("timeframe", DEFAULT_TIMEFRAME) or DEFAULT_TIMEFRAME).lower().strip()
+            if tf not in SUPPORTED_TIMEFRAME_SET:
+                allowed_tf = ", ".join(SUPPORTED_TIMEFRAMES)
+                return {"error": f"Invalid timeframe: {tf}", "suggestion": f"Use: {allowed_tf}"}
 
             if not self._is_tool_allowed_for_intent(name, intent):
                 return {
@@ -1319,22 +1457,81 @@ class ChatAgentService:
 
     @staticmethod
     def _extract_symbol(msg: str) -> str:
-        # Simple heuristic or regex
-        match = re.search(r'\b([a-zA-Z]{3,5})\b', msg.upper())
-        if match and match.group(1) not in ["BUY", "SELL", "WHAT", "HOW", "PRICE", "SHOW"]:
-            return f"{match.group(1)}/USDT"
-        return "HBAR/USDT"
+        upper_msg = (msg or "").upper()
+        pair_match = re.search(r'\b([A-Z0-9]{2,10}/[A-Z0-9]{2,10})\b', upper_msg)
+        if pair_match:
+            candidate = pair_match.group(1)
+            if candidate in SUPPORTED_SYMBOL_SET:
+                return candidate
+
+        normalized = (msg or "").lower()
+        for phrase, ticker in SYMBOL_ALIASES.items():
+            normalized = normalized.replace(phrase, ticker)
+        tokens = re.findall(r"\b[A-Z]{2,10}\b", normalized.upper())
+
+        blocked = {
+            "BUY", "SELL", "WHAT", "HOW", "PRICE", "SHOW", "LONG", "SHORT",
+            "RISK", "SAFE", "PREDICT", "FORECAST", "PORTFOLIO", "ANALYSIS", "TREND",
+        }
+        for token in tokens:
+            if token in blocked:
+                continue
+            if token in SUPPORTED_BASE_ASSETS:
+                candidate = f"{token}/USDT"
+                if candidate in SUPPORTED_SYMBOL_SET:
+                    return candidate
+        return DEFAULT_SYMBOL
 
     @staticmethod
     def _extract_timeframe(msg: str) -> str:
-        if "4h" in msg: return "4h"
-        if "1d" in msg: return "1d"
-        return "1h"
+        normalized = (msg or "").lower()
+        if any(k in normalized for k in ["4h", "240m", "4 hour", "4-hour"]):
+            return "4h" if "4h" in SUPPORTED_TIMEFRAME_SET else DEFAULT_TIMEFRAME
+        if any(k in normalized for k in ["1d", "daily", "24h", "1 day", "day"]):
+            return "1d" if "1d" in SUPPORTED_TIMEFRAME_SET else DEFAULT_TIMEFRAME
+        return "1h" if "1h" in SUPPORTED_TIMEFRAME_SET else DEFAULT_TIMEFRAME
 
     @staticmethod
     def _extract_amount(msg: str) -> float:
         match = re.search(r'\b(\d+(\.\d+)?)\b', msg)
         return float(match.group(1)) if match else 0.0
+
+    @staticmethod
+    def _preferred_tool_for_message(intent: UserIntent, message: str) -> str | None:
+        msg = (message or "").lower()
+        indicator_keywords = (
+            "rsi", "macd", "bollinger", "support", "resistance", "ema", "sma", "trend analysis", "momentum"
+        )
+
+        overview_phrasing = (
+            "market overview", "clear market overview", "big picture", "overall view",
+            "summarize", "summary", "synthesize", "educational question"
+        )
+        if any(p in msg for p in overview_phrasing):
+            return None
+
+        # Educational questions should always go through Ollama for explanation,
+        # never be short-circuited to a data tool like predict/risk.
+        educational_phrasing = ("what is", "what are", "how does", "how do", "explain", "tell me about", "define", "meaning of")
+        if intent == UserIntent.EDUCATION or any(p in msg for p in educational_phrasing):
+            # Only route to 'explain' tool if asking about a specific indicator
+            if any(k in msg for k in indicator_keywords):
+                return "explain"
+            # Otherwise let Ollama answer the educational question directly
+            return None
+
+        # Use word-boundary matching to avoid substring false positives
+        # e.g. "prediction strategy" should not match "predict" action
+        predict_keywords = (r"\bpredict\b", r"\bforecast\b", r"\bprojection\b", r"\bnext move\b", r"\bsignal\b")
+        risk_keywords = (r"\brisk\b", r"\bsafe\b", r"\bdanger\b", r"\bleverage\b", r"\bstop loss\b", r"\bdrawdown\b", r"\bvolatility\b", r"\bposition size\b")
+
+        if any(re.search(k, msg) for k in predict_keywords):
+            return "predict"
+        if intent == UserIntent.MARKET_ANALYSIS and any(k in msg for k in indicator_keywords):
+            return "explain"
+        if any(re.search(k, msg) for k in risk_keywords):
+            return "risk"
+        return None
 
     async def _build_context_with_memory(
         self,

@@ -2,8 +2,8 @@ import asyncio
 import json
 import logging
 import re
-from datetime import datetime
-from typing import Dict, List, Optional
+from datetime import date, datetime
+from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
@@ -70,6 +70,16 @@ def _parse_before(before: Optional[str]) -> datetime | None:
         raise HTTPException(status_code=400, detail="Invalid 'before' timestamp format") from exc
 
 
+def _json_default(value: Any) -> Any:
+    if isinstance(value, (datetime, date)):
+        return value.isoformat()
+    return str(value)
+
+
+def _to_ndjson(payload: Dict[str, Any]) -> str:
+    return json.dumps(payload, default=_json_default) + "\n"
+
+
 def _get_agent_service(request: Request) -> ChatAgentService:
     container = getattr(request.app.state, "service_container", service_container)
     if not container.is_initialized():
@@ -127,7 +137,7 @@ async def chat_stream(
         final_response = ""
         final_session_id = request.session_id
 
-        yield json.dumps({"type": "typing", "intent": "processing"}) + "\n"
+        yield _to_ndjson({"type": "typing", "intent": "processing"})
 
         try:
             async for event in agent.process_message_stream(
@@ -144,21 +154,21 @@ async def chat_stream(
                     asyncio.ensure_future(
                         _emit_followups_background(agent, request.message, final_response)
                     )
-                    yield json.dumps({"type": "suggestions", "suggestions": []}) + "\n"
-                    yield json.dumps(
+                    yield _to_ndjson({"type": "suggestions", "suggestions": []})
+                    yield _to_ndjson(
                         {
                             "type": "done",
                             "session_id": final_session_id,
                             "response": final_response,
                         }
-                    ) + "\n"
+                    )
                     continue
 
-                yield json.dumps(event) + "\n"
+                yield _to_ndjson(event)
         except asyncio.CancelledError:
             raise
         except Exception as exc:
-            yield json.dumps({"type": "error", "message": str(exc)}) + "\n"
+            yield _to_ndjson({"type": "error", "message": str(exc)})
 
     return StreamingResponse(generate(), media_type="application/x-ndjson")
 

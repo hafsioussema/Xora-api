@@ -15,6 +15,8 @@ import re
 from datetime import datetime, timezone
 from typing import Any, Dict, Tuple
 
+from app.config import settings
+from app.services.function_calling import SUPPORTED_SYMBOLS, SUPPORTED_TIMEFRAMES
 from app.services.intent_classifier import UserIntent
 
 logger = logging.getLogger(__name__)
@@ -25,10 +27,25 @@ DETERMINISTIC_INTENTS = {
     UserIntent.TRADE_EXECUTION,
     UserIntent.PORTFOLIO_CHECK,
     UserIntent.RISK_CHECK,
+    UserIntent.MARKET_ANALYSIS,
 }
 
 # Greeting patterns
 GREETING_TOKENS = {"hi", "hello", "hey", "yo", "bonjour", "salut", "sup", "hola"}
+FRENCH_GREETING_TOKENS = {"bonjour", "salut", "coucou", "bonsoir"}
+SYMBOL_ALIASES = {
+    "BITCOIN": "BTC",
+    "ETHEREUM": "ETH",
+    "SOLANA": "SOL",
+    "RIPPLE": "XRP",
+    "HEDERA": "HBAR",
+}
+
+SUPPORTED_SYMBOL_SET = {s.upper() for s in SUPPORTED_SYMBOLS}
+SUPPORTED_BASE_ASSETS = {s.split("/")[0] for s in SUPPORTED_SYMBOL_SET}
+DEFAULT_SYMBOL = "HBAR/USDT" if "HBAR/USDT" in SUPPORTED_SYMBOL_SET else next(iter(SUPPORTED_SYMBOL_SET), "HBAR/USDT")
+SUPPORTED_TF_SET = {t.lower() for t in SUPPORTED_TIMEFRAMES}
+DEFAULT_TIMEFRAME = "1h" if "1h" in SUPPORTED_TF_SET else next(iter(SUPPORTED_TF_SET), "1h")
 
 # Intent-to-tool mapping for deterministic routing
 INTENT_TOOL_MAP: Dict[UserIntent, str | None] = {
@@ -50,6 +67,19 @@ class DeterministicResponder:
         """Check if this intent can be handled without LLM."""
         if intent == UserIntent.SMALL_TALK:
             return DeterministicResponder._is_simple_greeting(message)
+        if intent == UserIntent.TRADE_EXECUTION:
+            return _looks_like_explicit_trade_command(message)
+        if intent == UserIntent.MARKET_ANALYSIS:
+            msg = (message or "").lower()
+            if _is_overview_synthesis_request(msg):
+                return False
+            return any(
+                w in msg
+                for w in [
+                    "price", "quote", "predict", "forecast", "trend", "analysis",
+                    "risk", "volatility", "support", "resistance",
+                ]
+            )
         return intent in DETERMINISTIC_INTENTS
 
     @staticmethod
@@ -73,6 +103,8 @@ class DeterministicResponder:
 
         # Trade execution — detect buy/sell from keywords
         if intent == UserIntent.TRADE_EXECUTION:
+            if _is_non_execution_trade_context(msg):
+                return "none", {}
             symbol = _extract_symbol(msg)
             if any(w in msg for w in ["buy", "purchase", "long"]):
                 amount = _extract_amount(msg)
@@ -93,6 +125,18 @@ class DeterministicResponder:
             timeframe = _extract_timeframe(msg)
             return "risk", {"symbol": symbol, "timeframe": timeframe}
 
+        if intent == UserIntent.MARKET_ANALYSIS:
+            symbol = _extract_symbol(msg)
+            timeframe = _extract_timeframe(msg)
+            if any(w in msg for w in ["predict", "forecast", "projection", "signal", "next move"]):
+                return "predict", {"symbol": symbol, "timeframe": timeframe}
+            if any(w in msg for w in ["risk", "volatile", "volatility", "drawdown", "safe", "leverage", "stop loss", "position size"]):
+                return "risk", {"symbol": symbol, "timeframe": timeframe}
+            if any(w in msg for w in ["analysis", "trend", "support", "resistance", "momentum", "why"]):
+                return "explain", {"symbol": symbol, "timeframe": timeframe}
+            if any(w in msg for w in ["price", "quote", "worth", "how much"]):
+                return "get_price", {"symbol": symbol}
+
         # Price queries (detected by keywords)
         if any(w in msg for w in ["price", "cost", "quote", "worth", "how much"]):
             symbol = _extract_symbol(msg)
@@ -101,10 +145,23 @@ class DeterministicResponder:
         return "none", {}
 
     @staticmethod
-    def format_greeting() -> Dict[str, Any]:
+    def format_greeting(message: str = "") -> Dict[str, Any]:
         """Return an instant greeting response."""
+        language = _detect_language(message)
+        assistant_name = settings.trading_assistant_name
+        if language == "fr":
+            greeting = (
+                f"Bonjour ! Je suis {assistant_name}, votre assistant de trading. "
+                "Je peux vous aider avec les prix, les prédictions et le risque."
+            )
+        else:
+            greeting = (
+                f"Hello! I am {assistant_name}, your trading assistant. "
+                "I can help with prices, predictions, and risk."
+            )
+
         return {
-            "response": "👋 Hey! I'm MarketMind, your HBAR trading assistant. Ask me about prices, predictions, or risk! 🚀",
+            "response": greeting,
             "tool": "none",
             "tool_output": None,
             "thought": "Deterministic greeting",
@@ -159,21 +216,52 @@ class DeterministicResponder:
         }
 
 
+def _detect_language(message: str) -> str:
+    normalized = re.sub(r"[^a-z0-9àâçéèêëîïôûùüÿñæœ ]+", " ", (message or "").lower())
+    tokens = [t for t in normalized.split() if t]
+    if any(token in FRENCH_GREETING_TOKENS for token in tokens):
+        return "fr"
+    if any(ch in normalized for ch in ["é", "è", "à", "ù", "ç"]):
+        return "fr"
+    return "en"
+
+
 # ── Helpers (extracted from ChatAgentService for reuse) ────
 
 def _extract_symbol(msg: str) -> str:
-    match = re.search(r"\b([a-zA-Z]{3,5})\b", msg.upper())
-    if match and match.group(1) not in {"BUY", "SELL", "WHAT", "HOW", "PRICE", "SHOW", "LONG", "SHORT", "DUMP", "RISK", "SAFE"}:
-        return f"{match.group(1)}/USDT"
-    return "HBAR/USDT"
+    upper_msg = (msg or "").upper()
+    pair_match = re.search(r"\b([A-Z0-9]{2,10}/[A-Z0-9]{2,10})\b", upper_msg)
+    if pair_match:
+        pair = pair_match.group(1)
+        if pair in SUPPORTED_SYMBOL_SET:
+            return pair
+
+    normalized = re.sub(r"[^A-Z0-9 ]+", " ", upper_msg)
+    for alias, ticker in SYMBOL_ALIASES.items():
+        normalized = normalized.replace(alias, ticker)
+
+    tokens = [t for t in normalized.split() if t]
+    blocked = {
+        "BUY", "SELL", "WHAT", "HOW", "PRICE", "SHOW", "LONG", "SHORT", "DUMP",
+        "RISK", "SAFE", "PREDICT", "FORECAST", "ANALYSIS", "TREND", "PORTFOLIO",
+    }
+    for token in tokens:
+        if token in blocked:
+            continue
+        if token in SUPPORTED_BASE_ASSETS:
+            candidate = f"{token}/USDT"
+            if candidate in SUPPORTED_SYMBOL_SET:
+                return candidate
+    return DEFAULT_SYMBOL
 
 
 def _extract_timeframe(msg: str) -> str:
-    if "4h" in msg:
-        return "4h"
-    if "1d" in msg or "daily" in msg:
-        return "1d"
-    return "1h"
+    normalized = (msg or "").lower()
+    if any(k in normalized for k in ["4h", "240m", "4 hour", "4-hour"]):
+        return "4h" if "4h" in SUPPORTED_TF_SET else DEFAULT_TIMEFRAME
+    if any(k in normalized for k in ["1d", "daily", "24h", "1 day", "day"]):
+        return "1d" if "1d" in SUPPORTED_TF_SET else DEFAULT_TIMEFRAME
+    return "1h" if "1h" in SUPPORTED_TF_SET else DEFAULT_TIMEFRAME
 
 
 def _extract_amount(msg: str) -> float:
@@ -226,3 +314,59 @@ def _format_tool_output(tool_name: str, output: dict) -> str:
         return f"📊 **Market Analysis**\n\n{narrative}"
 
     return "✅ Command completed."
+
+
+def _is_non_execution_trade_context(message: str) -> bool:
+    msg = (message or "").lower()
+    non_exec_markers = [
+        "educational question",
+        "not a buy/sell signal",
+        "not buy",
+        "not sell",
+        "no buy/sell",
+        "beginner-friendly",
+        "step by step",
+        "step-by-step",
+        "checklist",
+        "overfitting",
+        "look-ahead bias",
+        "look ahead bias",
+        "before going live",
+    ]
+    return any(marker in msg for marker in non_exec_markers)
+
+
+def _looks_like_explicit_trade_command(message: str) -> bool:
+    msg = (message or "").lower().strip()
+    if not msg or _is_non_execution_trade_context(msg):
+        return False
+
+    has_trade_word = any(w in msg for w in ["buy", "sell", "long", "short", "purchase", "dump"])
+    if not has_trade_word:
+        return False
+
+    return (
+        bool(re.match(r"^(please\s+)?(buy|sell|long|short|purchase)\b", msg))
+        or any(p in msg for p in ["place order", "execute", "open position", "close position", "market buy", "market sell"])
+    )
+
+
+def _is_overview_synthesis_request(message: str) -> bool:
+    msg = (message or "").lower()
+    overview_phrases = [
+        "market overview",
+        "clear market overview",
+        "big picture",
+        "overall view",
+        "summarize",
+        "summary",
+        "synthesize",
+        "educational question",
+    ]
+    if any(p in msg for p in overview_phrases):
+        return True
+
+    has_context_signals = sum(
+        1 for marker in ["price", "prediction", "confidence", "risk", "score"] if marker in msg
+    )
+    return has_context_signals >= 3 and ("overview" in msg or "explain" in msg)

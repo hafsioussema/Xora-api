@@ -44,7 +44,9 @@ class ExternalServiceException(AppException):
     """External service error (502)."""
 
     def __init__(self, service: str, detail: str = ""):
-        msg = f"External service '{service}' error"
-        if detail:
-            msg += f": {detail}"
-        super().__init__(message=msg, status_code=502)
+        self.service = service
+        self.detail = detail
+        super().__init__(
+            message="External dependency temporarily unavailable. Please retry shortly.",
+            status_code=502,
+        )

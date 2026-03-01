@@ -355,6 +355,38 @@
                     "Menu restaurant",
                     "Guide utilisateur"
                 ]
+            },
+            {
+                "id": "telegram-rag-agent",
+                "name": "RAG Agent (Knowledge Base)",
+                "description": "Assistant AI qui répond à partir de vos documents (Gemini + Pinecone)",
+                "file": "telegram/rag-agent.json",
+                "icon": "📚",
+                "category": "AI",
+                "difficulty": "medium",
+                "estimatedSetupTime": "10 min",
+                "supportsKnowledgeBase": true,
+                "variables": {
+                    "BOT_NAME": "required",
+                    "BOT_TOKEN": "required",
+                    "WEBHOOK_ID": "auto",
+                    "TELEGRAM_CREDENTIAL_ID": "auto",
+                    "GEMINI_CREDENTIAL_ID": "auto",
+                    "PINECONE_CREDENTIAL_ID": "auto",
+                    "PINECONE_INDEX": "auto",
+                    "PINECONE_NAMESPACE": "auto"
+                },
+                "configFields": [],
+                "integrations": [
+                    "Gemini",
+                    "Pinecone",
+                    "Telegram"
+                ],
+                "useCases": [
+                    "Support client sur documents PDF/Doc",
+                    "Assistant interne d'entreprise",
+                    "Recherche dans base documentaire"
+                ]
             }
         ],
         "whatsapp": [
@@ -727,6 +759,41 @@
                     "Menu restaurant",
                     "Guide utilisateur"
                 ]
+            },
+            {
+                "id": "whatsapp-rag-agent",
+                "name": "RAG Agent (Knowledge Base)",
+                "description": "Assistant WhatsApp qui répond à partir de vos documents (Gemini + Pinecone)",
+                "file": "whatsapp/rag-agent.json",
+                "icon": "📚",
+                "category": "AI",
+                "difficulty": "medium",
+                "estimatedSetupTime": "10 min",
+                "supportsKnowledgeBase": true,
+                "variables": {
+                    "BOT_NAME": "required",
+                    "TWILIO_ACCOUNT_SID": "required",
+                    "TWILIO_AUTH_TOKEN": "required",
+                    "WHATSAPP_NUMBER": "required",
+                    "WEBHOOK_ID": "auto",
+                    "TWILIO_CREDENTIAL_ID": "auto",
+                    "GEMINI_CREDENTIAL_ID": "auto",
+                    "PINECONE_CREDENTIAL_ID": "auto",
+                    "PINECONE_INDEX": "auto",
+                    "PINECONE_NAMESPACE": "auto"
+                },
+                "configFields": [],
+                "integrations": [
+                    "Gemini",
+                    "Pinecone",
+                    "WhatsApp",
+                    "Twilio"
+                ],
+                "useCases": [
+                    "Support client sur documents PDF/Doc",
+                    "Assistant interne d'entreprise",
+                    "Recherche dans base documentaire"
+                ]
             }
         ],
         "discord": [
@@ -1085,6 +1152,39 @@
                     "Business info (prices, contact, hours)",
                     "Menu display",
                     "User guide"
+                ]
+            },
+            {
+                "id": "discord-rag-agent",
+                "name": "RAG Agent (Knowledge Base)",
+                "description": "Assistant Discord qui répond à partir de vos documents (Gemini + Pinecone)",
+                "file": "discord/rag-agent.json",
+                "icon": "📚",
+                "category": "AI",
+                "difficulty": "medium",
+                "estimatedSetupTime": "10 min",
+                "supportsKnowledgeBase": true,
+                "variables": {
+                    "BOT_NAME": "required",
+                    "BOT_TOKEN": "required",
+                    "APPLICATION_ID": "required",
+                    "WEBHOOK_ID": "auto",
+                    "DISCORD_CREDENTIAL_ID": "auto",
+                    "GEMINI_CREDENTIAL_ID": "auto",
+                    "PINECONE_CREDENTIAL_ID": "auto",
+                    "PINECONE_INDEX": "auto",
+                    "PINECONE_NAMESPACE": "auto"
+                },
+                "configFields": [],
+                "integrations": [
+                    "Gemini",
+                    "Pinecone",
+                    "Discord"
+                ],
+                "useCases": [
+                    "Support client sur documents PDF/Doc",
+                    "Assistant interne d'entreprise",
+                    "Recherche dans base documentaire"
                 ]
             }
         ]

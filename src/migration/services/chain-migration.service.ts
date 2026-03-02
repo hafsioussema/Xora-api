@@ -293,6 +293,8 @@ ${this.getTargetLibraryHints(target)}
 8. Handle chain-specific patterns:
 ${this.getChainSpecificPatterns(source, target)}
 9. Output ONLY the code, no markdown fences, no explanations before/after
+10. CRITICAL: Define exactly ONE constructor. Never duplicate constructors. Merge all initialization logic into a single constructor
+11. CRITICAL: The output MUST compile without errors. Do NOT use "new mapping(...)" — mappings are auto-initialized in Solidity
 
 CRITICAL: The output must be valid, deployable ${target.language} code for ${target.displayName}.`;
   }
@@ -406,8 +408,10 @@ CRITICAL: The output must be valid, deployable ${target.language} code for ${tar
 
   private async translateWithGemini(systemPrompt: string, userPrompt: string): Promise<string> {
     const model = this.genAI.getGenerativeModel({
-      model: 'gemini-2.5-flash',
-      generationConfig: { temperature: 0.1, topP: 0.95, topK: 40, maxOutputTokens: 16384 },
+      model: 'gemini-2.5-flash-lite',
+      generationConfig: {
+        temperature: 0.1, topP: 0.95, topK: 40, maxOutputTokens: 16384,
+      },
     });
 
     const maxRetries = 3;
@@ -417,7 +421,13 @@ CRITICAL: The output must be valid, deployable ${target.language} code for ${tar
           { text: systemPrompt },
           { text: userPrompt },
         ]);
-        const content = result.response.candidates?.[0]?.content?.parts?.[0]?.text;
+        // gemini-2.5-pro returns thinking parts first — skip them
+        const parts = result.response.candidates?.[0]?.content?.parts || [];
+        const content = parts
+          .filter((p: any) => !p.thought)
+          .map((p: any) => p.text || '')
+          .join('')
+          .trim();
         if (!content) throw new Error('No response from Gemini');
         return content;
       } catch (error: any) {

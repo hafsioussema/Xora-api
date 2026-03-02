@@ -369,6 +369,7 @@ RULES:
 12. The returned editedCode MUST contain ALL contract functions, state variables, events, and modifiers from the original. NEVER return a truncated, partial, or mostly-empty contract.
 13. NEVER replace code lines with empty lines or comments like "// ... rest of code". Every single function body must be fully present.
 14. CRITICAL: NEVER use template placeholders like {{tokenName}}, {{tokenSymbol}}, {{variable}}, etc. Always use concrete, real identifiers. If the original code has a contract name, keep it exactly as-is.
+15. NEVER use string.length — Solidity strings do NOT have a .length member. To get string length use bytes(myString).length instead.
 
 Return your response in this EXACT JSON format:
 {
@@ -624,15 +625,20 @@ Return ONLY valid JSON. No markdown, no extra text.`;
 
     const genAI = new GoogleGenerativeAI(apiKey);
     const model = genAI.getGenerativeModel({
-      model: 'gemini-2.5-flash',
-      generationConfig: { responseMimeType: 'application/json' },
+      model: 'gemini-2.5-flash-lite',
+      generationConfig: {
+        responseMimeType: 'application/json',
+        maxOutputTokens: 16384,
+      },
     });
 
     const MAX_RETRIES = 3;
     for (let attempt = 1; attempt <= MAX_RETRIES; attempt++) {
       try {
         const result = await model.generateContent(prompt);
-        const text = result.response.text();
+        // gemini-2.5-pro may include thinking parts — skip them
+        const parts = result.response.candidates?.[0]?.content?.parts || [];
+        const text = parts.filter((p: any) => !p.thought).map((p: any) => p.text || '').join('').trim() || result.response.text();
         return this.parseEditResponse(text);
       } catch (err: any) {
         const msg = err?.message || '';

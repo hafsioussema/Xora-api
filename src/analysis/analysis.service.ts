@@ -83,10 +83,10 @@ Respond ONLY with valid JSON matching this structure.`;
         if (this.genAI) {
             // Use Gemini SDK (same path as code generation — reliable)
             const model = this.genAI.getGenerativeModel({
-                model: 'gemini-2.5-flash',
+                model: 'gemini-2.5-flash-lite',
                 generationConfig: {
                     temperature: 0.3,
-                    maxOutputTokens: 1024,
+                    maxOutputTokens: 4096,
                     responseMimeType: 'application/json',
                 } as any,
             });
@@ -96,7 +96,13 @@ Respond ONLY with valid JSON matching this structure.`;
                 { text: `User prompt: "${prompt}"` },
             ]);
 
-            const text = response.response.candidates?.[0]?.content?.parts?.[0]?.text || '';
+            // gemini-2.5-pro returns thinking parts first — skip them
+            const parts = response.response.candidates?.[0]?.content?.parts || [];
+            const text = parts
+                .filter((p: any) => !p.thought)
+                .map((p: any) => p.text || '')
+                .join('')
+                .trim();
 
             if (!text) {
                 throw new Error('Empty response from Gemini');

@@ -69,10 +69,10 @@ export class SecurityAuditService {
       } else {
         this.genAI = new GoogleGenerativeAI(apiKey);
         this.model = this.genAI.getGenerativeModel({
-          model: 'gemini-2.5-flash',
+          model: 'gemini-2.5-flash-lite',
           generationConfig: {
             responseMimeType: 'application/json',
-            temperature: 0,       // deterministic — same code always gives same result
+            temperature: 0,
             topP: 1,
             topK: 1,
           },
@@ -354,8 +354,9 @@ Return ONLY valid JSON:
     for (let attempt = 1; attempt <= retries; attempt++) {
       try {
         const result = await this.model.generateContent(prompt);
-        const response = result.response;
-        const text = response.text();
+        // gemini-2.5-pro may include thinking parts — skip them
+        const parts = result.response.candidates?.[0]?.content?.parts || [];
+        const text = parts.filter((p: any) => !p.thought).map((p: any) => p.text || '').join('').trim() || result.response.text();
         if (!text) throw new Error('Empty response from Gemini');
         return JSON.parse(text);
       } catch (err: any) {

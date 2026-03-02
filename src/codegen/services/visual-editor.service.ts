@@ -482,6 +482,29 @@ Return ONLY valid JSON. No markdown, no extra text.`;
   }
 
   /**
+   * AI-assisted batch vulnerability fix
+   * Takes code + array of vulnerabilities → returns code with ALL fixes applied in one pass
+   */
+  async aiBatchFix(
+    code: string,
+    vulnerabilities: { title: string; description: string; recommendation: string; lineNumbers?: number[] }[],
+  ): Promise<EditResult> {
+    const vulnList = vulnerabilities
+      .map((v, i) => {
+        const lines = v.lineNumbers?.length ? ` (lines ${v.lineNumbers.join(', ')})` : '';
+        return `${i + 1}. [${v.title}]${lines}: ${v.description}\n   Fix: ${v.recommendation}`;
+      })
+      .join('\n');
+
+    const instruction = `Fix ALL of the following ${vulnerabilities.length} security vulnerabilities in one pass:\n${vulnList}`;
+
+    return this.aiEdit({
+      code,
+      instruction,
+    });
+  }
+
+  /**
    * Quick compile check — validates code without full generation
    */
   async compileCheck(code: string): Promise<{

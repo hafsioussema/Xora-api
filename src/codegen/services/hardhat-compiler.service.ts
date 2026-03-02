@@ -119,6 +119,10 @@ export class HardhatCompilerService {
         this.logger.log(`🧹 Cleaned contracts directory for fresh compilation`);
       }
 
+      // Fix common LLM Solidity mistakes (NatSpec, type typos, SPDX, _updateDecimals, etc.)
+      // Run sanitize FIRST so SPDX + _updateDecimals are fixed before any other transforms
+      solidityCode = this.sanitizeSolidityCode(solidityCode);
+
       // Remap OZ v5 import paths to v4 equivalents (AI may generate either)
       solidityCode = this.remapOpenZeppelinImports(solidityCode);
 
@@ -127,9 +131,6 @@ export class HardhatCompilerService {
 
       // Fix Java/C++ style for-each loops that AI sometimes generates
       solidityCode = this.fixForEachLoops(solidityCode);
-
-      // Fix common LLM Solidity mistakes (NatSpec, type typos, etc.)
-      solidityCode = this.sanitizeSolidityCode(solidityCode);
 
       // Write contract file
       fs.writeFileSync(contractPath, solidityCode);
@@ -223,26 +224,34 @@ export class HardhatCompilerService {
       // Check for artifacts
       const artifactsDir = path.join(this.workDir, 'artifacts', 'contracts', `${contractName}.sol`);
       if (fs.existsSync(artifactsDir)) {
-        const jsonFiles = fs.readdirSync(artifactsDir).filter((f) => f.endsWith('.json'));
+        const jsonFiles = fs.readdirSync(artifactsDir).filter((f) => f.endsWith('.json') && !f.endsWith('.dbg.json'));
         hasArtifact = jsonFiles.length > 0;
         if (hasArtifact) {
-          const artifactPath = path.join(artifactsDir, `${contractName}.json`);
-          if (fs.existsSync(artifactPath)) {
+          // Try primary contract name first, then scan all artifacts for one with deployable bytecode
+          const tryOrder = [
+            `${contractName}.json`,
+            ...jsonFiles.filter(f => f !== `${contractName}.json`),
+          ];
+          for (const jsonFile of tryOrder) {
+            const artifactPath = path.join(artifactsDir, jsonFile);
+            if (!fs.existsSync(artifactPath)) continue;
             const artifact = JSON.parse(fs.readFileSync(artifactPath, 'utf-8'));
             const hBytecode = artifact.bytecode || '';
             if (!hBytecode || hBytecode.replace(/^0x/, '').length < 2) {
-              this.logger.warn(`⚠️ Hardhat artifact found but bytecode is empty (abstract contract or interface?) — falling through to solc-js`);
-            } else {
-              this.logger.log(`✅ Hardhat compiled successfully — bytecode ${hBytecode.length} chars`);
-              return {
-                success: true,
-                code: solidityCode,
-                abi: JSON.stringify(artifact.abi, null, 2),
-                bytecode: hBytecode,
-                compileTime: Date.now() - startTime,
-              };
+              this.logger.warn(`⚠️ Artifact ${jsonFile} has empty bytecode (abstract/interface) — trying next...`);
+              continue;
             }
+            const foundName = jsonFile.replace('.json', '');
+            this.logger.log(`✅ Hardhat compiled successfully — using ${foundName}, bytecode ${hBytecode.length} chars`);
+            return {
+              success: true,
+              code: solidityCode,
+              abi: JSON.stringify(artifact.abi, null, 2),
+              bytecode: hBytecode,
+              compileTime: Date.now() - startTime,
+            };
           }
+          this.logger.warn(`⚠️ All ${jsonFiles.length} Hardhat artifacts have empty bytecode — falling through to solc-js`);
         }
       }
 
@@ -263,7 +272,7 @@ export class HardhatCompilerService {
           this.logger.warn(`⚠️ Failed to log Hardhat compile error: ${logErr.message}`);
         }
       }
-      // Install solc if needed
+      // Fallback to solc-js with import resolution
       try {
         const solc = require('solc');
         const source = fs.readFileSync(contractPath, 'utf8');
@@ -272,7 +281,22 @@ export class HardhatCompilerService {
           sources: { [`${contractName}.sol`]: { content: source } },
           settings: { outputSelection: { '*': { '*': ['abi', 'evm.bytecode', 'evm.deployedBytecode', 'metadata'] } } },
         };
-        const output = JSON.parse(solc.compile(JSON.stringify(input)));
+
+        // Import callback to resolve @openzeppelin and other node_modules imports
+        const findImports = (importPath: string) => {
+          const searchPaths = [
+            path.join(this.workDir, 'node_modules', importPath),
+            path.join(this.workDir, importPath),
+          ];
+          for (const p of searchPaths) {
+            if (fs.existsSync(p)) {
+              return { contents: fs.readFileSync(p, 'utf8') };
+            }
+          }
+          return { error: `File not found: ${importPath}` };
+        };
+
+        const output = JSON.parse(solc.compile(JSON.stringify(input), { import: findImports }));
         if (output.errors && output.errors.length) {
           const errors = output.errors.map((e: any) => ({
             file: e.sourceLocation?.file || contractName,
@@ -760,6 +784,38 @@ export default config;
    */
   private sanitizeSolidityCode(code: string): string {
     let result = code;
+
+    // 0a. Fix or add SPDX license identifier
+    if (!/SPDX-License-Identifier/i.test(result)) {
+      result = '// SPDX-License-Identifier: MIT\n' + result;
+      this.logger.log('🔧 Auto-prepended SPDX-License-Identifier: MIT');
+    } else {
+      // Normalize corrupted SPDX lines (e.g. "// SPDX-License-Identifier: MIT // [Migrated from Ethereum]")
+      result = result.replace(
+        /\/\/\s*SPDX-License-Identifier\s*:\s*([\w.\-]+)\s*\/\/.*/i,
+        '// SPDX-License-Identifier: $1',
+      );
+    }
+
+    // 0b. Fix hallucinated _updateDecimals(N) / _setupDecimals(N) — replace with decimals() override
+    // OZ v4 doesn't have these; correct approach is overriding decimals()
+    const decMatch = result.match(/_(?:update|setup)Decimals\s*\(\s*(\d+)\s*\)\s*;/);
+    if (decMatch) {
+      const decimalsVal = decMatch[1];
+      // Remove the bad call
+      result = result.replace(/_(?:update|setup)Decimals\s*\(\s*\d+\s*\)\s*;[^\n]*/, '');
+      // Check if a decimals() override already exists
+      if (!/function\s+decimals\s*\(/.test(result)) {
+        // Insert an override after the closing brace of the constructor
+        // Find the contract's closing area — append the override before the last }
+        const lastBrace = result.lastIndexOf('}');
+        if (lastBrace > 0) {
+          const override = `\n    function decimals() public view virtual override returns (uint8) {\n        return ${decimalsVal};\n    }\n`;
+          result = result.slice(0, lastBrace) + override + result.slice(lastBrace);
+          this.logger.log(`🔧 Replaced _updateDecimals(${decimalsVal}) with decimals() override`);
+        }
+      }
+    }
 
     // 1. Fix NatSpec @return tags that don't contain parameter names
     // Hardhat requires @return tags to name the return variable for multi-return functions.

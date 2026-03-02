@@ -148,6 +148,44 @@ export interface MigrationStats {
   confidenceScore: number; // 0-100
 }
 
+// ── Post-Migration Deployment ──
+export interface MigrationDeploymentInfo {
+  canDeployDirectly: boolean;
+  deploymentNetwork?: string; // e.g. 'ethereum-sepolia', 'hedera-testnet'
+  reason: string;
+  instructions: string[];
+  availableTestnets: { id: string; name: string; ecosystem: string }[];
+  requiredTools?: string[]; // CLI tools needed for non-EVM deployment
+  documentationUrl?: string;
+}
+
+export interface MigrationDeployRequest {
+  migrationId?: string;
+  migratedCode: string;
+  targetChain: BlockchainEcosystem;
+  abi?: string; // pre-compiled ABI (for EVM chains)
+  bytecode?: string; // pre-compiled bytecode (for EVM chains)
+  network?: string; // specific testnet to deploy to
+  privateKey?: string; // optional user key
+  constructorArgs?: any[];
+}
+
+export interface MigrationDeployResponse {
+  success: boolean;
+  deployed: boolean;
+  targetChain: BlockchainEcosystem;
+  deploymentInfo: MigrationDeploymentInfo;
+  // Present only if deployed === true
+  contractAddress?: string;
+  transactionHash?: string;
+  explorerUrl?: string;
+  network?: string;
+  // Present only if deployed === false (non-EVM or no compilation)
+  compilationRequired?: boolean;
+  deploymentGuide?: string;
+  error?: string;
+}
+
 // ── Chain Registry ──
 export const CHAIN_REGISTRY: Record<BlockchainEcosystem, ChainInfo> = {
   ethereum: {

@@ -20,10 +20,15 @@ import {
   MigrationWarning,
   ChainInfo,
   ChainDetectionResult,
+  MigrationDeploymentInfo,
+  MigrationDeployRequest,
+  MigrationDeployResponse,
   CHAIN_REGISTRY,
   isEVMCompatible,
 } from '../interfaces/migration.interface';
 import { ChainDetectorService } from './chain-detector.service';
+import { DeploymentService } from '../../deployment/deployment.service';
+import { HardhatCompilerService } from '../../codegen/services/hardhat-compiler.service';
 
 @Injectable()
 export class ChainMigrationService {
@@ -36,6 +41,8 @@ export class ChainMigrationService {
   constructor(
     private configService: ConfigService,
     private chainDetector: ChainDetectorService,
+    private deploymentService: DeploymentService,
+    private hardhatCompiler: HardhatCompilerService,
   ) {
     this.aiProvider = this.configService.get<string>('AI_PROVIDER', 'ollama') as any;
     this.ollamaUrl = this.configService.get<string>('OLLAMA_API_URL', 'http://localhost:11434');
@@ -293,7 +300,7 @@ CRITICAL: The output must be valid, deployable ${target.language} code for ${tar
   private getTargetLibraryHints(target: ChainInfo): string {
     const hints: Record<string, string> = {
       ethereum: '   - OpenZeppelin contracts (@openzeppelin/contracts)\n   - Hardhat/Foundry for compilation\n   - Solidity ^0.8.20',
-      hedera: '   - Hedera Token Service (HTS) precompile at 0x167\n   - HederaTokenService.sol / HederaResponseCodes.sol\n   - Use HTS for token operations instead of ERC patterns when possible\n   - Solidity ^0.8.20',
+      hedera: '   - OpenZeppelin contracts (@openzeppelin/contracts)\n   - Hedera supports standard EVM Solidity via JSON-RPC relay\n   - Use standard ERC-20/ERC-721 patterns (same as Ethereum)\n   - Do NOT use HTS precompiles or @hedera-hashgraph imports\n   - Solidity ^0.8.20',
       polygon: '   - OpenZeppelin contracts\n   - Polygon PoS bridge patterns\n   - Solidity ^0.8.20',
       bsc: '   - OpenZeppelin contracts\n   - BEP-20 standard\n   - Solidity ^0.8.20',
       avalanche: '   - OpenZeppelin contracts\n   - Avalanche Warp Messaging for cross-subnet\n   - Solidity ^0.8.20',
@@ -320,9 +327,10 @@ CRITICAL: The output must be valid, deployable ${target.language} code for ${tar
       patterns.push('   - Mostly syntactically identical; adjust token standard names');
       patterns.push('   - Map chain-specific precompiles or bridge contracts');
       if (target.ecosystem === 'hedera') {
-        patterns.push('   - Convert ERC-20/721 token operations to HTS precompile calls');
-        patterns.push('   - Add token association logic for receivers');
-        patterns.push('   - Use HederaTokenService for createFungibleToken/createNonFungibleToken');
+        patterns.push('   - Hedera supports standard EVM contracts via JSON-RPC relay (Hashio)');
+        patterns.push('   - Use standard OpenZeppelin ERC-20/ERC-721 contracts (same as Ethereum)');
+        patterns.push('   - Do NOT use HTS precompiles, @hedera-hashgraph imports, or HederaTokenService');
+        patterns.push('   - Deploy with ethers.js to https://testnet.hashio.io/api');
       }
       if (source.ecosystem === 'hedera') {
         patterns.push('   - Convert HTS precompile calls to standard ERC-20/721 patterns');
@@ -1101,6 +1109,415 @@ Output ONLY the test code.`;
 
 // TODO: Configure an AI provider (Gemini/Ollama/OpenAI) for actual migration.
 `;
+  }
+
+  // ══════════════════════════════════════════════════════════════════════════
+  // POST-MIGRATION DEPLOYMENT
+  // ══════════════════════════════════════════════════════════════════════════
+
+  /**
+   * Get deployment info for a target chain after migration.
+   * EVM chains can be deployed directly; non-EVM chains return CLI instructions.
+   */
+  getDeploymentInfo(targetChain: BlockchainEcosystem): MigrationDeploymentInfo {
+    const chain = CHAIN_REGISTRY[targetChain];
+    const isEVM = chain.vmType === 'EVM';
+
+    if (isEVM) {
+      // Primary testnets for the target chain, then all other EVM testnets
+      const primaryTestnets = this.getEVMTestnets(targetChain);
+      const allEVMChains = Object.keys(CHAIN_REGISTRY).filter(
+        (k) => CHAIN_REGISTRY[k as BlockchainEcosystem].vmType === 'EVM' && k !== targetChain,
+      ) as BlockchainEcosystem[];
+      const otherTestnets = allEVMChains.flatMap((c) => this.getEVMTestnets(c));
+      const allTestnets = [...primaryTestnets, ...otherTestnets];
+
+      return {
+        canDeployDirectly: true,
+        deploymentNetwork: primaryTestnets[0]?.id,
+        reason: `${chain.displayName} is EVM-compatible — can deploy directly via ethers.js. You can also deploy to any other EVM testnet.`,
+        instructions: [
+          `Compile the migrated Solidity code to get ABI + Bytecode`,
+          `Select a testnet from the dropdown (${chain.displayName} or any EVM chain)`,
+          `Deploy using the /migration/deploy endpoint`,
+          `Verify the contract on the chain explorer`,
+        ],
+        availableTestnets: allTestnets,
+        documentationUrl: this.getChainDocsUrl(targetChain),
+      };
+    }
+
+    // Non-EVM chain — provide CLI deployment instructions
+    return {
+      canDeployDirectly: false,
+      reason: `${chain.displayName} uses ${chain.vmType} VM — requires ${chain.language}-specific toolchain for deployment`,
+      instructions: this.getNonEVMDeployInstructions(targetChain),
+      availableTestnets: this.getNonEVMTestnets(targetChain),
+      requiredTools: this.getRequiredTools(targetChain),
+      documentationUrl: this.getChainDocsUrl(targetChain),
+    };
+  }
+
+  /**
+   * Deploy a migrated EVM contract to a testnet.
+   * For non-EVM chains, returns deployment guide instead.
+   */
+  async deployMigratedContract(request: MigrationDeployRequest): Promise<MigrationDeployResponse> {
+    const chain = CHAIN_REGISTRY[request.targetChain];
+    const deploymentInfo = this.getDeploymentInfo(request.targetChain);
+
+    this.logger.log(`🚀 Post-migration deploy request for ${chain.displayName}`);
+
+    // Non-EVM: return instructions
+    if (!deploymentInfo.canDeployDirectly) {
+      this.logger.log(`📋 ${chain.displayName} is non-EVM — returning deployment guide`);
+      return {
+        success: true,
+        deployed: false,
+        targetChain: request.targetChain,
+        deploymentInfo,
+        compilationRequired: true,
+        deploymentGuide: this.generateDeploymentGuide(request.targetChain, request.migratedCode),
+      };
+    }
+
+    // EVM chain — needs ABI + bytecode; auto-compile if missing
+    if (!request.abi || !request.bytecode) {
+      this.logger.log(`🔨 EVM chain but no ABI/bytecode — auto-compiling with solc...`);
+
+      try {
+        // Extract contract name from actual declarations (not comments)
+        // Use multiline ^ anchor so we only match lines starting with contract/abstract
+        const allContracts = [...request.migratedCode.matchAll(/^\s*(abstract\s+)?contract\s+(\w+)/gm)];
+        const SOLIDITY_KEYWORDS = new Set(['for','if','while','do','return','new','delete','true','false','this','super']);
+        const validContracts = allContracts.filter(m => !SOLIDITY_KEYWORDS.has(m[2]));
+        const deployable = validContracts.find(m => !m[1]) || validContracts[0];
+        const contractName = deployable ? deployable[2] : 'MigratedContract';
+        this.logger.log(`📋 Detected contract name: ${contractName} (from ${validContracts.length} declarations)`);
+
+        const compilation = await this.hardhatCompiler.compileCode(
+          request.migratedCode,
+          contractName,
+        );
+
+        if (!compilation.success || !compilation.abi || !compilation.bytecode) {
+          const errorMsg = compilation.errors?.map(e => e.message).join('; ') || 'Compilation produced no bytecode';
+          this.logger.warn(`❌ Auto-compilation failed: ${errorMsg}`);
+          return {
+            success: false,
+            deployed: false,
+            targetChain: request.targetChain,
+            deploymentInfo,
+            compilationRequired: true,
+            error: `Auto-compilation failed: ${errorMsg}`,
+            deploymentGuide: [
+              `// Compilation failed — manual compilation required`,
+              `// Error: ${errorMsg}`,
+              `// Step 1: Compile the migrated ${chain.language} code with solc, Hardhat, or Foundry`,
+              `// Step 2: Call POST /migration/deploy again with abi and bytecode fields`,
+            ].join('\n'),
+          };
+        }
+
+        this.logger.log(`✅ Auto-compiled ${contractName}: ABI ${compilation.abi.length} chars, bytecode ${compilation.bytecode.length} chars`);
+
+        // Use compiled output
+        request.abi = JSON.parse(compilation.abi);
+        request.bytecode = compilation.bytecode;
+
+        // Auto-generate constructor arguments if none were provided
+        if (!request.constructorArgs || request.constructorArgs.length === 0) {
+          const parsedAbi = Array.isArray(request.abi) ? request.abi : JSON.parse(request.abi);
+          const ctorEntry = parsedAbi.find((e: any) => e.type === 'constructor');
+          if (ctorEntry && ctorEntry.inputs && ctorEntry.inputs.length > 0) {
+            const autoArgs = ctorEntry.inputs.map((input: any) => {
+              const name = (input.name || '').toLowerCase();
+              const type = input.type || '';
+              // Provide sensible defaults based on name/type heuristics
+              if (type === 'string') {
+                if (name.includes('name')) return contractName || 'MigratedToken';
+                if (name.includes('symbol')) return 'MTK';
+                if (name.includes('uri') || name.includes('url')) return 'https://example.com/metadata/';
+                return '';
+              }
+              if (type.startsWith('uint')) {
+                if (name.includes('supply') || name.includes('amount') || name.includes('cap')) return '1000000';
+                if (name.includes('rate') || name.includes('fee') || name.includes('tax')) return '0';
+                if (name.includes('decimal')) return '8';
+                return '0';
+              }
+              if (type.startsWith('int')) return '0';
+              if (type === 'bool') return false;
+              if (type === 'address') return '0x0000000000000000000000000000000000000000';
+              if (type.startsWith('bytes')) return '0x';
+              return '0';
+            });
+            request.constructorArgs = autoArgs;
+            this.logger.log(`🔧 Auto-generated constructor args: ${JSON.stringify(autoArgs)}`);
+          }
+        }
+      } catch (compileErr) {
+        this.logger.error(`❌ Auto-compilation threw: ${compileErr.message}`);
+        return {
+          success: false,
+          deployed: false,
+          targetChain: request.targetChain,
+          deploymentInfo,
+          compilationRequired: true,
+          error: `Auto-compilation error: ${compileErr.message}`,
+          deploymentGuide: [
+            `// Auto-compilation error: ${compileErr.message}`,
+            `// Step 1: Compile manually with solc, Hardhat, or Foundry`,
+            `// Step 2: Call POST /migration/deploy again with abi and bytecode fields`,
+          ].join('\n'),
+        };
+      }
+    }
+
+    // Deploy to target testnet
+    const network = request.network || deploymentInfo.deploymentNetwork;
+    if (!network) {
+      return {
+        success: false,
+        deployed: false,
+        targetChain: request.targetChain,
+        deploymentInfo,
+        error: 'No deployment network specified and no default testnet available',
+      };
+    }
+
+    try {
+      let result;
+      if (request.privateKey) {
+        // User key deployment
+        result = await this.deploymentService.deployContract(
+          request.abi,
+          request.bytecode,
+          request.constructorArgs || [],
+          { network, privateKey: request.privateKey, gasLimit: 3000000 },
+        );
+      } else {
+        // Service account deployment
+        result = await this.deploymentService.deployContractWithServiceAccount(
+          request.abi,
+          request.bytecode,
+          request.constructorArgs || [],
+          network,
+        );
+      }
+
+      if (result.success) {
+        this.logger.log(`✅ Migrated contract deployed to ${network}: ${result.contractAddress}`);
+        return {
+          success: true,
+          deployed: true,
+          targetChain: request.targetChain,
+          deploymentInfo,
+          contractAddress: result.contractAddress,
+          transactionHash: result.transactionHash,
+          explorerUrl: result.explorerUrl || this.deploymentService.getExplorerUrl(network, result.contractAddress),
+          network,
+        };
+      }
+
+      return {
+        success: false,
+        deployed: false,
+        targetChain: request.targetChain,
+        deploymentInfo,
+        error: result.error,
+      };
+    } catch (error) {
+      this.logger.error(`❌ Post-migration deployment failed: ${error.message}`);
+      return {
+        success: false,
+        deployed: false,
+        targetChain: request.targetChain,
+        deploymentInfo,
+        error: error.message,
+      };
+    }
+  }
+
+  // ── EVM Testnet Mapping ──
+
+  private getEVMTestnets(chain: BlockchainEcosystem): { id: string; name: string; ecosystem: string }[] {
+    const testnetMap: Record<string, { id: string; name: string; ecosystem: string }[]> = {
+      ethereum: [{ id: 'ethereum-sepolia', name: 'Ethereum Sepolia', ecosystem: 'ethereum' }],
+      hedera: [
+        { id: 'hedera-testnet', name: 'Hedera Testnet', ecosystem: 'hedera' },
+        { id: 'hedera-previewnet', name: 'Hedera Previewnet', ecosystem: 'hedera' },
+      ],
+      polygon: [{ id: 'polygon-amoy', name: 'Polygon Amoy', ecosystem: 'polygon' }],
+      bsc: [{ id: 'bsc-testnet', name: 'BNB Chain Testnet', ecosystem: 'bsc' }],
+      avalanche: [{ id: 'avalanche-fuji', name: 'Avalanche Fuji', ecosystem: 'avalanche' }],
+      tron: [{ id: 'tron-shasta', name: 'TRON Shasta', ecosystem: 'tron' }],
+    };
+    return testnetMap[chain] || [];
+  }
+
+  // ── Non-EVM Deployment Instructions ──
+
+  private getNonEVMTestnets(chain: BlockchainEcosystem): { id: string; name: string; ecosystem: string }[] {
+    const testnetMap: Record<string, { id: string; name: string; ecosystem: string }[]> = {
+      solana: [{ id: 'solana-devnet', name: 'Solana Devnet', ecosystem: 'solana' }],
+      aptos: [{ id: 'aptos-devnet', name: 'Aptos Devnet', ecosystem: 'aptos' }],
+      sui: [{ id: 'sui-devnet', name: 'Sui Devnet', ecosystem: 'sui' }],
+      near: [{ id: 'near-testnet', name: 'NEAR Testnet', ecosystem: 'near' }],
+      cosmos: [{ id: 'cosmwasm-testnet', name: 'CosmWasm Testnet', ecosystem: 'cosmos' }],
+      starknet: [{ id: 'starknet-goerli', name: 'StarkNet Goerli', ecosystem: 'starknet' }],
+      algorand: [{ id: 'algorand-testnet', name: 'Algorand Testnet', ecosystem: 'algorand' }],
+      polkadot: [{ id: 'westend', name: 'Westend Testnet', ecosystem: 'polkadot' }],
+      cardano: [{ id: 'cardano-preprod', name: 'Cardano Preprod', ecosystem: 'cardano' }],
+      ton: [{ id: 'ton-testnet', name: 'TON Testnet', ecosystem: 'ton' }],
+    };
+    return testnetMap[chain] || [];
+  }
+
+  private getNonEVMDeployInstructions(chain: BlockchainEcosystem): string[] {
+    const instructions: Record<string, string[]> = {
+      solana: [
+        'Install Anchor CLI: sh -c "$(curl -sSfL https://release.solana.com/stable/install)"',
+        'Install Anchor: cargo install --git https://github.com/coral-xyz/anchor anchor-cli',
+        'Create project: anchor init my_program && paste migrated code into programs/my_program/src/lib.rs',
+        'Build: anchor build',
+        'Configure devnet: solana config set --url devnet',
+        'Deploy: anchor deploy --provider.cluster devnet',
+      ],
+      aptos: [
+        'Install Aptos CLI: curl -fsSL "https://aptos.dev/scripts/install_cli.py" | python3',
+        'Initialize project: aptos init && paste migrated code into sources/',
+        'Compile: aptos move compile',
+        'Test: aptos move test',
+        'Deploy to devnet: aptos move publish --profile devnet',
+      ],
+      sui: [
+        'Install Sui CLI: cargo install --locked --git https://github.com/MystenLabs/sui.git sui',
+        'Create project: sui move new my_contract && paste migrated code into sources/',
+        'Build: sui move build',
+        'Test: sui move test',
+        'Deploy to devnet: sui client publish --gas-budget 100000000',
+      ],
+      near: [
+        'Install NEAR CLI: npm install -g near-cli',
+        'Create project: cargo init --lib',
+        'Add near-sdk dependency and paste migrated code into src/lib.rs',
+        'Build: cargo build --target wasm32-unknown-unknown --release',
+        'Deploy: near deploy --accountId my-contract.testnet --wasmFile target/wasm32-unknown-unknown/release/*.wasm',
+      ],
+      cosmos: [
+        'Install CosmWasm toolchain: rustup target add wasm32-unknown-unknown',
+        'Create project using cw-template or paste migrated code',
+        'Build: cargo wasm (or RUSTFLAGS="-C link-arg=-s" cargo build --target wasm32-unknown-unknown --release)',
+        'Optimize: docker run --rm -v "$(pwd)":/code cosmwasm/rust-optimizer:0.15.0',
+        'Deploy: wasmd tx wasm store artifacts/contract.wasm --from wallet --chain-id testing',
+        'Instantiate: wasmd tx wasm instantiate <code_id> \'{"param":"value"}\' --label "my-contract"',
+      ],
+      starknet: [
+        'Install Scarb (Cairo package manager): curl --proto "=https" --tlsv1.2 -sSf https://docs.swmansion.com/scarb/install.sh | sh',
+        'Install Starknet Foundry: curl -L https://raw.githubusercontent.com/foundry-rs/starknet-foundry/master/scripts/install.sh | sh',
+        'Create project: scarb new my_contract && paste migrated code',
+        'Build: scarb build',
+        'Declare: sncast declare --contract-name MyContract',
+        'Deploy: sncast deploy --class-hash <hash> --constructor-calldata <args>',
+      ],
+      algorand: [
+        'Install AlgoKit: pipx install algokit',
+        'Create project: algokit init',
+        'Paste migrated PyTeal/TEAL code',
+        'Compile: algokit compile',
+        'Deploy: algokit deploy --network testnet',
+      ],
+      polkadot: [
+        'Install ink! CLI: cargo install cargo-contract --force',
+        'Create project: cargo contract new my_contract && paste migrated code',
+        'Build: cargo contract build',
+        'Test: cargo test',
+        'Deploy: cargo contract instantiate --constructor new --suri //Alice --url ws://127.0.0.1:9944',
+      ],
+      cardano: [
+        'Install Plutus toolchain via Nix or GHCup',
+        'Create project using plutus-starter template',
+        'Paste migrated Plutus/Haskell code into validators/',
+        'Build: cabal build',
+        'Deploy using cardano-cli: cardano-cli transaction build + submit (preprod)',
+      ],
+      ton: [
+        'Install Blueprint: npm create ton@latest',
+        'Paste migrated FunC code into contracts/',
+        'Build: npx blueprint build',
+        'Test: npx blueprint test',
+        'Deploy to testnet: npx blueprint run --testnet',
+      ],
+    };
+    return instructions[chain] || ['Refer to the chain documentation for deployment instructions'];
+  }
+
+  private getRequiredTools(chain: BlockchainEcosystem): string[] {
+    const tools: Record<string, string[]> = {
+      solana: ['solana-cli', 'anchor-cli', 'rust/cargo'],
+      aptos: ['aptos-cli', 'move-compiler'],
+      sui: ['sui-cli', 'move-compiler'],
+      near: ['near-cli', 'rust/cargo', 'wasm-pack'],
+      cosmos: ['wasmd', 'rust/cargo', 'docker (optimizer)'],
+      starknet: ['scarb', 'sncast (starknet-foundry)'],
+      algorand: ['algokit', 'python3'],
+      polkadot: ['cargo-contract', 'rust/cargo'],
+      cardano: ['cardano-cli', 'cabal', 'ghc (Haskell)'],
+      ton: ['blueprint', 'node.js', 'func-compiler'],
+    };
+    return tools[chain] || [];
+  }
+
+  private getChainDocsUrl(chain: BlockchainEcosystem): string {
+    const docs: Record<string, string> = {
+      ethereum: 'https://ethereum.org/en/developers/docs/smart-contracts/deploying/',
+      hedera: 'https://docs.hedera.com/hedera/tutorials/smart-contracts',
+      polygon: 'https://docs.polygon.technology/pos/deploy-contract/',
+      bsc: 'https://docs.bnbchain.org/docs/deploy-smart-contract/',
+      avalanche: 'https://docs.avax.network/build/dapp/smart-contracts/',
+      tron: 'https://developers.tron.network/docs/deploying-smart-contracts',
+      solana: 'https://www.anchor-lang.com/docs/installation',
+      aptos: 'https://aptos.dev/en/build/smart-contracts',
+      sui: 'https://docs.sui.io/build/move',
+      near: 'https://docs.near.org/sdk/rust/introduction',
+      cosmos: 'https://docs.cosmwasm.com/docs/getting-started/intro/',
+      starknet: 'https://docs.starknet.io/quick-start/',
+      algorand: 'https://developer.algorand.org/docs/get-started/dapps/',
+      polkadot: 'https://use.ink/getting-started/setup',
+      cardano: 'https://developers.cardano.org/docs/smart-contracts/plutus/',
+      ton: 'https://docs.ton.org/develop/smart-contracts/',
+    };
+    return docs[chain] || 'https://docs.promptchain.io/migration';
+  }
+
+  private generateDeploymentGuide(chain: BlockchainEcosystem, code: string): string {
+    const chainInfo = CHAIN_REGISTRY[chain];
+    const instructions = this.getNonEVMDeployInstructions(chain);
+    const tools = this.getRequiredTools(chain);
+
+    let guide = `# Deployment Guide — ${chainInfo.displayName} (${chainInfo.language})\n\n`;
+    guide += `## Required Tools\n`;
+    for (const tool of tools) {
+      guide += `- ${tool}\n`;
+    }
+    guide += `\n## Deployment Steps\n`;
+    for (let i = 0; i < instructions.length; i++) {
+      guide += `${i + 1}. ${instructions[i]}\n`;
+    }
+    guide += `\n## Testnet\n`;
+    const testnets = this.getNonEVMTestnets(chain);
+    for (const tn of testnets) {
+      guide += `- ${tn.name} (${tn.id})\n`;
+    }
+    guide += `\n## Documentation\n`;
+    guide += `${this.getChainDocsUrl(chain)}\n`;
+    guide += `\n## Migrated Code Preview (first 20 lines)\n`;
+    guide += '```' + chainInfo.language + '\n';
+    guide += code.split('\n').slice(0, 20).join('\n');
+    guide += '\n...\n```\n';
+
+    return guide;
   }
 
   // ── Public helper: Get supported chains ──

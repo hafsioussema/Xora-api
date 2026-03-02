@@ -16,11 +16,13 @@ import {
 } from '@nestjs/common';
 import { ChainMigrationService } from './services/chain-migration.service';
 import { ChainDetectorService } from './services/chain-detector.service';
-import { IsString, IsOptional, IsBoolean, IsEnum } from 'class-validator';
+import { IsString, IsOptional, IsBoolean, IsEnum, IsArray } from 'class-validator';
 import {
   BlockchainEcosystem,
   MigrationRequest,
   MigrationResponse,
+  MigrationDeployResponse,
+  MigrationDeploymentInfo,
   ChainDetectionResult,
   CompatibilityReport,
   CHAIN_REGISTRY,
@@ -70,6 +72,38 @@ class CompatibilityCheckDto {
 
   @IsString()
   targetChain: BlockchainEcosystem;
+}
+
+class DeployMigratedContractDto {
+  @IsOptional()
+  @IsString()
+  migrationId?: string;
+
+  @IsString()
+  migratedCode: string;
+
+  @IsString()
+  targetChain: BlockchainEcosystem;
+
+  @IsOptional()
+  @IsString()
+  abi?: string;
+
+  @IsOptional()
+  @IsString()
+  bytecode?: string;
+
+  @IsOptional()
+  @IsString()
+  network?: string;
+
+  @IsOptional()
+  @IsString()
+  privateKey?: string;
+
+  @IsOptional()
+  @IsArray()
+  constructorArgs?: any[];
 }
 
 @Controller('migration')
@@ -224,5 +258,84 @@ export class MigrationController {
     }
 
     return { matrix, chains: chains.map((c) => ({ id: c, ...CHAIN_REGISTRY[c] })) };
+  }
+
+  // ══════════════════════════════════════════════════════════════════════════
+  // POST-MIGRATION DEPLOYMENT ENDPOINTS
+  // ══════════════════════════════════════════════════════════════════════════
+
+  // ── GET /migration/deploy-info?chain=ethereum — Get deployment info for a chain ──
+  @Get('deploy-info')
+  getDeploymentInfo(
+    @Query('chain') chain: BlockchainEcosystem,
+  ): MigrationDeploymentInfo {
+    if (!chain) {
+      throw new HttpException('chain query param is required', HttpStatus.BAD_REQUEST);
+    }
+    if (!CHAIN_REGISTRY[chain]) {
+      throw new HttpException(`Unsupported chain: ${chain}`, HttpStatus.BAD_REQUEST);
+    }
+
+    return this.migrationService.getDeploymentInfo(chain);
+  }
+
+  // ── POST /migration/deploy — Deploy migrated contract (EVM) or get instructions (non-EVM) ──
+  @Post('deploy')
+  async deployMigratedContract(@Body() dto: DeployMigratedContractDto): Promise<MigrationDeployResponse> {
+    this.logger.log(`🚀 Post-migration deploy: target=${dto.targetChain}, network=${dto.network || 'auto'}`);
+
+    if (!dto.migratedCode || !dto.migratedCode.trim()) {
+      throw new HttpException('migratedCode is required', HttpStatus.BAD_REQUEST);
+    }
+    if (!dto.targetChain) {
+      throw new HttpException('targetChain is required', HttpStatus.BAD_REQUEST);
+    }
+    if (!CHAIN_REGISTRY[dto.targetChain]) {
+      throw new HttpException(`Unsupported target chain: ${dto.targetChain}`, HttpStatus.BAD_REQUEST);
+    }
+
+    try {
+      return await this.migrationService.deployMigratedContract({
+        migrationId: dto.migrationId,
+        migratedCode: dto.migratedCode,
+        targetChain: dto.targetChain,
+        abi: dto.abi,
+        bytecode: dto.bytecode,
+        network: dto.network,
+        privateKey: dto.privateKey,
+        constructorArgs: dto.constructorArgs,
+      });
+    } catch (error) {
+      this.logger.error(`❌ Post-migration deployment failed: ${error.message}`);
+      throw new HttpException(
+        { message: `Deployment failed: ${error.message}`, error: 'DEPLOYMENT_ERROR' },
+        HttpStatus.INTERNAL_SERVER_ERROR,
+      );
+    }
+  }
+
+  // ── GET /migration/deploy-networks — List all deployable networks ──
+  @Get('deploy-networks')
+  getDeployableNetworks() {
+    const chains = Object.keys(CHAIN_REGISTRY) as BlockchainEcosystem[];
+    const result = chains.map((chain) => {
+      const info = this.migrationService.getDeploymentInfo(chain);
+      return {
+        chain,
+        displayName: CHAIN_REGISTRY[chain].displayName,
+        vmType: CHAIN_REGISTRY[chain].vmType,
+        canDeployDirectly: info.canDeployDirectly,
+        availableTestnets: info.availableTestnets,
+        requiredTools: info.requiredTools,
+        documentationUrl: info.documentationUrl,
+      };
+    });
+
+    return {
+      total: result.length,
+      evmDeployable: result.filter((r) => r.canDeployDirectly).length,
+      nonEVMGuided: result.filter((r) => !r.canDeployDirectly).length,
+      chains: result,
+    };
   }
 }

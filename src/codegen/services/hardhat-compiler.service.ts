@@ -785,10 +785,16 @@ export default config;
   private sanitizeSolidityCode(code: string): string {
     let result = code;
 
-    // 0a. Auto-prepend SPDX license if missing
+    // 0a. Fix or add SPDX license identifier
     if (!/SPDX-License-Identifier/i.test(result)) {
       result = '// SPDX-License-Identifier: MIT\n' + result;
       this.logger.log('🔧 Auto-prepended SPDX-License-Identifier: MIT');
+    } else {
+      // Normalize corrupted SPDX lines (e.g. "// SPDX-License-Identifier: MIT // [Migrated from Ethereum]")
+      result = result.replace(
+        /\/\/\s*SPDX-License-Identifier\s*:\s*([\w.\-]+)\s*\/\/.*/i,
+        '// SPDX-License-Identifier: $1',
+      );
     }
 
     // 0b. Fix hallucinated _updateDecimals(N) / _setupDecimals(N) — replace with decimals() override

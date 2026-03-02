@@ -300,7 +300,7 @@ CRITICAL: The output must be valid, deployable ${target.language} code for ${tar
   private getTargetLibraryHints(target: ChainInfo): string {
     const hints: Record<string, string> = {
       ethereum: '   - OpenZeppelin contracts (@openzeppelin/contracts)\n   - Hardhat/Foundry for compilation\n   - Solidity ^0.8.20',
-      hedera: '   - Hedera Token Service (HTS) precompile at 0x167\n   - HederaTokenService.sol / HederaResponseCodes.sol\n   - Use HTS for token operations instead of ERC patterns when possible\n   - Solidity ^0.8.20',
+      hedera: '   - OpenZeppelin contracts (@openzeppelin/contracts)\n   - Hedera supports standard EVM Solidity via JSON-RPC relay\n   - Use standard ERC-20/ERC-721 patterns (same as Ethereum)\n   - Do NOT use HTS precompiles or @hedera-hashgraph imports\n   - Solidity ^0.8.20',
       polygon: '   - OpenZeppelin contracts\n   - Polygon PoS bridge patterns\n   - Solidity ^0.8.20',
       bsc: '   - OpenZeppelin contracts\n   - BEP-20 standard\n   - Solidity ^0.8.20',
       avalanche: '   - OpenZeppelin contracts\n   - Avalanche Warp Messaging for cross-subnet\n   - Solidity ^0.8.20',
@@ -327,9 +327,10 @@ CRITICAL: The output must be valid, deployable ${target.language} code for ${tar
       patterns.push('   - Mostly syntactically identical; adjust token standard names');
       patterns.push('   - Map chain-specific precompiles or bridge contracts');
       if (target.ecosystem === 'hedera') {
-        patterns.push('   - Convert ERC-20/721 token operations to HTS precompile calls');
-        patterns.push('   - Add token association logic for receivers');
-        patterns.push('   - Use HederaTokenService for createFungibleToken/createNonFungibleToken');
+        patterns.push('   - Hedera supports standard EVM contracts via JSON-RPC relay (Hashio)');
+        patterns.push('   - Use standard OpenZeppelin ERC-20/ERC-721 contracts (same as Ethereum)');
+        patterns.push('   - Do NOT use HTS precompiles, @hedera-hashgraph imports, or HederaTokenService');
+        patterns.push('   - Deploy with ethers.js to https://testnet.hashio.io/api');
       }
       if (source.ecosystem === 'hedera') {
         patterns.push('   - Convert HTS precompile calls to standard ERC-20/721 patterns');
@@ -1123,18 +1124,25 @@ Output ONLY the test code.`;
     const isEVM = chain.vmType === 'EVM';
 
     if (isEVM) {
-      const testnets = this.getEVMTestnets(targetChain);
+      // Primary testnets for the target chain, then all other EVM testnets
+      const primaryTestnets = this.getEVMTestnets(targetChain);
+      const allEVMChains = Object.keys(CHAIN_REGISTRY).filter(
+        (k) => CHAIN_REGISTRY[k as BlockchainEcosystem].vmType === 'EVM' && k !== targetChain,
+      ) as BlockchainEcosystem[];
+      const otherTestnets = allEVMChains.flatMap((c) => this.getEVMTestnets(c));
+      const allTestnets = [...primaryTestnets, ...otherTestnets];
+
       return {
         canDeployDirectly: true,
-        deploymentNetwork: testnets[0]?.id,
-        reason: `${chain.displayName} is EVM-compatible — can deploy directly via ethers.js`,
+        deploymentNetwork: primaryTestnets[0]?.id,
+        reason: `${chain.displayName} is EVM-compatible — can deploy directly via ethers.js. You can also deploy to any other EVM testnet.`,
         instructions: [
           `Compile the migrated Solidity code to get ABI + Bytecode`,
-          `Select a testnet: ${testnets.map((t) => t.name).join(', ')}`,
+          `Select a testnet from the dropdown (${chain.displayName} or any EVM chain)`,
           `Deploy using the /migration/deploy endpoint`,
           `Verify the contract on the chain explorer`,
         ],
-        availableTestnets: testnets,
+        availableTestnets: allTestnets,
         documentationUrl: this.getChainDocsUrl(targetChain),
       };
     }

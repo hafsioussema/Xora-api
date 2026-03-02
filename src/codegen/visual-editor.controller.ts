@@ -4,7 +4,8 @@ import {
   ContractStructure,
   EditResult,
 } from './services/visual-editor.service';
-import { IsString, IsNotEmpty, IsOptional, IsNumber } from 'class-validator';
+import { IsString, IsNotEmpty, IsOptional, IsNumber, IsArray, ValidateNested } from 'class-validator';
+import { Type } from 'class-transformer';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { ApiBearerAuth } from '@nestjs/swagger';
 
@@ -43,6 +44,22 @@ class CompileFullDto {
   contractName?: string;
 }
 
+class VulnerabilityDto {
+  @IsString() title: string;
+  @IsString() description: string;
+  @IsString() recommendation: string;
+  @IsOptional() lineNumbers?: number[];
+}
+
+class BatchFixDto {
+  @IsString()
+  @IsNotEmpty()
+  code: string;
+
+  @IsArray()
+  vulnerabilities: VulnerabilityDto[];
+}
+
 @Controller('codegen/editor')
 @UseGuards(JwtAuthGuard)
 @ApiBearerAuth('JWT')
@@ -73,6 +90,16 @@ export class VisualEditorController {
       code: dto.code,
       selection: dto.selection,
     });
+  }
+
+  /**
+   * POST /api/codegen/editor/batch-fix
+   * Fix ALL vulnerabilities in a single AI call + single compile
+   */
+  @Post('batch-fix')
+  async batchFix(@Body() dto: BatchFixDto): Promise<EditResult> {
+    this.logger.log(`🔧 Batch-fix request: ${dto.vulnerabilities.length} vulnerabilities`);
+    return this.visualEditorService.aiBatchFix(dto.code, dto.vulnerabilities);
   }
 
   /**

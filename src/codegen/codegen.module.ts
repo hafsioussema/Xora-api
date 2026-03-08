@@ -18,6 +18,6 @@ import { VisualEditorService } from './services/visual-editor.service';
         HardhatCompilerService,
         VisualEditorService,
     ],
-    exports: [AICodeGenerationOrchestratorService],
+    exports: [AICodeGenerationOrchestratorService, HardhatCompilerService],
 })
 export class CodegenModule { }

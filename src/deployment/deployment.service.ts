@@ -21,15 +21,24 @@ export class DeploymentService {
   /**
    * Initialize per-network deployment keys
    * Supports: HEDERA_MAINNET_PRIVATE_KEY, HEDERA_TESTNET_PRIVATE_KEY, HEDERA_PREVIEWNET_PRIVATE_KEY
-   * Falls back to HEDERA_DEPLOYMENT_ACCOUNT_PRIVATE_KEY for any network
+   * + EVM testnet keys: ETH_SEPOLIA_PRIVATE_KEY, POLYGON_AMOY_PRIVATE_KEY, BSC_TESTNET_PRIVATE_KEY, AVAX_FUJI_PRIVATE_KEY
+   * Falls back to HEDERA_DEPLOYMENT_ACCOUNT_PRIVATE_KEY for Hedera, EVM_DEPLOYMENT_PRIVATE_KEY for EVM chains
    */
   private initializeDeploymentKeys(): void {
-    const fallback = this.configService.get<string>('HEDERA_DEPLOYMENT_ACCOUNT_PRIVATE_KEY', '');
+    const hederaFallback = this.configService.get<string>('HEDERA_DEPLOYMENT_ACCOUNT_PRIVATE_KEY', '');
+    const evmFallback = this.configService.get<string>('EVM_DEPLOYMENT_PRIVATE_KEY', '');
 
     const keyMap: Record<string, string> = {
-      'hedera':           this.configService.get<string>('HEDERA_MAINNET_PRIVATE_KEY', fallback),
-      'hedera-testnet':   this.configService.get<string>('HEDERA_TESTNET_PRIVATE_KEY', fallback),
-      'hedera-previewnet': this.configService.get<string>('HEDERA_PREVIEWNET_PRIVATE_KEY', fallback),
+      // Hedera networks
+      'hedera':              this.configService.get<string>('HEDERA_MAINNET_PRIVATE_KEY', hederaFallback),
+      'hedera-testnet':      this.configService.get<string>('HEDERA_TESTNET_PRIVATE_KEY', hederaFallback),
+      'hedera-previewnet':   this.configService.get<string>('HEDERA_PREVIEWNET_PRIVATE_KEY', hederaFallback),
+      // EVM testnets (for cross-chain migration deployment)
+      'ethereum-sepolia':    this.configService.get<string>('ETH_SEPOLIA_PRIVATE_KEY', evmFallback),
+      'polygon-amoy':        this.configService.get<string>('POLYGON_AMOY_PRIVATE_KEY', evmFallback),
+      'bsc-testnet':         this.configService.get<string>('BSC_TESTNET_PRIVATE_KEY', evmFallback),
+      'avalanche-fuji':      this.configService.get<string>('AVAX_FUJI_PRIVATE_KEY', evmFallback),
+      'tron-shasta':         this.configService.get<string>('TRON_SHASTA_PRIVATE_KEY', evmFallback),
     };
 
     Object.entries(keyMap).forEach(([net, key]) => {
@@ -43,20 +52,31 @@ export class DeploymentService {
   }
 
   /**
-   * Initialize network providers
+   * Initialize network providers (Hedera + EVM testnets)
    */
   private initializeProviders(): void {
-    const networks = {
+    const networks: Record<string, string> = {
+      // Hedera networks
       'hedera': 'https://mainnet.hashio.io/api',
       'hedera-testnet': 'https://testnet.hashio.io/api',
       'hedera-previewnet': 'https://previewnet.hashio.io/api',
+      // EVM testnets (for cross-chain migration deployment)
+      'ethereum-sepolia': this.configService.get<string>('ETH_SEPOLIA_RPC', 'https://ethereum-sepolia-rpc.publicnode.com'),
+      'polygon-amoy': this.configService.get<string>('POLYGON_AMOY_RPC', 'https://rpc-amoy.polygon.technology'),
+      'bsc-testnet': this.configService.get<string>('BSC_TESTNET_RPC', 'https://data-seed-prebsc-1-s1.binance.org:8545'),
+      'avalanche-fuji': this.configService.get<string>('AVAX_FUJI_RPC', 'https://api.avax-test.network/ext/bc/C/rpc'),
+      'tron-shasta': this.configService.get<string>('TRON_SHASTA_RPC', 'https://api.shasta.trongrid.io/jsonrpc'),
     };
 
     Object.entries(networks).forEach(([name, rpcUrl]) => {
-      const provider = new ethers.JsonRpcProvider(rpcUrl);
-      this.providers.set(name, provider);
+      try {
+        const provider = new ethers.JsonRpcProvider(rpcUrl);
+        this.providers.set(name, provider);
+      } catch (err) {
+        this.logger.warn(`⚠️ Could not initialize provider for ${name}: ${err.message}`);
+      }
     });
-    this.logger.log(`✅ Initialized ${Object.keys(networks).length} Hedera network providers`);
+    this.logger.log(`✅ Initialized ${this.providers.size} network providers (Hedera + EVM testnets)`);
   }
 
   /**
@@ -180,7 +200,10 @@ export class DeploymentService {
     this.logger.log(`🚀 Deploying to ${network} using service account`);
 
     // Validate network
-    const validNetworks = ['hedera', 'hedera-testnet', 'hedera-previewnet'];
+    const validNetworks = [
+      'hedera', 'hedera-testnet', 'hedera-previewnet',
+      'ethereum-sepolia', 'polygon-amoy', 'bsc-testnet', 'avalanche-fuji', 'tron-shasta',
+    ];
     if (!validNetworks.includes(network)) {
       return { success: false, error: `Unknown network: ${network}. Valid: ${validNetworks.join(', ')}` };
     }
@@ -259,8 +282,7 @@ export class DeploymentService {
       const { address, txHash } = await Promise.race([deployPromise(), timeoutPromise]);
 
       // Dynamic explorer URL based on network
-      const networkSlug = network === 'hedera' ? 'mainnet' : network.replace('hedera-', '');
-      const explorerUrl = `https://hashscan.io/${networkSlug}/contract/${address}`;
+      const explorerUrl = this.getExplorerUrl(network, address);
 
       this.logger.log(`✅ Deployed successfully at ${address} on ${network}`);
 
@@ -283,6 +305,23 @@ export class DeploymentService {
   }
 
   /**
+   * Get explorer URL for a given network and contract address
+   */
+  getExplorerUrl(network: string, address: string): string {
+    const explorers: Record<string, string> = {
+      'hedera':             `https://hashscan.io/mainnet/contract/${address}`,
+      'hedera-testnet':     `https://hashscan.io/testnet/contract/${address}`,
+      'hedera-previewnet':  `https://hashscan.io/previewnet/contract/${address}`,
+      'ethereum-sepolia':   `https://sepolia.etherscan.io/address/${address}`,
+      'polygon-amoy':       `https://amoy.polygonscan.com/address/${address}`,
+      'bsc-testnet':        `https://testnet.bscscan.com/address/${address}`,
+      'avalanche-fuji':     `https://testnet.snowtrace.io/address/${address}`,
+      'tron-shasta':        `https://shasta.tronscan.org/#/contract/${address}`,
+    };
+    return explorers[network] || `Unknown explorer for ${network}`;
+  }
+
+  /**
    * Get supported networks and their configuration status
    */
   getSupportedNetworks(): {
@@ -293,6 +332,7 @@ export class DeploymentService {
       explorerUrl: string;
       hasDeploymentKey: boolean;
       isTestnet: boolean;
+      chainEcosystem?: string;
     }>;
   } {
     return {
@@ -304,6 +344,7 @@ export class DeploymentService {
           explorerUrl: 'https://hashscan.io/testnet',
           hasDeploymentKey: this.deploymentKeys.has('hedera-testnet'),
           isTestnet: true,
+          chainEcosystem: 'hedera',
         },
         {
           id: 'hedera',
@@ -312,6 +353,7 @@ export class DeploymentService {
           explorerUrl: 'https://hashscan.io/mainnet',
           hasDeploymentKey: this.deploymentKeys.has('hedera'),
           isTestnet: false,
+          chainEcosystem: 'hedera',
         },
         {
           id: 'hedera-previewnet',
@@ -320,6 +362,52 @@ export class DeploymentService {
           explorerUrl: 'https://hashscan.io/previewnet',
           hasDeploymentKey: this.deploymentKeys.has('hedera-previewnet'),
           isTestnet: true,
+          chainEcosystem: 'hedera',
+        },
+        {
+          id: 'ethereum-sepolia',
+          name: 'Ethereum Sepolia Testnet',
+          rpcUrl: 'https://rpc.sepolia.org',
+          explorerUrl: 'https://sepolia.etherscan.io',
+          hasDeploymentKey: this.deploymentKeys.has('ethereum-sepolia'),
+          isTestnet: true,
+          chainEcosystem: 'ethereum',
+        },
+        {
+          id: 'polygon-amoy',
+          name: 'Polygon Amoy Testnet',
+          rpcUrl: 'https://rpc-amoy.polygon.technology',
+          explorerUrl: 'https://amoy.polygonscan.com',
+          hasDeploymentKey: this.deploymentKeys.has('polygon-amoy'),
+          isTestnet: true,
+          chainEcosystem: 'polygon',
+        },
+        {
+          id: 'bsc-testnet',
+          name: 'BNB Chain Testnet',
+          rpcUrl: 'https://data-seed-prebsc-1-s1.binance.org:8545',
+          explorerUrl: 'https://testnet.bscscan.com',
+          hasDeploymentKey: this.deploymentKeys.has('bsc-testnet'),
+          isTestnet: true,
+          chainEcosystem: 'bsc',
+        },
+        {
+          id: 'avalanche-fuji',
+          name: 'Avalanche Fuji Testnet',
+          rpcUrl: 'https://api.avax-test.network/ext/bc/C/rpc',
+          explorerUrl: 'https://testnet.snowtrace.io',
+          hasDeploymentKey: this.deploymentKeys.has('avalanche-fuji'),
+          isTestnet: true,
+          chainEcosystem: 'avalanche',
+        },
+        {
+          id: 'tron-shasta',
+          name: 'TRON Shasta Testnet',
+          rpcUrl: 'https://api.shasta.trongrid.io/jsonrpc',
+          explorerUrl: 'https://shasta.tronscan.org',
+          hasDeploymentKey: this.deploymentKeys.has('tron-shasta'),
+          isTestnet: true,
+          chainEcosystem: 'tron',
         },
       ],
     };

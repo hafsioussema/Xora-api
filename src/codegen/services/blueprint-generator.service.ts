@@ -169,10 +169,10 @@ Return ONLY valid JSON, no additional text or markdown.`;
    */
   private async generateWithGemini(systemPrompt: string, userPrompt: string): Promise<ContractBlueprint> {
     const model = this.genAI.getGenerativeModel({
-      model: 'gemini-2.5-flash',
+      model: 'gemini-2.5-flash-lite',
       generationConfig: {
         responseMimeType: 'application/json',
-        maxOutputTokens: 4096,
+        maxOutputTokens: 8192,
       },
     });
 
@@ -181,7 +181,13 @@ Return ONLY valid JSON, no additional text or markdown.`;
       { text: userPrompt },
     ]);
 
-    const content = response.response.candidates?.[0]?.content?.parts?.[0]?.text;
+    // gemini-2.5-pro returns thinking parts first — skip them
+    const parts = response.response.candidates?.[0]?.content?.parts || [];
+    const content = parts
+      .filter((p: any) => !p.thought)
+      .map((p: any) => p.text || '')
+      .join('')
+      .trim();
     if (!content) {
       throw new Error('No response from Gemini');
     }
@@ -418,7 +424,8 @@ RULES:
 8. Do NOT output explanations, only the complete Solidity code
 9. Do NOT use NatSpec tags (@return, @param, @dev) — use plain // comments only
 10. Keep functions short (max 10-12 local variables) to avoid "Stack too deep" errors — split big functions into helpers
-11. Only use valid Solidity types: uint8/16/32/64/128/256, NOT uint252 or other non-standard sizes`;
+11. Only use valid Solidity types: uint8/16/32/64/128/256, NOT uint252 or other non-standard sizes
+12. NEVER use string.length — Solidity strings do NOT have a .length member. Use bytes(myString).length instead`;
 
     try {
       let code: string;
@@ -468,6 +475,7 @@ CRITICAL SOLIDITY PITFALLS (NEVER do these):
 20. Keep functions SHORT — max 10-12 local variables per function to avoid "Stack too deep" errors. Split complex logic into helper functions.
 21. ONLY use standard Solidity types: uint8, uint16, ..., uint256, int8, ..., int256, bytes1...bytes32. NEVER use non-standard types like uint252, uint12, bytes33, etc.
 22. Avoid returning too many values from a single function (max 4-5). Use a struct return instead.
+23. NEVER use string.length — Solidity strings do NOT have a .length member. To get string length use bytes(myString).length instead.
 
 For access control, use this inline pattern:
     address public owner;
@@ -496,22 +504,23 @@ Output ONLY the complete Solidity code. No markdown, no explanations, no comment
    */
   private async generateCodeWithGemini(systemPrompt: string, userPrompt: string): Promise<string> {
     const model = this.genAI.getGenerativeModel({
-      model: 'gemini-2.5-flash',
+      model: 'gemini-2.5-flash-lite',
       generationConfig: {
-        maxOutputTokens: 8192,
-      } as any,
+        maxOutputTokens: 16384,
+      },
     });
 
     const response = await model.generateContent({
       contents: [{ role: 'user', parts: [{ text: systemPrompt }, { text: userPrompt }] }],
-      generationConfig: {
-        maxOutputTokens: 8192,
-        // Limit thinking budget to reduce latency (API supports this even if SDK types don't)
-        ...(({ thinkingConfig: { thinkingBudget: 2048 } }) as any),
-      },
     });
 
-    const content = response.response.candidates?.[0]?.content?.parts?.[0]?.text;
+    // gemini-2.5-pro returns thinking parts first — skip them
+    const parts2 = response.response.candidates?.[0]?.content?.parts || [];
+    const content = parts2
+      .filter((p: any) => !p.thought)
+      .map((p: any) => p.text || '')
+      .join('')
+      .trim();
     if (!content) {
       throw new Error('No response from Gemini');
     }

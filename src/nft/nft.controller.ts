@@ -2,6 +2,7 @@ import {
   Controller,
   Post,
   Get,
+  Patch,
   Param,
   Query,
   Res,
@@ -21,7 +22,7 @@ import { ApiTags, ApiOperation, ApiResponse, ApiBearerAuth, ApiConsumes } from '
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { OptionalJwtAuthGuard } from '../auth/guards/optional-jwt-auth.guard';
 import { NFTService } from './nft.service';
-import { GenerateNFTDto, NFTGenerationResponseDto } from './dto/nft.dto';
+import { GenerateNFTDto, NFTGenerationResponseDto, UpdateNFTMetadataDto } from './dto/nft.dto';
 import { diskStorage } from 'multer';
 import { extname } from 'path';
 
@@ -277,15 +278,45 @@ export class NFTController {
     }
   }
 
+  @Patch(':id/metadata')
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth('JWT')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Update NFT metadata and traits' })
+  @ApiResponse({ status: 200, description: 'Metadata updated successfully' })
+  @ApiResponse({ status: 400, description: 'Bad request — NFT not found' })
+  async updateMetadata(
+    @Param('id') id: string,
+    @Body() dto: UpdateNFTMetadataDto,
+  ): Promise<any> {
+    return this.nftService.updateMetadata(id, dto);
+  }
+
+  @Patch(':id/solana-mint')
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth('JWT')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Mark an NFT as minted on Solana' })
+  @ApiResponse({ status: 200, description: 'NFT marked as minted on Solana successfully' })
+  async markSolanaMinted(
+    @Param('id') id: string,
+    @Body() dto: { txHash: string },
+  ): Promise<any> {
+    return this.nftService.markSolanaMinted(id, dto.txHash);
+  }
+
   @Post(':id/mint')
   @UseGuards(JwtAuthGuard)
   @ApiBearerAuth('JWT')
   @HttpCode(HttpStatus.OK)
-  @ApiOperation({ summary: 'Mint an NFT on Hedera' })
+  @ApiOperation({ summary: 'Mint an NFT on Hedera and optionally transfer to user wallet' })
   @ApiResponse({ status: 200, description: 'NFT minted successfully on Hedera' })
   @ApiResponse({ status: 400, description: 'Bad request — NFT not found, already minted, or missing IPFS metadata' })
-  async mintNFT(@Param('id') id: string): Promise<any> {
-    return this.nftService.mintOnHedera(id);
+  async mintNFT(
+    @Param('id') id: string,
+    @Body() body?: { accountId?: string },
+  ): Promise<any> {
+    return this.nftService.mintOnHedera(id, body?.accountId);
   }
 
   @Get(':id')

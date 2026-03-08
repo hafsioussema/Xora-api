@@ -15,7 +15,10 @@ import {
   TokenSupplyType,
   TokenMintTransaction,
   TokenId,
+  TransferTransaction,
+  NftId,
 } from '@hashgraph/sdk';
+import { GoogleGenerativeAI } from '@google/generative-ai';
 
 @Injectable()
 export class NFTService {
@@ -23,6 +26,7 @@ export class NFTService {
   private hederaOperatorId: string;
   private hederaOperatorKey: string;
   private hederaNftTokenId: string | null = null;
+  private genAI: GoogleGenerativeAI | null = null;
 
   constructor(
     @InjectModel(NFT.name) private nftModel: Model<NFTDocument>,
@@ -31,6 +35,7 @@ export class NFTService {
   ) {
     this.initFal();
     this.initHedera();
+    this.initGemini();
   }
 
   // ═════════════════════ INIT ═════════════════════
@@ -84,6 +89,16 @@ export class NFTService {
     }
   }
 
+  private initGemini() {
+    const apiKey = this.configService.get<string>('GEMINI_API_KEY');
+    if (apiKey) {
+      this.genAI = new GoogleGenerativeAI(apiKey);
+      console.log('[NFTService] Gemini AI configured for rich metadata ✓');
+    } else {
+      console.warn('[NFTService] GEMINI_API_KEY not set. Will fallback to simple metadata.');
+    }
+  }
+
   // ═════════════════════ USERS ═════════════════════
 
   async getOrCreateDefaultUser(): Promise<string> {
@@ -131,7 +146,30 @@ export class NFTService {
           i,
         );
 
-        // 3) Save to DB
+        // 3) Create Rich Metadata
+        let name = `${prompt.split(' ').slice(0, 4).join(' ')} #${i + 1}`;
+        let description = `AI-generated NFT using ${modelId}. Prompt: "${prompt}"`;
+
+        try {
+          if (this.genAI) {
+            const model = this.genAI.getGenerativeModel({ model: "gemini-2.5-flash" });
+            const result = await model.generateContent(`You are an expert art curator writing metadata for a newly minted NFT art piece based on the prompt: "${prompt}".
+Respond with EXACTLY two lines.
+Line 1: A short, creative, and catchy 2-5 word Title for the artwork. Do not wrap in quotes.
+Line 2: A highly descriptive, exciting, and professional 1-2 sentence description of the artwork. Do not wrap in quotes.
+Do not include any other text or labels like "Title:" or "Description:".`);
+            const responseText = result.response.text().trim().split('\n');
+            const cleanLines = responseText.map(l => l.trim()).filter(l => l.length > 0);
+            if (cleanLines.length >= 2) {
+              name = `${cleanLines[0].substring(0, 40)} #${i + 1}`;
+              description = cleanLines.slice(1).join(' ').substring(0, 500);
+            }
+          }
+        } catch (err) {
+          console.error('[NFTService] Failed to generate rich metadata with Gemini, falling back to simple text:', err);
+        }
+
+        // 4) Save to DB
         const nft = new this.nftModel({
           prompt,
           modelId,
@@ -143,8 +181,8 @@ export class NFTService {
           userId,
           creditsUsed: creditsNeeded / count,
           metadata: {
-            name: `${prompt.split(' ').slice(0, 4).join(' ')} #${i + 1}`,
-            description: `AI-generated NFT using ${modelId}. Prompt: "${prompt}"`,
+            name,
+            description,
             attributes: [
               { trait_type: 'Model', value: modelId },
               { trait_type: 'Generation', value: steps === 1 ? 'Single Step' : 'Multi Step' },
@@ -186,9 +224,7 @@ export class NFTService {
         return this.generateImageFal(fullPrompt, modelId, apiKey, referenceImage);
       case 'free':
       default:
-        // Pass referenceImage to free provider if supported (Pollinations supports init_image occasionally depending on endpoint, 
-        // but fal is the main endpoint for this feature. We will just pass it to fal primarily).
-        return this.generateImageFree(fullPrompt, index);
+        return this.generateImageFree(fullPrompt, index, referenceImage);
     }
   }
 
@@ -339,17 +375,22 @@ export class NFTService {
     }
   }
 
-  private async generateImageFree(fullPrompt: string, index: number): Promise<string> {
+  private async generateImageFree(fullPrompt: string, index: number, referenceImage?: string): Promise<string> {
     console.log('[NFTService] Falling back to free Pollinations.ai...');
     const encodedPrompt = encodeURIComponent(fullPrompt);
     const seed = Date.now() + index;
+
+    if (referenceImage) {
+      console.warn('[NFTService] Free provider (Pollinations) does not support base64 reference images via GET request. Generating text-only image instead.');
+    }
+
     const pollinationsUrl = `https://image.pollinations.ai/prompt/${encodedPrompt}?width=1024&height=1024&seed=${seed}&nologo=true&model=flux`;
 
     try {
-      const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 60000);
-      const prefetch = await fetch(pollinationsUrl, { signal: controller.signal, redirect: 'follow' });
-      clearTimeout(timeout);
+      // Use a simpler fetch without AbortController which can cause issues in Node 18+ for long requests
+      console.log(`[NFTService] Requesting free image generation...`);
+      const prefetch = await fetch(pollinationsUrl, { redirect: 'follow' });
+
       if (prefetch.ok) {
         console.log(`[NFTService] ✓ Free image ready`);
         return pollinationsUrl;
@@ -359,7 +400,7 @@ export class NFTService {
       console.warn(`[NFTService] Free provider failed: ${e.message}`);
     }
 
-    throw new InternalServerErrorException('Free image generation provider is currently unavailable. Please try using a premium provider with your own custom API key.');
+    throw new InternalServerErrorException('Free image generation provider is currently unavailable. Please try using a premium provider.');
   }
 
   // ═════════════════════ IPFS (PINATA) ═════════════════════
@@ -480,7 +521,7 @@ export class NFTService {
 
   // ═════════════════════ HEDERA MINT ═════════════════════
 
-  async mintOnHedera(nftId: string): Promise<any> {
+  async mintOnHedera(nftId: string, accountId?: string): Promise<any> {
     if (!this.hederaClient) {
       throw new BadRequestException('Hedera client not configured. Set HEDERA_OPERATOR_ID and HEDERA_OPERATOR_KEY in .env');
     }
@@ -493,24 +534,54 @@ export class NFTService {
     try {
       const tokenId = await this.getOrCreateNFTCollection();
       const metadataBytes = Buffer.from(nft.tokenURI);
+      const operatorKey = PrivateKey.fromStringECDSA(this.hederaOperatorKey);
 
+      // ── Step 1: Mint the NFT to the treasury ──
       const mintTx = new TokenMintTransaction()
         .setTokenId(TokenId.fromString(tokenId))
         .addMetadata(metadataBytes)
         .freezeWith(this.hederaClient);
 
-      const mintSign = await mintTx.sign(PrivateKey.fromStringECDSA(this.hederaOperatorKey));
+      const mintSign = await mintTx.sign(operatorKey);
       const mintSubmit = await mintSign.execute(this.hederaClient);
       const mintReceipt = await mintSubmit.getReceipt(this.hederaClient);
 
       const serialNumber = mintReceipt.serials[0]?.toNumber() || 0;
-      const txHash = mintSubmit.transactionId.toString();
+      const mintTxHash = mintSubmit.transactionId.toString();
 
-      console.log(`[NFTService] Minted NFT serial #${serialNumber} on Hedera (tx: ${txHash})`);
+      console.log(`[NFTService] Minted NFT serial #${serialNumber} on Hedera (tx: ${mintTxHash})`);
+
+      let transferTxHash = mintTxHash;
+
+      // ── Step 2: Transfer NFT to user's wallet if accountId is provided ──
+      if (accountId) {
+        try {
+          console.log(`[NFTService] Transferring NFT serial #${serialNumber} to ${accountId}...`);
+          const nftId = new NftId(TokenId.fromString(tokenId), serialNumber);
+
+          const transferTx = new TransferTransaction()
+            .addNftTransfer(
+              nftId,
+              AccountId.fromString(this.hederaOperatorId),
+              AccountId.fromString(accountId),
+            )
+            .freezeWith(this.hederaClient);
+
+          const transferSign = await transferTx.sign(operatorKey);
+          const transferSubmit = await transferSign.execute(this.hederaClient);
+          const transferReceipt = await transferSubmit.getReceipt(this.hederaClient);
+
+          transferTxHash = transferSubmit.transactionId.toString();
+          console.log(`[NFTService] ✅ NFT transferred to ${accountId} (tx: ${transferTxHash}, status: ${transferReceipt.status})`);
+        } catch (transferError: any) {
+          console.error(`[NFTService] ⚠️ Transfer failed (NFT remains in treasury): ${transferError.message}`);
+          // Don't throw — the NFT was still minted successfully, it just stays in the treasury
+        }
+      }
 
       await this.nftModel.findByIdAndUpdate(nftId, {
         isDeployed: true,
-        transactionHash: txHash,
+        transactionHash: transferTxHash,
         hederaTokenId: tokenId,
         hederaSerialNumber: serialNumber,
         contractAddress: tokenId,
@@ -518,14 +589,15 @@ export class NFTService {
       });
 
       const network = this.configService.get<string>('HEDERA_NETWORK') || 'testnet';
-      const hashscanUrl = `https://hashscan.io/${network}/transaction/${txHash}`;
+      const hashscanUrl = `https://hashscan.io/${network}/transaction/${transferTxHash}`;
 
       return {
         success: true,
-        transactionHash: txHash,
+        transactionHash: transferTxHash,
         hederaTokenId: tokenId,
         serialNumber,
         hashscanUrl,
+        transferredTo: accountId || null,
       };
     } catch (e: any) {
       console.error('[NFTService] Hedera mint error:', e.message);
@@ -560,6 +632,24 @@ export class NFTService {
     return tokenId;
   }
 
+  // ═════════════════════ SOLANA MINT ═════════════════════
+
+  async markSolanaMinted(nftId: string, txHash: string): Promise<any> {
+    const nft = await this.nftModel.findById(nftId).exec();
+    if (!nft) throw new BadRequestException('NFT not found');
+
+    await this.nftModel.findByIdAndUpdate(nftId, {
+      solanaMinted: true,
+      solanaTxHash: txHash,
+    });
+
+    return {
+      success: true,
+      message: 'NFT marked as minted on Solana',
+      solanaTxHash: txHash,
+    };
+  }
+
   // ═════════════════════ QUERIES ═════════════════════
 
   async getUserNFTs(userId: string): Promise<any[]> {
@@ -581,6 +671,22 @@ export class NFTService {
     const nft = await this.nftModel.findById(id).exec();
     if (!nft) throw new BadRequestException('NFT not found');
     return this.formatNFTResponse(nft);
+  }
+
+  async updateMetadata(nftId: string, dto: { name?: string; description?: string; attributes?: Array<{ trait_type: string; value: string }> }): Promise<any> {
+    const nft = await this.nftModel.findById(nftId).exec();
+    if (!nft) throw new BadRequestException('NFT not found');
+
+    const updatedMetadata = {
+      ...nft.metadata,
+      ...(dto.name !== undefined && { name: dto.name }),
+      ...(dto.description !== undefined && { description: dto.description }),
+      ...(dto.attributes !== undefined && { attributes: dto.attributes }),
+    };
+
+    await this.nftModel.findByIdAndUpdate(nftId, { metadata: updatedMetadata });
+    const updated = await this.nftModel.findById(nftId).exec();
+    return this.formatNFTResponse(updated);
   }
 
   // ═════════════════════ HELPERS ═════════════════════

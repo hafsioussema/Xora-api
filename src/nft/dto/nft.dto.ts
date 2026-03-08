@@ -67,3 +67,22 @@ export class NFTGenerationResponseDto {
   creditsUsed: number;
   remainingCredits: number;
 }
+
+export class UpdateNFTMetadataDto {
+  @IsOptional()
+  @IsString()
+  name?: string;
+
+  @IsOptional()
+  @IsString()
+  description?: string;
+
+  @IsOptional()
+  @IsArray()
+  attributes?: Array<{ trait_type: string; value: string }>;
+}
+
+export class UpdateNFTSolanaMintDto {
+  @IsString()
+  txHash: string;
+}

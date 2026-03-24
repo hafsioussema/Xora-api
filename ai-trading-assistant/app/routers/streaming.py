@@ -8,7 +8,7 @@ import json
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect, Depends
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
-from app.dependencies import get_database
+from app.dependencies import get_authenticated_user_id, get_database
 from app.services.websocket_manager import get_ws_manager
 from app.services.portfolio_change_detector import PortfolioChangeDetector
 from app.services.realtime_orchestrator import get_realtime_orchestrator
@@ -22,6 +22,7 @@ router = APIRouter(
 
 # Track active WebSocket connections
 active_price_streams: set = set()
+active_price_streams_by_symbol: dict[str, set[WebSocket]] = {}
 active_balance_streams: set = set()
 
 
@@ -59,6 +60,9 @@ async def websocket_price_stream(websocket: WebSocket, symbol: str, db: AsyncIOM
     """
     await websocket.accept()
     active_price_streams.add(websocket)
+    if symbol not in active_price_streams_by_symbol:
+        active_price_streams_by_symbol[symbol] = set()
+    active_price_streams_by_symbol[symbol].add(websocket)
     
     logger.info(f"💻 WebSocket client connected: {symbol}")
     
@@ -77,8 +81,9 @@ async def websocket_price_stream(websocket: WebSocket, symbol: str, db: AsyncIOM
             except Exception as e:
                 logger.error(f"❌ Failed to send price update: {e}")
         
-        # Start streaming with callback
-        await ws_manager.start_streaming(symbol, callback=send_price_update)
+        # Register callback for this client and start/reuse symbol stream.
+        ws_manager.register_listener(symbol, send_price_update)
+        await ws_manager.start_streaming(symbol)
         
         # Keep connection alive
         while True:
@@ -111,10 +116,18 @@ async def websocket_price_stream(websocket: WebSocket, symbol: str, db: AsyncIOM
     finally:
         if websocket in active_price_streams:
             active_price_streams.remove(websocket)
+        symbol_clients = active_price_streams_by_symbol.get(symbol)
+        if symbol_clients and websocket in symbol_clients:
+            symbol_clients.remove(websocket)
+        if symbol_clients is not None and len(symbol_clients) == 0:
+            active_price_streams_by_symbol.pop(symbol, None)
         
-        # Stop streaming when client disconnects
+        # Unregister this client listener only; stop symbol stream only when no clients remain.
         ws_manager = await get_ws_manager()
-        await ws_manager.stop_streaming(symbol)
+        remaining_listeners = ws_manager.unregister_listener(symbol, send_price_update)
+        remaining_clients = len(active_price_streams_by_symbol.get(symbol, set()))
+        if remaining_listeners == 0 and remaining_clients == 0:
+            await ws_manager.stop_streaming(symbol)
         
         try:
             await websocket.close()
@@ -230,7 +243,10 @@ async def websocket_balance_stream(websocket: WebSocket, db: AsyncIOMotorDatabas
 # ─────────────────────────────────────────────────────────────
 
 @router.get("/status")
-async def get_streaming_status(db: AsyncIOMotorDatabase = Depends(get_database)):
+async def get_streaming_status(
+    db: AsyncIOMotorDatabase = Depends(get_database),
+    _auth_user_id: str = Depends(get_authenticated_user_id),
+):
     """Get status of streaming connections and real-time orchestrator."""
     try:
         ws_manager = await get_ws_manager()
@@ -251,7 +267,11 @@ async def get_streaming_status(db: AsyncIOMotorDatabase = Depends(get_database))
 
 
 @router.post("/price/{symbol}/start")
-async def start_price_monitoring(symbol: str, db: AsyncIOMotorDatabase = Depends(get_database)):
+async def start_price_monitoring(
+    symbol: str,
+    db: AsyncIOMotorDatabase = Depends(get_database),
+    _auth_user_id: str = Depends(get_authenticated_user_id),
+):
     """Manually start price monitoring for a symbol."""
     try:
         ws_manager = await get_ws_manager()
@@ -277,7 +297,11 @@ async def start_price_monitoring(symbol: str, db: AsyncIOMotorDatabase = Depends
 
 
 @router.post("/price/{symbol}/stop")
-async def stop_price_monitoring(symbol: str, db: AsyncIOMotorDatabase = Depends(get_database)):
+async def stop_price_monitoring(
+    symbol: str,
+    db: AsyncIOMotorDatabase = Depends(get_database),
+    _auth_user_id: str = Depends(get_authenticated_user_id),
+):
     """Manually stop price monitoring for a symbol."""
     try:
         ws_manager = await get_ws_manager()
@@ -302,7 +326,10 @@ async def stop_price_monitoring(symbol: str, db: AsyncIOMotorDatabase = Depends(
 
 
 @router.get("/prices")
-async def get_latest_prices(db: AsyncIOMotorDatabase = Depends(get_database)):
+async def get_latest_prices(
+    db: AsyncIOMotorDatabase = Depends(get_database),
+    _auth_user_id: str = Depends(get_authenticated_user_id),
+):
     """Get all latest prices from WebSocket streams."""
     try:
         ws_manager = await get_ws_manager()

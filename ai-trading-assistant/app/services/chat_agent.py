@@ -423,7 +423,7 @@ class ChatAgentService:
             return
 
         preferred_tool = self._preferred_tool_for_message(intent, message)
-        if preferred_tool in {"predict", "risk", "explain"}:
+        if preferred_tool in {"get_price", "predict", "risk", "explain"}:
             preferred_args = {
                 "symbol": self._extract_symbol(message),
                 "timeframe": self._extract_timeframe(message),
@@ -549,6 +549,11 @@ class ChatAgentService:
                     yield {"type": "token", "content": tool_text}
 
         full_response = self._sanitize_response_text(full_response)
+        if not full_response.strip():
+            full_response = (
+                "I couldn't generate a complete answer this time. "
+                "Please retry your question, for example: 'Price HBAR'."
+            )
         yield {"type": "sources", "sources": sources}
         yield {"type": "source_details", "source_details": source_details}
 
@@ -674,7 +679,7 @@ class ChatAgentService:
             return cached
 
         preferred_tool = self._preferred_tool_for_message(intent, message)
-        if preferred_tool in {"predict", "risk", "explain"}:
+        if preferred_tool in {"get_price", "predict", "risk", "explain"}:
             preferred_args = {
                 "symbol": self._extract_symbol(message),
                 "timeframe": self._extract_timeframe(message),
@@ -1502,6 +1507,7 @@ class ChatAgentService:
         indicator_keywords = (
             "rsi", "macd", "bollinger", "support", "resistance", "ema", "sma", "trend analysis", "momentum"
         )
+        price_keywords = (r"\bprice\b", r"\bcost\b", r"\bquote\b", r"\bspot\b", r"\blast price\b", r"\bcurrent price\b")
 
         overview_phrasing = (
             "market overview", "clear market overview", "big picture", "overall view",
@@ -1509,6 +1515,9 @@ class ChatAgentService:
         )
         if any(p in msg for p in overview_phrasing):
             return None
+
+        if any(re.search(k, msg) for k in price_keywords):
+            return "get_price"
 
         # Educational questions should always go through Ollama for explanation,
         # never be short-circuited to a data tool like predict/risk.

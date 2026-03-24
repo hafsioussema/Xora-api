@@ -6,7 +6,7 @@ import logging
 from fastapi import APIRouter, Depends, Query
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
-from app.dependencies import get_database
+from app.dependencies import get_authenticated_user_id, get_database
 from app.services.orchestrators_portfolio import PortfolioOrchestrator
 from app.services.portfolio_analytics import PortfolioAnalyticsService
 
@@ -15,6 +15,7 @@ logger = logging.getLogger(__name__)
 router = APIRouter(
     prefix="/api/v1/portfolio",
     tags=["portfolio"],
+    dependencies=[Depends(get_authenticated_user_id)],
 )
 
 

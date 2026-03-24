@@ -116,12 +116,126 @@ class StrategyService:
         strategy = await self.strategies_repo.get_by_id(strategy_id, user_id=user_id)
         if not strategy or strategy.get("status") != "active":
             return None
+
+        symbol = strategy.get("symbol", "HBAR/USDT")
+        timeframe = strategy.get("timeframe", "1h")
+        entry_rules = strategy.get("entry_rules", {}) or {}
+        exit_rules = strategy.get("exit_rules", {}) or {}
+        position_sizing = strategy.get("position_sizing", {}) or {}
+
+        candles = await self.market_repo.get_candles(symbol, timeframe, limit=120)
+        if not candles or len(candles) < 40:
+            logger.info("No signal for %s: insufficient candles (%d)", strategy_id, len(candles) if candles else 0)
+            return None
+
+        candles = list(reversed(candles))
+        closes = [float(c.get("close", 0.0) or 0.0) for c in candles]
+        highs = [float(c.get("high", c.get("close", 0.0)) or 0.0) for c in candles]
+        lows = [float(c.get("low", c.get("close", 0.0)) or 0.0) for c in candles]
+        volumes = [float(c.get("volume", 0.0) or 0.0) for c in candles]
+
+        current_price = closes[-1]
+        if current_price <= 0:
+            return None
+
+        rsi_val = compute_rsi(closes)
+        macd_vals = compute_macd(closes)
+        bb_vals = compute_bollinger(closes)
+        vol_vals = compute_volume_features(volumes)
+        atr_val = compute_atr(highs, lows, closes)
+
+        conditions_met: list[bool] = []
+        reasons: list[str] = []
+        bullish_votes = 0
+        bearish_votes = 0
+
+        rsi_oversold = entry_rules.get("rsi_oversold")
+        if rsi_oversold is not None and rsi_val is not None:
+            cond = rsi_val < float(rsi_oversold)
+            conditions_met.append(cond)
+            reasons.append(f"RSI {rsi_val:.1f} < {float(rsi_oversold):.1f}" if cond else f"RSI not oversold ({rsi_val:.1f})")
+            bullish_votes += 1 if cond else 0
+
+        rsi_overbought = entry_rules.get("rsi_overbought")
+        if rsi_overbought is not None and rsi_val is not None:
+            cond = rsi_val > float(rsi_overbought)
+            conditions_met.append(cond)
+            reasons.append(f"RSI {rsi_val:.1f} > {float(rsi_overbought):.1f}" if cond else f"RSI not overbought ({rsi_val:.1f})")
+            bearish_votes += 1 if cond else 0
+
+        macd_hist = macd_vals.get("macd_histogram") if macd_vals else None
+        if entry_rules.get("macd_positive") is True and macd_hist is not None:
+            cond = macd_hist > 0
+            conditions_met.append(cond)
+            reasons.append("MACD histogram positive" if cond else "MACD histogram not positive")
+            bullish_votes += 1 if cond else 0
+
+        if entry_rules.get("macd_negative") is True and macd_hist is not None:
+            cond = macd_hist < 0
+            conditions_met.append(cond)
+            reasons.append("MACD histogram negative" if cond else "MACD histogram not negative")
+            bearish_votes += 1 if cond else 0
+
+        price_above_sma = entry_rules.get("price_above_sma")
+        if price_above_sma:
+            period = max(2, int(price_above_sma))
+            if len(closes) >= period:
+                sma = sum(closes[-period:]) / period
+                cond = current_price > sma
+                conditions_met.append(cond)
+                reasons.append(f"Price above SMA{period}" if cond else f"Price below SMA{period}")
+                bullish_votes += 1 if cond else 0
+
+        price_below_sma = entry_rules.get("price_below_sma")
+        if price_below_sma:
+            period = max(2, int(price_below_sma))
+            if len(closes) >= period:
+                sma = sum(closes[-period:]) / period
+                cond = current_price < sma
+                conditions_met.append(cond)
+                reasons.append(f"Price below SMA{period}" if cond else f"Price above SMA{period}")
+                bearish_votes += 1 if cond else 0
+
+        volume_spike = entry_rules.get("volume_spike")
+        if volume_spike is not None:
+            ratio = float(vol_vals.get("volume_ratio") or 0.0)
+            cond = ratio >= float(volume_spike)
+            conditions_met.append(cond)
+            reasons.append(f"Volume spike {ratio:.2f}x >= {float(volume_spike):.2f}x" if cond else f"Volume {ratio:.2f}x below spike threshold")
+
+        # If no explicit rule exists, avoid firing synthetic signals.
+        if not conditions_met or not all(conditions_met):
+            return None
+
+        if bearish_votes > bullish_votes:
+            direction = "short"
+        else:
+            direction = "long"
+
+        stop_loss_pct = float(exit_rules.get("stop_loss_pct", 2.0) or 2.0)
+        take_profit_pct = float(exit_rules.get("take_profit_pct", 5.0) or 5.0)
+
+        if atr_val and atr_val > 0:
+            atr_pct = (atr_val / current_price) * 100
+            stop_loss_pct = max(stop_loss_pct, min(atr_pct * 1.5, 10.0))
+
+        if direction == "long":
+            stop_loss = current_price * (1 - stop_loss_pct / 100.0)
+            take_profit = current_price * (1 + take_profit_pct / 100.0)
+        else:
+            stop_loss = current_price * (1 + stop_loss_pct / 100.0)
+            take_profit = current_price * (1 - take_profit_pct / 100.0)
+
+        signal_id = f"sig_{uuid.uuid4().hex[:8]}"
+        risk_pct = float(position_sizing.get("risk_percent", 0.0) or 0.0)
         signal = {
+            "signal_id": signal_id,
             "strategy_id": strategy_id,
             "user_id": strategy.get("user_id", "default"),
             "symbol": symbol,
             "direction": direction,
             "entry_price": current_price,
+            "suggested_qty": round(risk_pct, 4),
             "stop_loss": round(stop_loss, 6),
             "take_profit": round(take_profit, 6),
             "confidence": round(len([c for c in conditions_met if c]) / max(len(conditions_met), 1), 2),

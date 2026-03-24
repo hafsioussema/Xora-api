@@ -4,10 +4,14 @@ Monitoring Router
 from fastapi import APIRouter, Depends
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
-from app.dependencies import get_database
+from app.dependencies import get_authenticated_user_id, get_database
 from app.services.monitoring import MonitoringService
 
-router = APIRouter(prefix="/api/v1/monitoring", tags=["Monitoring"])
+router = APIRouter(
+    prefix="/api/v1/monitoring",
+    tags=["Monitoring"],
+    dependencies=[Depends(get_authenticated_user_id)],
+)
 
 
 def _service(db: AsyncIOMotorDatabase = Depends(get_database)) -> MonitoringService:

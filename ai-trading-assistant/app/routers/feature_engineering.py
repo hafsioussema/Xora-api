@@ -4,11 +4,15 @@ Feature Engineering Router
 from fastapi import APIRouter, Depends, Query, HTTPException
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
-from app.dependencies import get_database
+from app.dependencies import get_authenticated_user_id, get_database
 from app.services.feature_engineering import FeatureEngineeringService
 from app.models.features import ComputeRequest
 
-router = APIRouter(prefix="/api/v1/features", tags=["Feature Engineering"])
+router = APIRouter(
+    prefix="/api/v1/features",
+    tags=["Feature Engineering"],
+    dependencies=[Depends(get_authenticated_user_id)],
+)
 
 
 def _service(db: AsyncIOMotorDatabase = Depends(get_database)) -> FeatureEngineeringService:

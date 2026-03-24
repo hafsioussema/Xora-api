@@ -6,11 +6,15 @@ import logging
 from fastapi import APIRouter, Depends, Query, HTTPException
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
-from app.dependencies import get_database
+from app.dependencies import get_authenticated_user_id, get_database
 from app.services.data_collector import DataCollectorService
 
 logger = logging.getLogger(__name__)
-router = APIRouter(prefix="/api/v1/data", tags=["Data Collector"])
+router = APIRouter(
+    prefix="/api/v1/data",
+    tags=["Data Collector"],
+    dependencies=[Depends(get_authenticated_user_id)],
+)
 
 
 def _service(db: AsyncIOMotorDatabase = Depends(get_database)) -> DataCollectorService:

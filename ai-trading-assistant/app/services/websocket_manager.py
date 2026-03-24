@@ -137,10 +137,7 @@ class BinanceWebSocketManager:
         
         # Register listener if provided
         if callback:
-            if symbol not in self.listeners:
-                self.listeners[symbol] = set()
-            self.listeners[symbol].add(callback)
-            logger.info(f"✅ Listener registered for {symbol}")
+            self.register_listener(symbol, callback)
         
         # Check if already streaming
         if symbol in self.watchers:
@@ -182,6 +179,27 @@ class BinanceWebSocketManager:
         logger.info(f"✅ Streaming started for {symbol}")
         return task
 
+    def register_listener(self, symbol: str, callback: Callable) -> int:
+        """Register callback listener and return listener count for the symbol."""
+        if symbol not in self.listeners:
+            self.listeners[symbol] = set()
+        self.listeners[symbol].add(callback)
+        count = len(self.listeners[symbol])
+        logger.info("✅ Listener registered for %s (listeners=%d)", symbol, count)
+        return count
+
+    def unregister_listener(self, symbol: str, callback: Callable) -> int:
+        """Unregister callback listener and return remaining listener count for the symbol."""
+        listeners = self.listeners.get(symbol)
+        if not listeners:
+            return 0
+        listeners.discard(callback)
+        remaining = len(listeners)
+        if remaining == 0:
+            self.listeners.pop(symbol, None)
+        logger.info("🔌 Listener removed for %s (listeners=%d)", symbol, remaining)
+        return remaining
+
     async def stop_streaming(self, symbol: str) -> bool:
         """Stop streaming for a symbol."""
         if symbol in self.watchers:
@@ -193,6 +211,7 @@ class BinanceWebSocketManager:
                 pass
             
             del self.watchers[symbol]
+            self.listeners.pop(symbol, None)
             logger.info(f"🛑 Streaming stopped for {symbol}")
             return True
         

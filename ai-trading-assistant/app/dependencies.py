@@ -136,7 +136,7 @@ async def _validate_token_http(token: str) -> str:
 
 
 async def get_authenticated_user_id(
-    request: Request,
+    conn: HTTPConnection,
     redis: Redis | None = Depends(get_redis),
 ) -> str:
     """
@@ -145,18 +145,18 @@ async def get_authenticated_user_id(
     """
     if not settings.auth_enabled:
         if settings.api_debug:
-            fallback_user = request.headers.get("x-user-id", "").strip()
+            fallback_user = conn.headers.get("x-user-id", "").strip()
             if fallback_user:
                 return fallback_user
         raise HTTPException(status_code=401, detail="Authentication required")
 
-    token = getattr(request.state, "auth_token", None)
+    token = getattr(conn.state, "auth_token", None)
     if not token:
-        auth_header = request.headers.get("authorization", "")
+        auth_header = conn.headers.get("authorization", "")
         if auth_header.lower().startswith("bearer "):
             token = auth_header[7:].strip()
     if not token:
-        token = request.headers.get("x-auth-token", "").strip()
+        token = conn.headers.get("x-auth-token", "").strip()
     if not token:
         raise HTTPException(status_code=401, detail="Missing authentication token")
 

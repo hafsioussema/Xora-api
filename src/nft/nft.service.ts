@@ -4,6 +4,8 @@ import { ConfigService } from '@nestjs/config';
 import { Model } from 'mongoose';
 import { NFT, NFTDocument } from './schemas/nft.schema';
 import { GenerateNFTDto, NFTGenerationResponseDto } from './dto/nft.dto';
+import { Queue } from 'bullmq';
+import { InjectQueue } from '@nestjs/bullmq';
 import { User } from '../users/schemas/user.schema';
 import { fal } from '@fal-ai/client';
 import {
@@ -32,6 +34,7 @@ export class NFTService {
     @InjectModel(NFT.name) private nftModel: Model<NFTDocument>,
     @InjectModel(User.name) private userModel: Model<User>,
     private configService: ConfigService,
+    @InjectQueue('nft-generation') private nftQueue: Queue,
   ) {
     this.initFal();
     this.initHedera();
@@ -119,7 +122,7 @@ export class NFTService {
 
   // ═════════════════════ GENERATE ═════════════════════
 
-  async generateNFT(userId: string, generateNFTDto: GenerateNFTDto): Promise<NFTGenerationResponseDto> {
+  async generateNFT(userId: string, generateNFTDto: GenerateNFTDto): Promise<any> {
     const user = await this.userModel.findById(userId);
     if (!user) throw new BadRequestException('User not found');
 
@@ -131,82 +134,96 @@ export class NFTService {
     try {
       const { prompt, modelId, supply, styles, steps = 1, provider = 'free', apiKey, referenceImage } = generateNFTDto;
       const count = generateNFTDto.singleImage ? 1 : supply;
-      const savedNFTs = [];
+      const jobIds = [];
+
+      // Deduct credits immediately
+      await this.userModel.findByIdAndUpdate(userId, { $inc: { credits: -creditsNeeded } }, { new: true });
 
       for (let i = 0; i < count; i++) {
-        // 1) Generate image with AI
-        const imageUrl = await this.generateImage(prompt, modelId, styles, i, provider, apiKey, referenceImage);
-
-        // 2) Upload to IPFS (image + metadata)
-        const { ipfsImageUrl, tokenURI } = await this.uploadToIPFS(
-          imageUrl,
-          prompt,
-          modelId,
-          styles,
-          i,
-        );
-
-        // 3) Create Rich Metadata
-        let name = `${prompt.split(' ').slice(0, 4).join(' ')} #${i + 1}`;
-        let description = `AI-generated NFT using ${modelId}. Prompt: "${prompt}"`;
-
-        try {
-          if (this.genAI) {
-            const model = this.genAI.getGenerativeModel({ model: "gemini-2.5-flash" });
-            const result = await model.generateContent(`You are an expert art curator writing metadata for a newly minted NFT art piece based on the prompt: "${prompt}".
-Respond with EXACTLY two lines.
-Line 1: A short, creative, and catchy 2-5 word Title for the artwork. Do not wrap in quotes.
-Line 2: A highly descriptive, exciting, and professional 1-2 sentence description of the artwork. Do not wrap in quotes.
-Do not include any other text or labels like "Title:" or "Description:".`);
-            const responseText = result.response.text().trim().split('\n');
-            const cleanLines = responseText.map(l => l.trim()).filter(l => l.length > 0);
-            if (cleanLines.length >= 2) {
-              name = `${cleanLines[0].substring(0, 40)} #${i + 1}`;
-              description = cleanLines.slice(1).join(' ').substring(0, 500);
-            }
-          }
-        } catch (err) {
-          console.error('[NFTService] Failed to generate rich metadata with Gemini, falling back to simple text:', err);
-        }
-
-        // 4) Save to DB
-        const nft = new this.nftModel({
-          prompt,
-          modelId,
-          supply: generateNFTDto.singleImage ? supply : 1,
-          styles,
-          imageUrl,
-          ipfsImageUrl,
-          tokenURI,
-          userId,
-          creditsUsed: creditsNeeded / count,
-          metadata: {
-            name,
-            description,
-            attributes: [
-              { trait_type: 'Model', value: modelId },
-              { trait_type: 'Generation', value: steps === 1 ? 'Single Step' : 'Multi Step' },
-              ...(styles.length > 0 ? [{ trait_type: 'Style', value: styles.join(', ') }] : []),
-            ],
-          },
+        const job = await this.nftQueue.add('generate-single', {
+          prompt, modelId, supply: generateNFTDto.singleImage ? supply : 1, styles, steps, provider, apiKey, referenceImage, userId, i, creditsUsed: creditsNeeded / count
         });
-        const savedNFT = await nft.save();
-        savedNFTs.push(savedNFT);
+        jobIds.push(job.id);
       }
-
-      // Deduct credits
-      await this.userModel.findByIdAndUpdate(userId, { $inc: { credits: -creditsNeeded } }, { new: true });
 
       return {
         success: true,
-        nfts: savedNFTs.map(nft => this.formatNFTResponse(nft)),
+        message: 'NFT batch validation queued perfectly.',
+        jobIds,
         creditsUsed: creditsNeeded,
         remainingCredits: user.credits - creditsNeeded,
       };
     } catch (error: any) {
-      console.error('NFT Generation Error:', error);
-      throw new InternalServerErrorException(`Failed to generate NFT: ${error.message}`);
+      console.error('NFT Generation Queue Error:', error);
+      throw new InternalServerErrorException(`Failed to queue NFT: ${error.message}`);
     }
+  }
+
+  async processSingleNFTGeneration(data: any): Promise<any> {
+    const { prompt, modelId, supply, styles, steps, provider, apiKey, referenceImage, userId, i, creditsUsed } = data;
+    
+    // 1) Generate image with AI
+    const imageUrl = await this.generateImage(prompt, modelId, styles, i, provider, apiKey, referenceImage);
+
+    // 2) Upload to IPFS (image + metadata)
+    const { ipfsImageUrl, tokenURI } = await this.uploadToIPFS(imageUrl, prompt, modelId, styles, i);
+
+    // 3) Create Rich Metadata
+    let name = `${prompt.split(' ').slice(0, 4).join(' ')} #${i + 1}`;
+    let description = `AI-generated NFT using ${modelId}. Prompt: "${prompt}"`;
+
+    try {
+      if (this.genAI) {
+        const model = this.genAI.getGenerativeModel({ model: "gemini-2.5-flash" });
+        const result = await model.generateContent(`You are an expert art curator writing metadata for a newly minted NFT art piece based on the prompt: "${prompt}".\nRespond with EXACTLY two lines.\nLine 1: A short, creative, and catchy 2-5 word Title for the artwork. Do not wrap in quotes.\nLine 2: A highly descriptive, exciting, and professional 1-2 sentence description of the artwork. Do not wrap in quotes.\nDo not include any other text or labels like "Title:" or "Description:".`);
+        const responseText = result.response.text().trim().split('\n');
+        const cleanLines = responseText.map(l => l.trim()).filter(l => l.length > 0);
+        if (cleanLines.length >= 2) {
+          name = `${cleanLines[0].substring(0, 40)} #${i + 1}`;
+          description = cleanLines.slice(1).join(' ').substring(0, 500);
+        }
+      }
+    } catch (err) {
+      console.error('[NFTService] Failed to generate rich metadata with Gemini, falling back to simple text:', err);
+    }
+
+    // 4) Save to DB
+    const nft = new this.nftModel({
+      prompt,
+      modelId,
+      supply,
+      styles,
+      imageUrl,
+      ipfsImageUrl,
+      tokenURI,
+      userId,
+      creditsUsed,
+      metadata: {
+        name,
+        description,
+        attributes: [
+          { trait_type: 'Model', value: modelId },
+          { trait_type: 'Generation', value: steps === 1 ? 'Single Step' : 'Multi Step' },
+          ...(styles.length > 0 ? [{ trait_type: 'Style', value: styles.join(', ') }] : []),
+        ],
+      },
+    });
+    const saved = await nft.save();
+    return this.formatNFTResponse(saved);
+  }
+
+  async getJobStatus(jobId: string) {
+    const job = await this.nftQueue.getJob(jobId);
+    if (!job) throw new BadRequestException(`Job ${jobId} not found`);
+    const isCompleted = await job.isCompleted();
+    const isFailed = await job.isFailed();
+    return {
+      id: job.id,
+      isCompleted,
+      isFailed,
+      failedReason: job.failedReason,
+      result: isCompleted ? job.returnvalue : null
+    };
   }
 
   // ═════════════════════ AI IMAGE GEN ═════════════════════

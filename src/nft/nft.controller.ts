@@ -61,6 +61,18 @@ export class NFTController {
     return this.nftService.generateNFT(userId, generateNFTDto);
   }
 
+  @Get('jobs/:id')
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth('JWT')
+  @ApiOperation({ summary: 'Get the status of an NFT generation background job' })
+  @ApiResponse({
+    status: 200,
+    description: 'Job status retrieved successfully',
+  })
+  async getJobStatus(@Param('id') id: string): Promise<any> {
+    return this.nftService.getJobStatus(id);
+  }
+
   @Post('upload')
   @UseGuards(JwtAuthGuard)
   @ApiBearerAuth('JWT')

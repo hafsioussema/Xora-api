@@ -169,9 +169,10 @@ Return ONLY valid JSON, no additional text or markdown.`;
    */
   private async generateWithGemini(systemPrompt: string, userPrompt: string): Promise<ContractBlueprint> {
     const model = this.genAI.getGenerativeModel({
-      model: 'gemini-2.0-flash',
+      model: 'gemini-2.5-flash-lite',
       generationConfig: {
         responseMimeType: 'application/json',
+        maxOutputTokens: 8192,
       },
     });
 
@@ -180,7 +181,13 @@ Return ONLY valid JSON, no additional text or markdown.`;
       { text: userPrompt },
     ]);
 
-    const content = response.response.candidates?.[0]?.content?.parts?.[0]?.text;
+    // gemini-2.5-pro returns thinking parts first — skip them
+    const parts = response.response.candidates?.[0]?.content?.parts || [];
+    const content = parts
+      .filter((p: any) => !p.thought)
+      .map((p: any) => p.text || '')
+      .join('')
+      .trim();
     if (!content) {
       throw new Error('No response from Gemini');
     }
@@ -414,7 +421,11 @@ RULES:
 5. Do NOT use any imports or external libraries
 6. Make sure all variables are declared before use
 7. Make sure all functions have correct return statements
-8. Do NOT output explanations, only the complete Solidity code`;
+8. Do NOT output explanations, only the complete Solidity code
+9. Do NOT use NatSpec tags (@return, @param, @dev) — use plain // comments only
+10. Keep functions short (max 10-12 local variables) to avoid "Stack too deep" errors — split big functions into helpers
+11. Only use valid Solidity types: uint8/16/32/64/128/256, NOT uint252 or other non-standard sizes
+12. NEVER use string.length — Solidity strings do NOT have a .length member. Use bytes(myString).length instead`;
 
     try {
       let code: string;
@@ -459,6 +470,12 @@ CRITICAL SOLIDITY PITFALLS (NEVER do these):
 15. NEVER use .push() on a fixed-size array. Only use .push() on dynamic arrays (declared without a size).
 16. NEVER compare strings with ==. Use keccak256(abi.encodePacked(a)) == keccak256(abi.encodePacked(b)).
 17. ALWAYS declare mappings as state variables, never inside structs that need assignment.
+18. NEVER use NatSpec @return tags unless you specify the exact return variable name first (e.g. @return myVar The description). If unsure, do NOT use @return at all. Prefer plain // comments.
+19. NEVER use @dev, @param, @return NatSpec tags — use plain // or /* */ comments only.
+20. Keep functions SHORT — max 10-12 local variables per function to avoid "Stack too deep" errors. Split complex logic into helper functions.
+21. ONLY use standard Solidity types: uint8, uint16, ..., uint256, int8, ..., int256, bytes1...bytes32. NEVER use non-standard types like uint252, uint12, bytes33, etc.
+22. Avoid returning too many values from a single function (max 4-5). Use a struct return instead.
+23. NEVER use string.length — Solidity strings do NOT have a .length member. To get string length use bytes(myString).length instead.
 
 For access control, use this inline pattern:
     address public owner;
@@ -487,15 +504,23 @@ Output ONLY the complete Solidity code. No markdown, no explanations, no comment
    */
   private async generateCodeWithGemini(systemPrompt: string, userPrompt: string): Promise<string> {
     const model = this.genAI.getGenerativeModel({
-      model: 'gemini-2.0-flash',
+      model: 'gemini-2.5-flash-lite',
+      generationConfig: {
+        maxOutputTokens: 16384,
+      },
     });
 
-    const response = await model.generateContent([
-      { text: systemPrompt },
-      { text: userPrompt },
-    ]);
+    const response = await model.generateContent({
+      contents: [{ role: 'user', parts: [{ text: systemPrompt }, { text: userPrompt }] }],
+    });
 
-    const content = response.response.candidates?.[0]?.content?.parts?.[0]?.text;
+    // gemini-2.5-pro returns thinking parts first — skip them
+    const parts2 = response.response.candidates?.[0]?.content?.parts || [];
+    const content = parts2
+      .filter((p: any) => !p.thought)
+      .map((p: any) => p.text || '')
+      .join('')
+      .trim();
     if (!content) {
       throw new Error('No response from Gemini');
     }

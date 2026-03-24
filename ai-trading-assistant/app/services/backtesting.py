@@ -5,6 +5,7 @@ simulates prediction-based trading, and produces structured reports.
 """
 import logging
 import uuid
+import itertools
 from datetime import datetime, timezone
 
 from motor.motor_asyncio import AsyncIOMotorDatabase
@@ -17,6 +18,9 @@ from app.services.backtest_metrics import (
     compute_trade_metrics,
     build_equity_curve,
     compute_sharpe_ratio,
+    compute_sortino_ratio,
+    compute_annualized_return,
+    compute_confidence_reliability,
     generate_walk_forward_splits,
     simulate_prediction_trades,
     validate_backtest_metrics,
@@ -45,6 +49,7 @@ class BacktestingService:
 
     async def run_backtest(
         self,
+        user_id: str,
         strategy_name: str = "ml_prediction",
         symbol: str = "HBAR/USDT",
         timeframe: str = "1h",
@@ -72,6 +77,7 @@ class BacktestingService:
         # Create pending record
         doc = {
             "backtest_id": backtest_id,
+            "user_id": user_id,
             "strategy_name": strategy_name,
             "symbol": symbol,
             "timeframe": timeframe,
@@ -92,10 +98,23 @@ class BacktestingService:
                 symbol, timeframe, start_date, end_date
             )
 
+            if len(prices) < 10:
+                msg = (
+                    f"Insufficient market data: {len(prices)} candles (need >= 10). "
+                    "Use 'Update Data' button to fetch candles from Binance first."
+                )
+                await self._mark_failed(backtest_id, user_id, msg)
+                doc["status"] = "failed"
+                doc["error_message"] = msg
+                doc.pop("_id", None)
+                return doc
+
             if len(predictions) < 10:
                 await self._mark_failed(
                     backtest_id,
-                    f"Insufficient predictions: {len(predictions)} (need >= 10)",
+                    user_id,
+                    f"Insufficient predictions: {len(predictions)} (need >= 10). "
+                    "Ensure indicator data or ML models are available.",
                 )
                 doc["status"] = "failed"
                 doc["error_message"] = f"Insufficient predictions: {len(predictions)}"
@@ -105,18 +124,36 @@ class BacktestingService:
             initial_capital = params.get("initial_capital", 10000.0)
             stop_loss = params.get("stop_loss_pct", 2.0)
             take_profit = params.get("take_profit_pct", 5.0)
-            min_conf = params.get("min_confidence", 0.5)
+            min_conf = params.get("min_confidence", 0.4)
+            slippage = params.get("slippage_bps", 0.0)
+            fee_bps = params.get("fee_bps", 10.0)
 
             if walk_forward:
                 results = self._run_walk_forward(
                     predictions, prices,
-                    train_window=params.get("train_window", 200),
-                    test_window=params.get("test_window", 50),
+                    train_window=params.get("train_window", 80),
+                    test_window=params.get("test_window", 20),
                     stop_loss_pct=stop_loss,
                     take_profit_pct=take_profit,
                     min_confidence=min_conf,
                     initial_capital=initial_capital,
+                    slippage_bps=slippage,
+                    fee_bps=fee_bps,
+                    timeframe=timeframe,
                 )
+                # Auto-fallback: if walk-forward produced 0 trades, retry with simple mode
+                if results["metrics"].get("total_trades", 0) == 0:
+                    logger.warning("  ⚠️  Walk-forward produced 0 trades, falling back to simple mode")
+                    results = self._run_simple(
+                        predictions, prices,
+                        stop_loss_pct=stop_loss,
+                        take_profit_pct=take_profit,
+                        min_confidence=min_conf,
+                        initial_capital=initial_capital,
+                        slippage_bps=slippage,
+                        fee_bps=fee_bps,
+                        timeframe=timeframe,
+                    )
             else:
                 results = self._run_simple(
                     predictions, prices,
@@ -124,7 +161,31 @@ class BacktestingService:
                     take_profit_pct=take_profit,
                     min_confidence=min_conf,
                     initial_capital=initial_capital,
+                    slippage_bps=slippage,
+                    fee_bps=fee_bps,
+                    timeframe=timeframe,
                 )
+
+            # Final fallback for sparse/neutral ML outputs: rebuild indicator predictions and rerun
+            if results["metrics"].get("total_trades", 0) == 0 and strategy_name == "ml_prediction":
+                indicator_preds = self._build_indicator_predictions(prices, symbol, timeframe)
+                if len(indicator_preds) >= 10:
+                    logger.warning(
+                        "  ⚠️  0 trades with ML predictions; retrying with indicator-derived predictions (%d)",
+                        len(indicator_preds),
+                    )
+                    results = self._run_simple(
+                        indicator_preds,
+                        prices,
+                        stop_loss_pct=stop_loss,
+                        take_profit_pct=take_profit,
+                        min_confidence=min_conf,
+                        initial_capital=initial_capital,
+                        slippage_bps=slippage,
+                        fee_bps=fee_bps,
+                        timeframe=timeframe,
+                    )
+                    results["metrics"]["signal_source"] = "indicator_fallback"
 
             # Validate results for realism
             validation_warnings = validate_backtest_metrics(results["metrics"])
@@ -142,7 +203,7 @@ class BacktestingService:
                 "predictions_used": len(predictions),
                 "completed_at": datetime.now(timezone.utc),
             }
-            await self.backtests_repo.update_full(backtest_id, update)
+            await self.backtests_repo.update_full(backtest_id, update, user_id=user_id)
 
             doc.update(update)
             logger.info(
@@ -157,11 +218,70 @@ class BacktestingService:
 
         except Exception as exc:
             logger.error("  ❌ Backtest %s failed: %s", backtest_id, exc, exc_info=True)
-            await self._mark_failed(backtest_id, str(exc))
+            await self._mark_failed(backtest_id, user_id, str(exc))
             doc["status"] = "failed"
             doc["error_message"] = str(exc)
             doc.pop("_id", None)
             return doc
+
+    async def run_optimization(
+        self,
+        user_id: str,
+        strategy_name: str = "ml_prediction",
+        symbol: str = "HBAR/USDT",
+        timeframe: str = "1h",
+        start_date: datetime | None = None,
+        end_date: datetime | None = None,
+        stop_loss_pct_range: list[float] = [1.0, 2.0, 3.0],
+        take_profit_pct_range: list[float] = [2.0, 5.0, 10.0],
+        walk_forward: bool = True,
+    ) -> dict:
+        """Run grid-search optimization for multiple parameter combinations."""
+        logger.info(f"🔎 Starting Grid Search Optimization for {symbol} on {timeframe}")
+        
+        # Load data once
+        predictions, prices = await self._load_data(symbol, timeframe, start_date, end_date)
+        if len(prices) < 10 or len(predictions) < 10:
+             raise ValueError("Insufficient data for optimization. Min 10 bars required.")
+
+        best_results = []
+        combinations = list(itertools.product(stop_loss_pct_range, take_profit_pct_range))
+        
+        for sl, tp in combinations:
+            if walk_forward:
+                res = self._run_walk_forward(
+                    predictions, prices,
+                    train_window=200, test_window=50,
+                    stop_loss_pct=sl, take_profit_pct=tp,
+                    min_confidence=0.5, initial_capital=10000.0, slippage_bps=0.0, fee_bps=10.0, timeframe=timeframe
+                )
+            else:
+                res = self._run_simple(
+                    predictions, prices,
+                    stop_loss_pct=sl, take_profit_pct=tp,
+                    min_confidence=0.5, initial_capital=10000.0, slippage_bps=0.0, fee_bps=10.0, timeframe=timeframe
+                )
+            
+            metrics = res["metrics"]
+            best_results.append({
+                "parameters": {"stop_loss_pct": sl, "take_profit_pct": tp},
+                "metrics": {
+                    "sharpe_ratio": metrics.get("sharpe_ratio", 0.0),
+                    "total_return_pct": metrics.get("total_return_pct", 0.0),
+                    "win_rate": metrics.get("win_rate", 0.0),
+                    "total_trades": metrics.get("total_trades", 0)
+                }
+            })
+            
+        # Sort by sharpe ratio descending
+        best_results.sort(key=lambda x: x["metrics"]["sharpe_ratio"], reverse=True)
+        
+        return {
+            "symbol": symbol,
+            "timeframe": timeframe,
+            "combinations_tested": len(combinations),
+            "top_results": best_results[:5]
+        }
 
     # ── Walk-Forward Engine ──────────────────────────────────
 
@@ -175,6 +295,9 @@ class BacktestingService:
         take_profit_pct: float,
         min_confidence: float,
         initial_capital: float,
+        slippage_bps: float,
+        fee_bps: float,
+        timeframe: str,
     ) -> dict:
         """
         Walk-forward validation: slide a train/test window across time.
@@ -191,7 +314,7 @@ class BacktestingService:
             logger.warning("  ⚠️  Not enough data for walk-forward, falling back to simple")
             return self._run_simple(
                 predictions, prices,
-                stop_loss_pct, take_profit_pct, min_confidence, initial_capital,
+                stop_loss_pct, take_profit_pct, min_confidence, initial_capital, slippage_bps, fee_bps, timeframe
             )
 
         all_trades = []
@@ -204,7 +327,7 @@ class BacktestingService:
 
             fold_trades = simulate_prediction_trades(
                 test_preds, test_prices,
-                stop_loss_pct, take_profit_pct, min_confidence,
+                stop_loss_pct, take_profit_pct, min_confidence, slippage_bps, fee_bps
             )
 
             fold_metrics = compute_trade_metrics(fold_trades)
@@ -216,15 +339,30 @@ class BacktestingService:
         trade_metrics = compute_trade_metrics(all_trades)
         equity_points, drawdown_stats = build_equity_curve(all_trades, initial_capital)
         returns = [t["pnl_pct"] for t in all_trades]
-        sharpe = compute_sharpe_ratio(returns)
+        periods_per_year = _periods_per_year(timeframe)
+        sharpe = compute_sharpe_ratio(returns, periods_per_year=periods_per_year)
+        sortino = compute_sortino_ratio(returns, periods_per_year=periods_per_year)
+        annualized_return = compute_annualized_return(
+            drawdown_stats.get("equity_return_pct", trade_metrics.get("total_return_pct", 0.0)),
+            periods=max(len(prices), 1),
+            periods_per_year=periods_per_year,
+        )
+        confidence_reliability = compute_confidence_reliability(all_trades)
 
         metrics = {
             **trade_metrics,
             "sharpe_ratio": sharpe,
+            "sortino_ratio": sortino,
+            "annualized_return_pct": annualized_return,
             **drawdown_stats,
+            "confidence_reliability": confidence_reliability,
             "walk_forward_folds": len(splits),
             "per_fold_results": fold_results,
         }
+        # Use compounded equity return as the authoritative total_return_pct
+        metrics["total_return_pct"] = drawdown_stats.get(
+            "equity_return_pct", trade_metrics.get("total_return_pct", 0.0)
+        )
 
         return {
             "metrics": metrics,
@@ -242,25 +380,43 @@ class BacktestingService:
         take_profit_pct: float,
         min_confidence: float,
         initial_capital: float,
+        slippage_bps: float,
+        fee_bps: float,
+        timeframe: str,
     ) -> dict:
         """Simple full-period backtest (no walk-forward)."""
         trades = simulate_prediction_trades(
             predictions, prices,
-            stop_loss_pct, take_profit_pct, min_confidence,
+            stop_loss_pct, take_profit_pct, min_confidence, slippage_bps, fee_bps
         )
 
         trade_metrics = compute_trade_metrics(trades)
         equity_points, drawdown_stats = build_equity_curve(trades, initial_capital)
         returns = [t["pnl_pct"] for t in trades]
-        sharpe = compute_sharpe_ratio(returns)
+        periods_per_year = _periods_per_year(timeframe)
+        sharpe = compute_sharpe_ratio(returns, periods_per_year=periods_per_year)
+        sortino = compute_sortino_ratio(returns, periods_per_year=periods_per_year)
+        annualized_return = compute_annualized_return(
+            drawdown_stats.get("equity_return_pct", trade_metrics.get("total_return_pct", 0.0)),
+            periods=max(len(prices), 1),
+            periods_per_year=periods_per_year,
+        )
+        confidence_reliability = compute_confidence_reliability(trades)
 
         metrics = {
             **trade_metrics,
             "sharpe_ratio": sharpe,
+            "sortino_ratio": sortino,
+            "annualized_return_pct": annualized_return,
             **drawdown_stats,
+            "confidence_reliability": confidence_reliability,
             "walk_forward_folds": 0,
             "per_fold_results": [],
         }
+        # Use compounded equity return as the authoritative total_return_pct
+        metrics["total_return_pct"] = drawdown_stats.get(
+            "equity_return_pct", trade_metrics.get("total_return_pct", 0.0)
+        )
 
         return {
             "metrics": metrics,
@@ -278,17 +434,41 @@ class BacktestingService:
         end_date: datetime | None,
     ) -> tuple[list[dict], list[dict]]:
         """Load historical predictions and prices, sorted chronologically."""
+        # Load price data
+        prices = await self.market_repo.get_candles(
+            symbol, timeframe, limit=5000
+        )
+
+        # ── Auto-fetch from Binance if insufficient data ─────
+        if len(prices) < 50:
+            logger.info(
+                "  📡 Only %d candles in DB for %s/%s — auto-fetching 500 from Binance...",
+                len(prices), symbol, timeframe,
+            )
+            try:
+                from app.services.data_collector import DataCollectorService
+                collector = DataCollectorService(self.market_repo.db)
+                result = await collector.collect_market_data(
+                    symbol=symbol, timeframe=timeframe, limit=1000
+                )
+                logger.info(
+                    "  ✅ Fetched %d candles from Binance",
+                    result.get("candles_upserted", 0),
+                )
+                # Reload prices after fetch
+                prices = await self.market_repo.get_candles(
+                    symbol, timeframe, limit=5000
+                )
+            except Exception as exc:
+                logger.warning("  ⚠️ Auto-fetch from Binance failed: %s", exc)
+
+        prices = list(reversed(prices))  # oldest first
+
         # Load predictions
         preds = await self.predictions_repo.get_predictions(
             symbol, timeframe, limit=5000
         )
         preds = list(reversed(preds))  # oldest first
-
-        # Load price data
-        prices = await self.market_repo.get_candles(
-            symbol, timeframe, limit=5000
-        )
-        prices = list(reversed(prices))  # oldest first
 
         # Time-filter if dates are provided
         if start_date:
@@ -400,26 +580,26 @@ class BacktestingService:
 
         return predictions
 
-    async def _mark_failed(self, backtest_id: str, error: str) -> None:
+    async def _mark_failed(self, backtest_id: str, user_id: str, error: str) -> None:
         await self.backtests_repo.update_full(backtest_id, {
             "status": "failed",
             "error_message": error,
             "completed_at": datetime.now(timezone.utc),
-        })
+        }, user_id=user_id)
 
     # ── Queries ───────────────────────────────────────────────
 
-    async def list_backtests(self, **kwargs) -> list[dict]:
-        return await self.backtests_repo.list_backtests(**kwargs)
+    async def list_backtests(self, user_id: str, **kwargs) -> list[dict]:
+        return await self.backtests_repo.list_backtests(user_id=user_id, **kwargs)
 
-    async def get_backtest(self, backtest_id: str) -> dict | None:
-        return await self.backtests_repo.get_by_id(backtest_id)
+    async def get_backtest(self, backtest_id: str, user_id: str) -> dict | None:
+        return await self.backtests_repo.get_by_id(backtest_id, user_id=user_id)
 
-    async def compare_backtests(self, backtest_ids: list[str]) -> list[dict]:
+    async def compare_backtests(self, backtest_ids: list[str], user_id: str) -> list[dict]:
         """Load multiple backtests for side-by-side comparison."""
         results = []
         for bid in backtest_ids:
-            bt = await self.backtests_repo.get_by_id(bid)
+            bt = await self.backtests_repo.get_by_id(bid, user_id=user_id)
             if bt:
                 results.append({
                     "backtest_id": bt["backtest_id"],
@@ -430,15 +610,15 @@ class BacktestingService:
                 })
         return results
 
-    async def get_strategy_summary(self) -> list[dict]:
-        return await self.backtests_repo.get_strategy_summary()
+    async def get_strategy_summary(self, user_id: str) -> list[dict]:
+        return await self.backtests_repo.get_strategy_summary(user_id=user_id)
 
-    async def delete_backtest(self, backtest_id: str) -> bool:
-        count = await self.backtests_repo.delete_backtest(backtest_id)
+    async def delete_backtest(self, backtest_id: str, user_id: str) -> bool:
+        count = await self.backtests_repo.delete_backtest(backtest_id, user_id=user_id)
         return count > 0
 
-    async def delete_all_backtests(self) -> int:
-        return await self.backtests_repo.delete_all()
+    async def delete_all_backtests(self, user_id: str) -> int:
+        return await self.backtests_repo.delete_all(user_id=user_id)
 
 
 def _serialize_trades(trades: list[dict]) -> list[dict]:
@@ -451,3 +631,17 @@ def _serialize_trades(trades: list[dict]) -> list[dict]:
                 st[k] = st[k].isoformat()
         serialized.append(st)
     return serialized
+
+
+def _periods_per_year(timeframe: str) -> float:
+    mapping = {
+        "1m": 365 * 24 * 60,
+        "5m": 365 * 24 * 12,
+        "15m": 365 * 24 * 4,
+        "30m": 365 * 24 * 2,
+        "1h": 365 * 24,
+        "4h": 365 * 6,
+        "1d": 365,
+        "1w": 52,
+    }
+    return mapping.get(timeframe, 365 * 24)

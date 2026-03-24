@@ -52,30 +52,84 @@ class PredictionOrchestrator:
             logger.info("🤖 PredictionOrchestrator: predicting for %s (%s)", symbol, timeframe)
 
             # Try ML Engine first (will return no_features/no_model when unavailable)
-            result = await self.ml_engine.predict(symbol, timeframe, model_type)
+            ml_result = await self.ml_engine.predict(symbol, timeframe, model_type)
 
-            if result.get("status") == "predicted":
-                logger.info("  ✅ ML Prediction: %s (conf=%.0f%%)", result["prediction"], result["confidence"] * 100)
-                return result
+            indicator_result: dict | None = None
+            if ml_result.get("status") != "predicted":
+                logger.info(
+                    "  ℹ️  ML not available (%s), trying indicator fallback",
+                    ml_result.get("message", ml_result.get("status", "no model")),
+                )
+                indicator_result = await self.indicator_predictor.predict(symbol, timeframe)
+                if indicator_result.get("status") == "predicted":
+                    logger.info(
+                        "  ✅ Indicator Prediction: %s (conf=%.0f%%)",
+                        indicator_result["prediction"], indicator_result["confidence"] * 100,
+                    )
+                else:
+                    logger.warning("  ⚠️  Indicator prediction failed: %s", indicator_result.get("message", "unknown"))
+                return indicator_result
 
-            logger.info(
-                "  ℹ️  ML not available (%s), trying indicator fallback",
-                result.get("message", result.get("status", "no model")),
+            ml_prediction = ml_result.get("prediction", "neutral")
+            ml_conf = float(ml_result.get("confidence", 0.0) or 0.0)
+
+            should_cross_check = (
+                ml_prediction == "neutral"
+                or ml_conf < 0.60
+                or model_type == "ensemble"
             )
 
-            # Fallback: Use technical indicators from raw candle data
-            logger.info("  📊 Using indicator-based prediction for %s", symbol)
-            result = await self.indicator_predictor.predict(symbol, timeframe)
+            if should_cross_check:
+                indicator_result = await self.indicator_predictor.predict(symbol, timeframe)
 
-            if result.get("status") == "predicted":
-                logger.info(
-                    "  ✅ Indicator Prediction: %s (conf=%.0f%%)",
-                    result["prediction"], result["confidence"] * 100,
-                )
-            else:
-                logger.warning("  ⚠️  Indicator prediction failed: %s", result.get("message", "unknown"))
+            if indicator_result and indicator_result.get("status") == "predicted":
+                ind_prediction = indicator_result.get("prediction", "neutral")
+                ind_conf = float(indicator_result.get("confidence", 0.0) or 0.0)
 
-            return result
+                if ml_prediction == "neutral" and ind_prediction in ("bullish", "bearish") and ind_conf >= 0.58:
+                    chosen = {
+                        **indicator_result,
+                        "status": "predicted",
+                        "source": "indicator_override",
+                        "ml_prediction": ml_prediction,
+                        "ml_confidence": ml_conf,
+                    }
+                    logger.info(
+                        "  ✅ Override neutral ML with indicator %s (ind=%.0f%%, ml=%.0f%%)",
+                        ind_prediction, ind_conf * 100, ml_conf * 100,
+                    )
+                    return chosen
+
+                if ml_prediction in ("bullish", "bearish") and ind_prediction in ("bullish", "bearish"):
+                    if ml_prediction == ind_prediction:
+                        blended_conf = round(min(0.99, (ml_conf * 0.6 + ind_conf * 0.4)), 4)
+                        chosen = {
+                            **ml_result,
+                            "confidence": blended_conf,
+                            "source": "ml_confirmed_by_indicators",
+                        }
+                        logger.info(
+                            "  ✅ ML confirmed by indicators: %s (%.0f%%)",
+                            ml_prediction, blended_conf * 100,
+                        )
+                        return chosen
+
+                    if ind_conf - ml_conf >= 0.20:
+                        chosen = {
+                            **indicator_result,
+                            "status": "predicted",
+                            "source": "indicator_stronger_conflict_resolution",
+                            "ml_prediction": ml_prediction,
+                            "ml_confidence": ml_conf,
+                        }
+                        logger.info(
+                            "  ✅ Conflict resolved to indicators: %s (ind=%.0f%% vs ml=%.0f%%)",
+                            ind_prediction, ind_conf * 100, ml_conf * 100,
+                        )
+                        return chosen
+
+            logger.info("  ✅ ML Prediction: %s (conf=%.0f%%)", ml_prediction, ml_conf * 100)
+            return {**ml_result, "source": "ml"}
 
         except Exception as exc:
             logger.error("  ❌ PredictionOrchestrator failed: %s", exc, exc_info=True)
@@ -401,6 +455,7 @@ class AlertOrchestrator:
         from uuid import uuid4
 
         alert_id = f"alt_{datetime.now(timezone.utc).strftime('%Y%m%d%H%M%S')}_{uuid4().hex[:6]}"
+        now_utc = datetime.now(timezone.utc)
         alert_doc = {
             "alert_id": alert_id,
             "type": alert_type,
@@ -408,7 +463,8 @@ class AlertOrchestrator:
             "symbol": symbol,
             "message": message,
             "acknowledged": False,
-            "created_at": datetime.now(timezone.utc),
+            "timestamp": now_utc,
+            "created_at": now_utc,
         }
         await self.alerts_repo.create_alert(alert_doc)
         return alert_id

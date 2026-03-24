@@ -3,21 +3,29 @@ FastAPI application factory.
 Wires up lifecycle hooks, middleware, exception handlers, and routers.
 """
 import logging
+import asyncio
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from slowapi import _rate_limit_exceeded_handler
+from slowapi.errors import RateLimitExceeded
 
 from app.config import settings
 from app.core.database import connect_to_mongo, close_mongo_connection, get_database, is_connected
-from app.core.redis import connect_to_redis, close_redis_connection
+from app.core.redis import connect_to_redis, close_redis_connection, get_redis as get_redis_client
 from app.core.exceptions import AppException
+from app.core.logging_config import configure_logging
+from app.dependencies import limiter
+from app.middleware.auth import AuthTokenMiddleware
 from app.tasks.scheduler import start_scheduler, stop_scheduler
+from app.services.vector_store import VectorStoreService
+from app.services.service_container import service_container
+from app.services.rag_ingestion import RAGIngestionService
+from app.services.embedding import EmbeddingService
 from app.services.websocket_manager import get_ws_manager
 from app.services.realtime_orchestrator import get_realtime_orchestrator
-
-# ── Routers ──────────────────────────────────────────────────
 from app.routers import (
     data_collector,
     feature_engineering,
@@ -29,104 +37,161 @@ from app.routers import (
     portfolio,
     streaming,
     chat,
+    sandbox,
+    strategies,
 )
 
+configure_logging(debug=settings.api_debug)
 logger = logging.getLogger(__name__)
 
-# ── Configure logging ────────────────────────────────────────
-logging.basicConfig(
-    level=logging.DEBUG if settings.api_debug else logging.INFO,
-    format="%(asctime)s │ %(levelname)-8s │ %(name)s │ %(message)s",
-)
 
-
-# ── Lifespan (startup / shutdown) ────────────────────────────
 @asynccontextmanager
 async def lifespan(application: FastAPI):
     """Manage app startup and shutdown resources."""
-    # Startup
-    logger.info("🚀 Starting AI Trading Assistant API …")
+    logger.info("Starting AI Trading Assistant API")
     await connect_to_mongo()
     await connect_to_redis()
 
-    # Store DB in app state for dependency injection (may be None)
     db = get_database()
     application.state.db = db
+    application.state.redis = get_redis_client()
+    application.state.service_container = service_container
+    if db is not None:
+        try:
+            await db.chat_sessions.create_index(
+                [("user_id", 1), ("session_id", 1)],
+                unique=True,
+                name="user_session_compound",
+            )
+            logger.info("chat_sessions compound index ensured on (user_id, session_id)")
+        except Exception as exc:
+            logger.warning("Failed to ensure chat_sessions index: %s", exc)
+        try:
+            await db.chat_history.create_index(
+                [("user_id", 1), ("session_id", 1), ("timestamp", -1)],
+                name="chat_history_user_session_ts",
+            )
+            await db.chat_history.create_index(
+                [("user_id", 1), ("timestamp", -1)],
+                name="chat_history_user_ts",
+            )
+            await db.chat_history.create_index(
+                [("user_id", 1), ("session_id", 1), ("id", 1)],
+                unique=True,
+                sparse=True,
+                name="chat_history_user_session_message_id",
+            )
+            logger.info("chat_history indexes ensured")
+        except Exception as exc:
+            logger.warning("Failed to ensure chat_history indexes: %s", exc)
+    if db is not None:
+        await service_container.initialize(db)
+        logger.info("Service container initialized")
+    else:
+        logger.warning("Service container skipped: no MongoDB connection")
 
-    # Start background scheduler only if DB is available
+    try:
+        vector_store = VectorStoreService()
+        await vector_store.bootstrap_default_collections()
+        application.state.vector_store = vector_store
+        logger.info("Vector store initialized")
+    except Exception as exc:
+        application.state.vector_store = None
+        logger.warning("Vector store initialization failed: %s", exc)
+
+    # Initial RAG ingestion at startup so vector store isn't empty
+    # Run in background to prevent blocking API startup (which causes 5-minute Network Errors on frontend)
+    if db is not None and application.state.vector_store is not None:
+        async def run_rag_ingestion():
+            try:
+                ingestion = RAGIngestionService(
+                    db=db,
+                    vector_store=application.state.vector_store,
+                    embedding_service=EmbeddingService(),
+                )
+                summary = await ingestion.ingest_all(limit_per_collection=500)
+                logger.info("Startup RAG ingestion completed", extra=summary)
+            except Exception as exc:
+                logger.warning("Startup RAG ingestion failed (non-fatal): %s", exc)
+        
+        asyncio.create_task(run_rag_ingestion())
+
     if is_connected():
         start_scheduler()
     else:
-        logger.warning("⚠️  Scheduler skipped — no MongoDB connection.")
+        logger.warning("Scheduler skipped: no MongoDB connection")
 
-    # Initialize WebSocket manager and RealTimeOrchestrator
     try:
         ws_manager = await get_ws_manager()
         application.state.ws_manager = ws_manager
-        logger.info("✅ WebSocket manager initialized")
-        
+        logger.info("WebSocket manager initialized")
+
         if db is not None:
             realtime_orch = await get_realtime_orchestrator(db)
             application.state.realtime_orchestrator = realtime_orch
-            logger.info("✅ RealTimeOrchestrator initialized")
+            logger.info("RealTimeOrchestrator initialized")
         else:
-            logger.warning("⚠️  RealTimeOrchestrator skipped — no MongoDB connection.")
-    except Exception as e:
-        logger.error(f"❌ Error initializing real-time services: {e}")
+            logger.warning("RealTimeOrchestrator skipped: no MongoDB connection")
+    except Exception as exc:
+        logger.error("Error initializing real-time services: %s", exc)
 
-    yield  # ← app is running
+    yield
 
-    # Shutdown
     try:
-        # Graceful shutdown of WebSocket manager and RealTimeOrchestrator
-        ws_manager = getattr(application.state, 'ws_manager', None)
+        ws_manager = getattr(application.state, "ws_manager", None)
         if ws_manager:
             await ws_manager.close()
-            logger.info("✅ WebSocket manager closed")
-        
-        realtime_orch = getattr(application.state, 'realtime_orchestrator', None)
+            logger.info("WebSocket manager closed")
+
+        realtime_orch = getattr(application.state, "realtime_orchestrator", None)
         if realtime_orch:
             await realtime_orch.shutdown()
-            logger.info("✅ RealTimeOrchestrator shut down")
-    except Exception as e:
-        logger.error(f"⚠️  Error shutting down real-time services: {e}")
+            logger.info("RealTimeOrchestrator shut down")
+    except Exception as exc:
+        logger.error("Error shutting down real-time services: %s", exc)
 
     stop_scheduler()
+    await service_container.close_all()
     await close_redis_connection()
     await close_mongo_connection()
-    logger.info("👋 AI Trading Assistant API shut down.")
+    logger.info("AI Trading Assistant API shut down")
 
 
-# ── App factory ──────────────────────────────────────────────
 app = FastAPI(
     title="AI Trading Assistant",
-    description="Hedera-based AI trading assistant — FastAPI + MongoDB backend",
+    description="Hedera-based AI trading assistant - FastAPI + MongoDB backend",
     version="0.1.0",
     lifespan=lifespan,
     docs_url="/docs",
     redoc_url="/redoc",
 )
 
-# ── CORS ─────────────────────────────────────────────────────
+app.state.limiter = limiter
+app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
+
+configured_origins = [
+    origin.strip()
+    for origin in settings.cors_allowed_origins.split(",")
+    if origin.strip()
+]
+if not configured_origins:
+    configured_origins = ["http://localhost:3000", "http://127.0.0.1:3000"]
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],  # tighten in production
-    allow_credentials=True,
+    allow_origins=configured_origins,
+    allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
 )
+app.add_middleware(AuthTokenMiddleware)
 
 
-# ── Exception handlers ───────────────────────────────────────
 @app.exception_handler(AppException)
 async def app_exception_handler(_request: Request, exc: AppException):
-    return JSONResponse(
-        status_code=exc.status_code,
-        content={"error": exc.message},
-    )
+    return JSONResponse(status_code=exc.status_code, content={"error": exc.message})
 
 
-# ── Register routers ────────────────────────────────────────
 app.include_router(data_collector.router)
 app.include_router(feature_engineering.router)
 app.include_router(ml_engine.router)
@@ -137,9 +202,10 @@ app.include_router(monitoring.router)
 app.include_router(portfolio.router)
 app.include_router(streaming.router)
 app.include_router(chat.router)
+app.include_router(sandbox.router)
+app.include_router(strategies.router)
 
 
-# ── Root route ───────────────────────────────────────────────
 @app.get("/", tags=["Root"])
 async def root():
     return {

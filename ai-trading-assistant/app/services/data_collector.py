@@ -28,28 +28,24 @@ class DataCollectorService:
         self.onchain_repo = OnchainMetricsRepository(db)
         self.sentiment_repo = SentimentDataRepository(db)
 
-        # External clients
-        self.market_client = MarketClient(
-            api_key=settings.binance_api_key,
-            api_secret=settings.binance_api_secret,
-        )
-        self.hedera_client = HederaClient()
-        self.fear_greed_client = FearGreedClient()
-        self.news_client = NewsClient()
-
     # ── Market Data (ccxt / Binance) ─────────────────────────
     async def collect_market_data(
         self, symbol: str = "HBAR/USDT", timeframe: str = "1h", limit: int = 100
     ) -> dict:
         """Fetch OHLCV candles from Binance via ccxt and upsert into MongoDB."""
-        candles = await self.market_client.fetch_ohlcv(symbol, timeframe, limit)
+        market_client = MarketClient(
+            api_key=settings.binance_api_key,
+            api_secret=settings.binance_api_secret,
+        )
+        try:
+            candles = await market_client.fetch_ohlcv(symbol, timeframe, limit)
 
-        inserted = 0
-        for candle in candles:
-            await self.market_repo.upsert_candle(candle)
-            inserted += 1
-
-        await self.market_client.close()
+            inserted = 0
+            for candle in candles:
+                await self.market_repo.upsert_candle(candle)
+                inserted += 1
+        finally:
+            await market_client.close()
 
         return {
             "status": "collected",
@@ -62,14 +58,16 @@ class DataCollectorService:
     # ── On-Chain Metrics (Hedera Mirror Node) ────────────────
     async def collect_onchain_metrics(self, symbol: str = "HBAR") -> dict:
         """Fetch on-chain metrics from Hedera Mirror Node and upsert."""
-        metrics = await self.hedera_client.fetch_all_metrics()
+        hedera_client = HederaClient()
+        try:
+            metrics = await hedera_client.fetch_all_metrics()
 
-        inserted = 0
-        for metric in metrics:
-            await self.onchain_repo.upsert_metric(metric)
-            inserted += 1
-
-        await self.hedera_client.close()
+            inserted = 0
+            for metric in metrics:
+                await self.onchain_repo.upsert_metric(metric)
+                inserted += 1
+        finally:
+            await hedera_client.close()
 
         return {
             "status": "collected",
@@ -81,38 +79,42 @@ class DataCollectorService:
     # ── Sentiment: Fear & Greed Index ────────────────────────
     async def collect_fear_greed(self, symbol: str = "HBAR") -> dict:
         """Fetch the crypto Fear & Greed Index and store as sentiment."""
-        entry = await self.fear_greed_client.fetch_current()
+        fear_greed_client = FearGreedClient()
+        try:
+            entry = await fear_greed_client.fetch_current()
 
-        if entry:
-            await self.sentiment_repo.upsert_sentiment(entry)
-            await self.fear_greed_client.close()
-            return {
-                "status": "collected",
-                "source": "fear_greed_index",
-                "sentiment_score": entry["sentiment_score"],
-                "classification": entry["keywords"][0] if entry["keywords"] else "unknown",
-            }
+            if entry:
+                await self.sentiment_repo.upsert_sentiment(entry)
+                return {
+                    "status": "collected",
+                    "source": "fear_greed_index",
+                    "sentiment_score": entry["sentiment_score"],
+                    "classification": entry["keywords"][0] if entry["keywords"] else "unknown",
+                }
 
-        await self.fear_greed_client.close()
-        return {"status": "no_data", "source": "fear_greed_index"}
+            return {"status": "no_data", "source": "fear_greed_index"}
+        finally:
+            await fear_greed_client.close()
 
     # ── Sentiment: News (CryptoPanic) ────────────────────────
     async def collect_news_sentiment(self, symbol: str = "HBAR") -> dict:
         """Fetch news sentiment from CryptoPanic and store."""
-        entry = await self.news_client.fetch_news_sentiment(symbol)
+        news_client = NewsClient()
+        try:
+            entry = await news_client.fetch_news_sentiment(symbol)
 
-        if entry:
-            await self.sentiment_repo.upsert_sentiment(entry)
-            await self.news_client.close()
-            return {
-                "status": "collected",
-                "source": "cryptopanic",
-                "sentiment_score": entry["sentiment_score"],
-                "articles": entry["volume"],
-            }
+            if entry:
+                await self.sentiment_repo.upsert_sentiment(entry)
+                return {
+                    "status": "collected",
+                    "source": "cryptopanic",
+                    "sentiment_score": entry["sentiment_score"],
+                    "articles": entry["volume"],
+                }
 
-        await self.news_client.close()
-        return {"status": "skipped", "source": "cryptopanic", "reason": "no API key or no data"}
+            return {"status": "skipped", "source": "cryptopanic", "reason": "no API key or no data"}
+        finally:
+            await news_client.close()
 
     # ── Full Collection Job ──────────────────────────────────
     async def collect_all(self, symbol: str = "HBAR/USDT") -> dict:

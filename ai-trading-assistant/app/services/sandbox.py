@@ -71,7 +71,7 @@ class SandboxService:
             logger.error(f"Error fetching portfolio: {e}")
             raise
 
-    async def execute_trade(self, symbol: str, action: str, amount: float, user_id: str = "default") -> Dict[str, Any]:
+    async def execute_trade(self, symbol: str, action: str, amount: float, user_id: str = "default", current_price: float = None) -> Dict[str, Any]:
         """Execute a buy/sell trade in sandbox."""
         action = action.lower()
         portfolio = await self.get_portfolio(user_id)
@@ -81,7 +81,9 @@ class SandboxService:
         # We need to make sure we have data. If not, maybe fetch? 
         # For now, assume data collection is running.
         
-        price = await self._get_current_price(symbol)
+        # If current_price is provided by frontend via WS, use it, else fallback
+        price = current_price if current_price else await self._get_current_price(symbol)
+        
         if price <= 0:
             return {"status": "error", "message": f"Could not fetch price for {symbol}. Ensure data collection is running."}
             

@@ -4,8 +4,6 @@ import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { ApiBearerAuth } from '@nestjs/swagger';
 
 @Controller('deployment')
-@UseGuards(JwtAuthGuard)
-@ApiBearerAuth('JWT')
 export class DeploymentController {
   private readonly logger = new Logger(DeploymentController.name);
 
@@ -13,7 +11,9 @@ export class DeploymentController {
 
   /**
    * POST /api/deployment/deploy
-   * Deploy contract to blockchain
+   * Deploy contract to blockchain (PUBLIC - No auth required for testnet)
+   * 
+   * If privateKey is provided, uses user's key; otherwise uses service account (testnet only)
    */
   @Post('deploy')
   async deployContract(
@@ -23,31 +23,62 @@ export class DeploymentController {
       bytecode: string;
       constructorArgs?: any[];
       network: string;
-      privateKey: string;
+      privateKey?: string;
+      accountId?: string; // For HashPack - not used for direct deployment, just logged
       gasLimit?: number;
       gasPrice?: string;
     },
   ): Promise<any> {
     this.logger.log(`🚀 Deployment request for ${request.network}`);
 
-    return this.deploymentService.deployContract(
-      request.abi,
-      request.bytecode,
-      request.constructorArgs || [],
-      {
-        network: request.network,
-        privateKey: request.privateKey,
-        gasLimit: request.gasLimit,
-        gasPrice: request.gasPrice,
-      },
-    );
+    // Early validation — reject requests with missing/empty bytecode or ABI
+    if (!request.bytecode || request.bytecode.replace(/^0x/, '').trim().length < 2) {
+      this.logger.error(`❌ Deployment rejected: bytecode is empty or missing`);
+      return {
+        success: false,
+        error: 'Bytecode is required for deployment. Make sure the contract was compiled successfully before deploying.',
+      };
+    }
+    if (!request.abi) {
+      this.logger.error(`❌ Deployment rejected: ABI is missing`);
+      return {
+        success: false,
+        error: 'ABI is required for deployment.',
+      };
+    }
+
+    // If private key provided, use user key; otherwise use service account
+    if (request.privateKey) {
+      return this.deploymentService.deployContract(
+        request.abi,
+        request.bytecode,
+        request.constructorArgs || [],
+        {
+          network: request.network,
+          privateKey: request.privateKey,
+          gasLimit: request.gasLimit,
+          gasPrice: request.gasPrice,
+        },
+      );
+    } else {
+      // Use service account for testnet
+      this.logger.log(`Using service account for deployment. AccountId: ${request.accountId}`);
+      return this.deploymentService.deployContractWithServiceAccount(
+        request.abi,
+        request.bytecode,
+        request.constructorArgs || [],
+        request.network,
+      );
+    }
   }
 
   /**
    * POST /api/deployment/estimate-gas
-   * Estimate deployment gas cost
+   * Estimate deployment gas cost (PROTECTED)
    */
   @Post('estimate-gas')
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth('JWT')
   async estimateGas(
     @Body()
     request: {
@@ -69,19 +100,32 @@ export class DeploymentController {
 
   /**
    * GET /api/deployment/gas-prices/:network
-   * Get current gas prices
+   * Get current gas prices (PROTECTED)
    */
   @Get('gas-prices/:network')
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth('JWT')
   async getGasPrices(@Param('network') network: string = 'hedera-testnet'): Promise<any> {
     this.logger.log(`⛽ Getting gas prices for ${network}`);
     return this.deploymentService.getGasPrices(network);
   }
 
   /**
+   * GET /api/deployment/networks
+   * Get supported networks and their availability (PUBLIC)
+   */
+  @Get('networks')
+  async getSupportedNetworks(): Promise<any> {
+    return this.deploymentService.getSupportedNetworks();
+  }
+
+  /**
    * GET /api/deployment/balance/:address/:network
-   * Get contract balance
+   * Get contract balance (PROTECTED)
    */
   @Get('balance/:address/:network')
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth('JWT')
   async getBalance(
     @Param('address') address: string,
     @Param('network') network: string = 'hedera-testnet',
@@ -92,9 +136,11 @@ export class DeploymentController {
 
   /**
    * POST /api/deployment/verify
-   * Verify contract on HashScan (Hedera Explorer)
+   * Verify contract on HashScan (PROTECTED)
    */
   @Post('verify')
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth('JWT')
   async verifyContract(
     @Body()
     request: {

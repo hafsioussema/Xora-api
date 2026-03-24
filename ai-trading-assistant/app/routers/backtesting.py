@@ -1,12 +1,19 @@
 """
-Backtesting Router
+Backtesting router.
 """
-from fastapi import APIRouter, Depends, Query, HTTPException
+from typing import Optional
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
-from app.dependencies import get_database
+from app.dependencies import (
+    enforce_user_scope,
+    get_authenticated_user_id,
+    get_database,
+    limiter,
+)
+from app.models.backtests import BacktestCompareRequest, BacktestRunRequest, BacktestOptimizeRequest
 from app.services.backtesting import BacktestingService
-from app.models.backtests import BacktestRunRequest, BacktestCompareRequest
 
 router = APIRouter(prefix="/api/v1/backtest", tags=["Backtesting"])
 
@@ -17,37 +24,42 @@ def _service(db: AsyncIOMotorDatabase = Depends(get_database)) -> BacktestingSer
     return BacktestingService(db)
 
 
-# ── Run Backtest ─────────────────────────────────────────────
-
 @router.post("/run")
+@limiter.limit("5/minute")
 async def run_backtest(
-    request: BacktestRunRequest,
+    request: Request,
+    body: BacktestRunRequest,
     svc: BacktestingService = Depends(_service),
+    auth_user_id: str = Depends(get_authenticated_user_id),
 ):
     """Launch a new backtest simulation with walk-forward validation."""
+    enforce_user_scope(body.user_id, auth_user_id)
     return await svc.run_backtest(
-        strategy_name=request.strategy_name,
-        symbol=request.symbol,
-        timeframe=request.timeframe,
-        start_date=request.start_date,
-        end_date=request.end_date,
-        parameters=request.parameters.model_dump() if request.parameters else None,
-        walk_forward=request.walk_forward,
+        user_id=auth_user_id,
+        strategy_name=body.strategy_name,
+        symbol=body.symbol,
+        timeframe=body.timeframe,
+        start_date=body.start_date,
+        end_date=body.end_date,
+        parameters=body.parameters.model_dump() if body.parameters else None,
+        walk_forward=body.walk_forward,
     )
 
 
-# ── Query Results ────────────────────────────────────────────
-
 @router.get("/results")
 async def list_backtests(
+    user_id: Optional[str] = Query(default=None),
     strategy_name: str | None = Query(default=None),
     symbol: str | None = Query(default=None),
     status: str | None = Query(default=None),
     limit: int = Query(default=20, le=100),
     svc: BacktestingService = Depends(_service),
+    auth_user_id: str = Depends(get_authenticated_user_id),
 ):
-    """List backtest results."""
+    """List backtest results for the authenticated user."""
+    enforce_user_scope(user_id, auth_user_id)
     return await svc.list_backtests(
+        user_id=auth_user_id,
         strategy_name=strategy_name,
         symbol=symbol,
         status=status,
@@ -58,42 +70,51 @@ async def list_backtests(
 @router.get("/results/{backtest_id}")
 async def get_backtest(
     backtest_id: str,
+    user_id: Optional[str] = Query(default=None),
     svc: BacktestingService = Depends(_service),
+    auth_user_id: str = Depends(get_authenticated_user_id),
 ):
     """Get a single backtest by ID."""
-    result = await svc.get_backtest(backtest_id)
+    enforce_user_scope(user_id, auth_user_id)
+    result = await svc.get_backtest(backtest_id, user_id=auth_user_id)
     if not result:
         raise HTTPException(status_code=404, detail=f"Backtest '{backtest_id}' not found")
     return result
 
 
-# ── Compare & Summary ───────────────────────────────────────
-
 @router.post("/compare")
 async def compare_backtests(
     body: BacktestCompareRequest,
+    user_id: Optional[str] = Query(default=None),
     svc: BacktestingService = Depends(_service),
+    auth_user_id: str = Depends(get_authenticated_user_id),
 ):
     """Compare multiple backtest results side-by-side."""
-    return await svc.compare_backtests(body.backtest_ids)
+    enforce_user_scope(user_id, auth_user_id)
+    return await svc.compare_backtests(body.backtest_ids, user_id=auth_user_id)
 
 
 @router.get("/strategies/summary")
 async def strategy_summary(
+    user_id: Optional[str] = Query(default=None),
     svc: BacktestingService = Depends(_service),
+    auth_user_id: str = Depends(get_authenticated_user_id),
 ):
-    """Get aggregate performance summary across all strategies."""
-    """Get aggregate performance summary across all strategies."""
-    return await svc.get_strategy_summary()
+    """Get aggregate performance summary across strategies for current user."""
+    enforce_user_scope(user_id, auth_user_id)
+    return await svc.get_strategy_summary(user_id=auth_user_id)
 
 
 @router.delete("/results/{backtest_id}")
 async def delete_backtest(
     backtest_id: str,
+    user_id: Optional[str] = Query(default=None),
     svc: BacktestingService = Depends(_service),
+    auth_user_id: str = Depends(get_authenticated_user_id),
 ):
     """Delete a specific backtest."""
-    deleted = await svc.delete_backtest(backtest_id)
+    enforce_user_scope(user_id, auth_user_id)
+    deleted = await svc.delete_backtest(backtest_id, user_id=auth_user_id)
     if not deleted:
         raise HTTPException(status_code=404, detail="Backtest not found")
     return {"status": "deleted", "backtest_id": backtest_id}
@@ -101,8 +122,11 @@ async def delete_backtest(
 
 @router.delete("/results")
 async def delete_all_backtests(
+    user_id: Optional[str] = Query(default=None),
     svc: BacktestingService = Depends(_service),
+    auth_user_id: str = Depends(get_authenticated_user_id),
 ):
-    """Delete ALL backtest history."""
-    count = await svc.delete_all_backtests()
+    """Delete all backtests for the authenticated user only."""
+    enforce_user_scope(user_id, auth_user_id)
+    count = await svc.delete_all_backtests(user_id=auth_user_id)
     return {"status": "deleted", "count": count}

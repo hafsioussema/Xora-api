@@ -2,10 +2,12 @@
 ML Engine Router — training, inference, and model management.
 """
 import logging
-from fastapi import APIRouter, Depends, Query, HTTPException
+import re
+import time
+from fastapi import APIRouter, Depends, Query, HTTPException, Request
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
-from app.dependencies import get_database
+from app.dependencies import get_database, limiter
 from app.services.ml_engine import MLEngineService
 from app.services.orchestrators import PredictionOrchestrator
 from app.models.predictions import TrainRequest, PredictRequest
@@ -13,6 +15,10 @@ from app.models.predictions import TrainRequest, PredictRequest
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/v1/ml", tags=["ML Engine"])
+
+ALLOWED_MODEL_TYPES = {"ensemble", "xgboost", "lightgbm", "lstm"}
+ALLOWED_TIMEFRAMES = {"5m", "15m", "1h", "4h", "1d"}
+SYMBOL_PATTERN = re.compile(r"^[A-Z0-9]{2,12}/[A-Z0-9]{2,12}$")
 
 
 def _service(db: AsyncIOMotorDatabase = Depends(get_database)) -> MLEngineService:
@@ -25,6 +31,33 @@ def _get_db(db: AsyncIOMotorDatabase = Depends(get_database)) -> AsyncIOMotorDat
     if db is None:
         raise HTTPException(status_code=503, detail="MongoDB is not connected")
     return db
+
+
+def _normalize_symbol(raw_symbol: str) -> str:
+    symbol = (raw_symbol or "").strip().upper()
+    if not symbol:
+        raise HTTPException(status_code=400, detail="symbol is required")
+    if "/" not in symbol:
+        symbol = f"{symbol}/USDT"
+    if not SYMBOL_PATTERN.match(symbol):
+        raise HTTPException(status_code=400, detail="Invalid symbol format. Expected BASE/QUOTE (e.g., HBAR/USDT)")
+    return symbol
+
+
+def _validate_timeframe(raw_timeframe: str) -> str:
+    timeframe = (raw_timeframe or "").strip().lower()
+    if timeframe not in ALLOWED_TIMEFRAMES:
+        allowed = ", ".join(sorted(ALLOWED_TIMEFRAMES))
+        raise HTTPException(status_code=400, detail=f"Invalid timeframe '{raw_timeframe}'. Allowed: {allowed}")
+    return timeframe
+
+
+def _validate_model_type(raw_model_type: str) -> str:
+    model_type = (raw_model_type or "").strip().lower() or "ensemble"
+    if model_type not in ALLOWED_MODEL_TYPES:
+        allowed = ", ".join(sorted(ALLOWED_MODEL_TYPES))
+        raise HTTPException(status_code=400, detail=f"Invalid model_type '{raw_model_type}'. Allowed: {allowed}")
+    return model_type
 
 
 # ── Training ─────────────────────────────────────────────────
@@ -48,17 +81,53 @@ async def train_models(
 # ── Prediction ───────────────────────────────────────────────
 
 @router.post("/predict")
+@limiter.limit("10/minute")
 async def predict(
+    request: Request,
     body: PredictRequest,
     db: AsyncIOMotorDatabase = Depends(_get_db),
 ):
     """Run inference using ML models or indicator fallback."""
-    orch = PredictionOrchestrator(db)
-    return await orch.predict(
-        symbol=body.symbol,
-        timeframe=body.timeframe,
-        model_type=body.model_type,
+    started = time.perf_counter()
+    symbol = _normalize_symbol(body.symbol)
+    timeframe = _validate_timeframe(body.timeframe)
+    model_type = _validate_model_type(body.model_type)
+    logger.info(
+        "predict_request_received",
+        extra={"symbol": symbol, "timeframe": timeframe, "model_type": model_type},
     )
+
+    orch = PredictionOrchestrator(db)
+    try:
+        result = await orch.predict(
+            symbol=symbol,
+            timeframe=timeframe,
+            model_type=model_type,
+        )
+        elapsed_ms = int((time.perf_counter() - started) * 1000)
+        logger.info(
+            "predict_request_completed",
+            extra={
+                "symbol": symbol,
+                "timeframe": timeframe,
+                "model_type": model_type,
+                "status": result.get("status"),
+                "prediction": result.get("prediction"),
+                "source": result.get("source"),
+                "elapsed_ms": elapsed_ms,
+            },
+        )
+        return result
+    except HTTPException:
+        raise
+    except Exception as exc:
+        elapsed_ms = int((time.perf_counter() - started) * 1000)
+        logger.error(
+            "predict_endpoint_failed",
+            exc_info=True,
+            extra={"symbol": symbol, "timeframe": timeframe, "model_type": model_type, "elapsed_ms": elapsed_ms},
+        )
+        raise HTTPException(status_code=502, detail="Prediction engine unavailable") from exc
 
 
 @router.get("/predictions/{symbol:path}/latest")
@@ -69,19 +138,75 @@ async def get_latest_prediction(
     db: AsyncIOMotorDatabase = Depends(_get_db),
 ):
     """
-    Get the most recent prediction.
-    If no stored predictions exist, generates a live indicator-based prediction.
+    Get prediction with live-first behavior.
+    Tries to generate a fresh prediction first (ML + fallback),
+    then falls back to stored prediction if live generation fails.
     """
-    svc = MLEngineService(db)
-    result = await svc.get_latest_prediction(symbol, timeframe, model_type)
+    started = time.perf_counter()
+    symbol_normalized = _normalize_symbol(symbol)
+    timeframe_validated = _validate_timeframe(timeframe)
+    model_type_validated = _validate_model_type(model_type or "ensemble")
+    logger.info(
+        "latest_prediction_request_received",
+        extra={"symbol": symbol_normalized, "timeframe": timeframe_validated, "model_type": model_type_validated},
+    )
 
-    if result and result.get("prediction"):
-        return result
-
-    # No stored prediction → generate one live via orchestrator (ML + indicator fallback)
-    logger.info("No stored predictions for %s — generating live prediction", symbol)
     orch = PredictionOrchestrator(db)
-    live_result = await orch.predict(symbol, timeframe)
+    try:
+        live_result = await orch.predict(symbol_normalized, timeframe_validated, model_type_validated)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.error(
+            "latest_prediction_live_failed",
+            exc_info=True,
+            extra={"symbol": symbol_normalized, "timeframe": timeframe_validated, "model_type": model_type_validated},
+        )
+        live_result = {"status": "error", "message": "Live prediction unavailable"}
+
+    if live_result and live_result.get("status") == "predicted" and live_result.get("prediction"):
+        elapsed_ms = int((time.perf_counter() - started) * 1000)
+        logger.info(
+            "latest_prediction_live_returned",
+            extra={
+                "symbol": symbol_normalized,
+                "timeframe": timeframe_validated,
+                "model_type": model_type_validated,
+                "status": live_result.get("status"),
+                "prediction": live_result.get("prediction"),
+                "source": live_result.get("source"),
+                "elapsed_ms": elapsed_ms,
+            },
+        )
+        return live_result
+
+    svc = MLEngineService(db)
+    stored = await svc.get_latest_prediction(symbol_normalized, timeframe_validated, model_type_validated)
+    if stored and stored.get("prediction"):
+        elapsed_ms = int((time.perf_counter() - started) * 1000)
+        logger.info(
+            "latest_prediction_stored_returned",
+            extra={
+                "symbol": symbol_normalized,
+                "timeframe": timeframe_validated,
+                "model_type": model_type_validated,
+                "prediction": stored.get("prediction"),
+                "elapsed_ms": elapsed_ms,
+            },
+        )
+        return stored
+
+    elapsed_ms = int((time.perf_counter() - started) * 1000)
+    logger.warning(
+        "latest_prediction_unavailable",
+        extra={
+            "symbol": symbol_normalized,
+            "timeframe": timeframe_validated,
+            "model_type": model_type_validated,
+            "live_status": (live_result or {}).get("status"),
+            "elapsed_ms": elapsed_ms,
+        },
+    )
     return live_result
 
 

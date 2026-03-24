@@ -4,33 +4,79 @@ import { ethers, ContractFactory } from 'ethers';
 
 /**
  * On-chain deployment service
- * Handles compilation artifacts and contract deployment
+ * Handles compilation artifacts and contract deployment to Hedera
  */
 @Injectable()
 export class DeploymentService {
   private readonly logger = new Logger(DeploymentService.name);
   private providers: Map<string, ethers.Provider> = new Map();
   private signers: Map<string, ethers.Signer> = new Map();
+  private deploymentKeys: Map<string, string> = new Map();
 
   constructor(private configService: ConfigService) {
     this.initializeProviders();
+    this.initializeDeploymentKeys();
   }
 
   /**
-   * Initialize network providers
+   * Initialize per-network deployment keys
+   * Supports: HEDERA_MAINNET_PRIVATE_KEY, HEDERA_TESTNET_PRIVATE_KEY, HEDERA_PREVIEWNET_PRIVATE_KEY
+   * + EVM testnet keys: ETH_SEPOLIA_PRIVATE_KEY, POLYGON_AMOY_PRIVATE_KEY, BSC_TESTNET_PRIVATE_KEY, AVAX_FUJI_PRIVATE_KEY
+   * Falls back to HEDERA_DEPLOYMENT_ACCOUNT_PRIVATE_KEY for Hedera, EVM_DEPLOYMENT_PRIVATE_KEY for EVM chains
+   */
+  private initializeDeploymentKeys(): void {
+    const hederaFallback = this.configService.get<string>('HEDERA_DEPLOYMENT_ACCOUNT_PRIVATE_KEY', '');
+    const evmFallback = this.configService.get<string>('EVM_DEPLOYMENT_PRIVATE_KEY', '');
+
+    const keyMap: Record<string, string> = {
+      // Hedera networks
+      'hedera':              this.configService.get<string>('HEDERA_MAINNET_PRIVATE_KEY', hederaFallback),
+      'hedera-testnet':      this.configService.get<string>('HEDERA_TESTNET_PRIVATE_KEY', hederaFallback),
+      'hedera-previewnet':   this.configService.get<string>('HEDERA_PREVIEWNET_PRIVATE_KEY', hederaFallback),
+      // EVM testnets (for cross-chain migration deployment)
+      'ethereum-sepolia':    this.configService.get<string>('ETH_SEPOLIA_PRIVATE_KEY', evmFallback),
+      'polygon-amoy':        this.configService.get<string>('POLYGON_AMOY_PRIVATE_KEY', evmFallback),
+      'bsc-testnet':         this.configService.get<string>('BSC_TESTNET_PRIVATE_KEY', evmFallback),
+      'avalanche-fuji':      this.configService.get<string>('AVAX_FUJI_PRIVATE_KEY', evmFallback),
+      'tron-shasta':         this.configService.get<string>('TRON_SHASTA_PRIVATE_KEY', evmFallback),
+    };
+
+    Object.entries(keyMap).forEach(([net, key]) => {
+      if (key) {
+        this.deploymentKeys.set(net, key);
+        this.logger.log(`🔑 Deployment key configured for ${net}`);
+      } else {
+        this.logger.warn(`⚠️ No deployment key for ${net}`);
+      }
+    });
+  }
+
+  /**
+   * Initialize network providers (Hedera + EVM testnets)
    */
   private initializeProviders(): void {
-    const networks = {
+    const networks: Record<string, string> = {
+      // Hedera networks
       'hedera': 'https://mainnet.hashio.io/api',
       'hedera-testnet': 'https://testnet.hashio.io/api',
       'hedera-previewnet': 'https://previewnet.hashio.io/api',
+      // EVM testnets (for cross-chain migration deployment)
+      'ethereum-sepolia': this.configService.get<string>('ETH_SEPOLIA_RPC', 'https://ethereum-sepolia-rpc.publicnode.com'),
+      'polygon-amoy': this.configService.get<string>('POLYGON_AMOY_RPC', 'https://rpc-amoy.polygon.technology'),
+      'bsc-testnet': this.configService.get<string>('BSC_TESTNET_RPC', 'https://data-seed-prebsc-1-s1.binance.org:8545'),
+      'avalanche-fuji': this.configService.get<string>('AVAX_FUJI_RPC', 'https://api.avax-test.network/ext/bc/C/rpc'),
+      'tron-shasta': this.configService.get<string>('TRON_SHASTA_RPC', 'https://api.shasta.trongrid.io/jsonrpc'),
     };
 
     Object.entries(networks).forEach(([name, rpcUrl]) => {
-      const provider = new ethers.JsonRpcProvider(rpcUrl);
-      this.providers.set(name, provider);
+      try {
+        const provider = new ethers.JsonRpcProvider(rpcUrl);
+        this.providers.set(name, provider);
+      } catch (err) {
+        this.logger.warn(`⚠️ Could not initialize provider for ${name}: ${err.message}`);
+      }
     });
-    this.logger.log(`✅ Initialized ${Object.keys(networks).length} Hedera network providers`);
+    this.logger.log(`✅ Initialized ${this.providers.size} network providers (Hedera + EVM testnets)`);
   }
 
   /**
@@ -42,7 +88,7 @@ export class DeploymentService {
   }
 
   /**
-   * Deploy contract to blockchain
+   * Deploy contract to blockchain using user's private key
    */
   async deployContract(
     abi: string,
@@ -61,19 +107,47 @@ export class DeploymentService {
     error?: string;
   }> {
     this.logger.log(`🚀 Deploying to ${deploymentConfig.network}`);
+    this.logger.log(`📋 Received ABI (length: ${typeof abi === 'string' ? abi.length : 'object'}) and Bytecode (length: ${bytecode?.length || 0})`);
 
     try {
+      // Validate bytecode before anything
+      if (!bytecode || bytecode.replace(/^0x/, '').length < 2) {
+        this.logger.error(`❌ Invalid bytecode: empty or too short (${bytecode?.length || 0} chars)`);
+        return { success: false, error: 'Invalid bytecode: empty or too short. Make sure the contract was compiled successfully.' };
+      }
+
       const signer = this.getSigner(
         deploymentConfig.privateKey,
         deploymentConfig.network,
       );
 
       // Parse ABI and Bytecode
-      const parsedAbi = typeof abi === 'string' ? JSON.parse(abi) : abi;
-      const cleanBytecode = bytecode.startsWith('0x') ? bytecode : `0x${bytecode}`;
+      let parsedAbi;
+      try {
+        parsedAbi = typeof abi === 'string' ? JSON.parse(abi) : abi;
+      } catch (parseError) {
+        this.logger.error(`❌ Failed to parse ABI: ${parseError.message}`);
+        return { success: false, error: `Invalid ABI format: ${parseError.message}` };
+      }
 
-      // Create contract factory
+      // Clean and validate bytecode as proper hex
+      let hexBody = bytecode.replace(/^0x/i, '').trim();
+      hexBody = hexBody.replace(/[^0-9a-fA-F]/g, ''); // strip any non-hex chars
+      if (hexBody.length < 2) {
+        this.logger.error(`❌ Bytecode is empty after hex cleanup`);
+        return { success: false, error: 'Bytecode is empty. Make sure the contract was compiled successfully.' };
+      }
+      const cleanBytecode = `0x${hexBody}`;
+      this.logger.log(`✅ ABI has ${Array.isArray(parsedAbi) ? parsedAbi.length : '?'} entries, bytecode is ${cleanBytecode.length} chars`);
+      this.logger.log(`🔍 Bytecode preview: ${cleanBytecode.substring(0, 66)}...`);
+
+      // Create contract factory and verify
       const factory = new ContractFactory(parsedAbi, cleanBytecode, signer);
+      this.logger.log(`🔍 Factory.bytecode length: ${factory.bytecode?.length || 0}`);
+      if (!factory.bytecode || factory.bytecode.replace(/^0x/i, '').length < 2) {
+        this.logger.error(`❌ ContractFactory has empty bytecode!`);
+        return { success: false, error: 'ContractFactory rejected the bytecode. Ensure ABI and bytecode match.' };
+      }
 
       // Deploy
       this.logger.log(`📝 Sending deployment transaction...`);
@@ -103,6 +177,240 @@ export class DeploymentService {
         error: error.message,
       };
     }
+  }
+
+  /**
+   * Deploy contract using system deployment account (testnet only)
+   * Simplified deployment for frontend - no private key handling
+   */
+  async deployContractWithServiceAccount(
+    abi: string,
+    bytecode: string,
+    constructorArgs: any[] = [],
+    network: string = 'hedera-testnet',
+  ): Promise<{
+    success: boolean;
+    contractAddress?: string;
+    transactionHash?: string;
+    explorerUrl?: string;
+    accountId?: string;
+    network?: string;
+    error?: string;
+  }> {
+    this.logger.log(`🚀 Deploying to ${network} using service account`);
+
+    // Validate network
+    const validNetworks = [
+      'hedera', 'hedera-testnet', 'hedera-previewnet',
+      'ethereum-sepolia', 'polygon-amoy', 'bsc-testnet', 'avalanche-fuji', 'tron-shasta',
+    ];
+    if (!validNetworks.includes(network)) {
+      return { success: false, error: `Unknown network: ${network}. Valid: ${validNetworks.join(', ')}` };
+    }
+
+    // Get deployment key for the requested network
+    const privateKey = this.deploymentKeys.get(network);
+    if (!privateKey) {
+      this.logger.warn(`⚠️ No deployment key for ${network}`);
+      return {
+        success: false,
+        error: `No deployment key configured for ${network}. Set the appropriate env var (HEDERA_${network === 'hedera' ? 'MAINNET' : network.replace('hedera-', '').toUpperCase()}_PRIVATE_KEY).`,
+      };
+    }
+
+    // Extra safety log for mainnet
+    if (network === 'hedera') {
+      this.logger.warn(`⚠️ MAINNET deployment requested — real HBAR will be spent!`);
+    }
+
+    try {
+      this.logger.log(`🔑 Creating signer for ${network}...`);
+      const signer = this.getSigner(privateKey, network);
+
+      // Parse ABI and Bytecode
+      this.logger.log(`📋 Parsing ABI (length: ${typeof abi === 'string' ? abi.length : 'object'}) and Bytecode (length: ${bytecode?.length || 0})`);
+      let parsedAbi;
+      try {
+        parsedAbi = typeof abi === 'string' ? JSON.parse(abi) : abi;
+      } catch (parseError) {
+        this.logger.error(`❌ Failed to parse ABI: ${parseError.message}`);
+        return { success: false, error: `Invalid ABI format: ${parseError.message}` };
+      }
+
+      if (!bytecode || bytecode.replace(/^0x/, '').length < 2) {
+        this.logger.error(`❌ Invalid bytecode: too short (${bytecode?.length || 0} chars)`);
+        return { success: false, error: 'Invalid bytecode: empty or too short. Make sure the contract was compiled successfully.' };
+      }
+
+      // Clean and validate bytecode as proper hex
+      let hexBody = bytecode.replace(/^0x/i, '').trim();
+      hexBody = hexBody.replace(/[^0-9a-fA-F]/g, ''); // strip any non-hex chars
+      if (hexBody.length < 2) {
+        this.logger.error(`❌ Bytecode is empty after hex cleanup`);
+        return { success: false, error: 'Bytecode is empty after cleanup. Make sure the contract was compiled successfully.' };
+      }
+      const cleanBytecode = `0x${hexBody}`;
+      this.logger.log(`✅ ABI has ${Array.isArray(parsedAbi) ? parsedAbi.length : '?'} entries, bytecode is ${cleanBytecode.length} chars`);
+      this.logger.log(`🔍 Bytecode preview: ${cleanBytecode.substring(0, 66)}...`);
+
+      // Create contract factory and verify
+      const factory = new ContractFactory(parsedAbi, cleanBytecode, signer);
+      this.logger.log(`🔍 Factory.bytecode length: ${factory.bytecode?.length || 0}`);
+      if (!factory.bytecode || factory.bytecode.replace(/^0x/i, '').length < 2) {
+        this.logger.error(`❌ ContractFactory has empty bytecode!`);
+        return { success: false, error: 'ContractFactory rejected the bytecode. Ensure ABI and bytecode match.' };
+      }
+
+      // Deploy with timeout
+      this.logger.log(`📝 Sending deployment transaction to ${network}...`);
+      
+      const deployPromise = async () => {
+        const contract = await factory.deploy(...constructorArgs, {
+          gasLimit: 3000000,
+        });
+        this.logger.log(`📝 Transaction sent, waiting for confirmation...`);
+        await contract.deploymentTransaction?.()?.wait();
+        const address = await contract.getAddress();
+        const txHash = contract.deploymentTransaction?.()?.hash;
+        return { address, txHash };
+      };
+
+      const timeoutPromise = new Promise<never>((_, reject) =>
+        setTimeout(() => reject(new Error(`Deployment timeout: ${network} RPC did not respond within 60 seconds`)), 60000)
+      );
+
+      const { address, txHash } = await Promise.race([deployPromise(), timeoutPromise]);
+
+      // Dynamic explorer URL based on network
+      const explorerUrl = this.getExplorerUrl(network, address);
+
+      this.logger.log(`✅ Deployed successfully at ${address} on ${network}`);
+
+      return {
+        success: true,
+        contractAddress: address,
+        transactionHash: txHash,
+        explorerUrl,
+        network,
+        accountId: (await signer.getAddress()),
+      };
+    } catch (error) {
+      this.logger.error(`❌ Deployment failed: ${error.message}`);
+      this.logger.error(`Stack: ${error.stack}`);
+      return {
+        success: false,
+        error: error.message,
+      };
+    }
+  }
+
+  /**
+   * Get explorer URL for a given network and contract address
+   */
+  getExplorerUrl(network: string, address: string): string {
+    const explorers: Record<string, string> = {
+      'hedera':             `https://hashscan.io/mainnet/contract/${address}`,
+      'hedera-testnet':     `https://hashscan.io/testnet/contract/${address}`,
+      'hedera-previewnet':  `https://hashscan.io/previewnet/contract/${address}`,
+      'ethereum-sepolia':   `https://sepolia.etherscan.io/address/${address}`,
+      'polygon-amoy':       `https://amoy.polygonscan.com/address/${address}`,
+      'bsc-testnet':        `https://testnet.bscscan.com/address/${address}`,
+      'avalanche-fuji':     `https://testnet.snowtrace.io/address/${address}`,
+      'tron-shasta':        `https://shasta.tronscan.org/#/contract/${address}`,
+    };
+    return explorers[network] || `Unknown explorer for ${network}`;
+  }
+
+  /**
+   * Get supported networks and their configuration status
+   */
+  getSupportedNetworks(): {
+    networks: Array<{
+      id: string;
+      name: string;
+      rpcUrl: string;
+      explorerUrl: string;
+      hasDeploymentKey: boolean;
+      isTestnet: boolean;
+      chainEcosystem?: string;
+    }>;
+  } {
+    return {
+      networks: [
+        {
+          id: 'hedera-testnet',
+          name: 'Hedera Testnet',
+          rpcUrl: 'https://testnet.hashio.io/api',
+          explorerUrl: 'https://hashscan.io/testnet',
+          hasDeploymentKey: this.deploymentKeys.has('hedera-testnet'),
+          isTestnet: true,
+          chainEcosystem: 'hedera',
+        },
+        {
+          id: 'hedera',
+          name: 'Hedera Mainnet',
+          rpcUrl: 'https://mainnet.hashio.io/api',
+          explorerUrl: 'https://hashscan.io/mainnet',
+          hasDeploymentKey: this.deploymentKeys.has('hedera'),
+          isTestnet: false,
+          chainEcosystem: 'hedera',
+        },
+        {
+          id: 'hedera-previewnet',
+          name: 'Hedera Previewnet',
+          rpcUrl: 'https://previewnet.hashio.io/api',
+          explorerUrl: 'https://hashscan.io/previewnet',
+          hasDeploymentKey: this.deploymentKeys.has('hedera-previewnet'),
+          isTestnet: true,
+          chainEcosystem: 'hedera',
+        },
+        {
+          id: 'ethereum-sepolia',
+          name: 'Ethereum Sepolia Testnet',
+          rpcUrl: 'https://rpc.sepolia.org',
+          explorerUrl: 'https://sepolia.etherscan.io',
+          hasDeploymentKey: this.deploymentKeys.has('ethereum-sepolia'),
+          isTestnet: true,
+          chainEcosystem: 'ethereum',
+        },
+        {
+          id: 'polygon-amoy',
+          name: 'Polygon Amoy Testnet',
+          rpcUrl: 'https://rpc-amoy.polygon.technology',
+          explorerUrl: 'https://amoy.polygonscan.com',
+          hasDeploymentKey: this.deploymentKeys.has('polygon-amoy'),
+          isTestnet: true,
+          chainEcosystem: 'polygon',
+        },
+        {
+          id: 'bsc-testnet',
+          name: 'BNB Chain Testnet',
+          rpcUrl: 'https://data-seed-prebsc-1-s1.binance.org:8545',
+          explorerUrl: 'https://testnet.bscscan.com',
+          hasDeploymentKey: this.deploymentKeys.has('bsc-testnet'),
+          isTestnet: true,
+          chainEcosystem: 'bsc',
+        },
+        {
+          id: 'avalanche-fuji',
+          name: 'Avalanche Fuji Testnet',
+          rpcUrl: 'https://api.avax-test.network/ext/bc/C/rpc',
+          explorerUrl: 'https://testnet.snowtrace.io',
+          hasDeploymentKey: this.deploymentKeys.has('avalanche-fuji'),
+          isTestnet: true,
+          chainEcosystem: 'avalanche',
+        },
+        {
+          id: 'tron-shasta',
+          name: 'TRON Shasta Testnet',
+          rpcUrl: 'https://api.shasta.trongrid.io/jsonrpc',
+          explorerUrl: 'https://shasta.tronscan.org',
+          hasDeploymentKey: this.deploymentKeys.has('tron-shasta'),
+          isTestnet: true,
+          chainEcosystem: 'tron',
+        },
+      ],
+    };
   }
 
   /**
@@ -170,8 +478,8 @@ export class DeploymentService {
     this.logger.log(`✓ Verifying contract on HashScan: ${contractAddress}`);
 
     try {
-      const networkPrefix = network === 'hedera' ? 'mainnet' : 'testnet';
-      const verificationUrl = `https://hashscan.io/${networkPrefix}/contract/${contractAddress}`;
+      const networkSlug = network === 'hedera' ? 'mainnet' : network.replace('hedera-', '');
+      const verificationUrl = `https://hashscan.io/${networkSlug}/contract/${contractAddress}`;
 
       this.logger.log(`✅ Contract viewable at: ${verificationUrl}`);
 

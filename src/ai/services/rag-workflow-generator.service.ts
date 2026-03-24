@@ -378,7 +378,7 @@ ${JSON.stringify(trimmedWorkflow, null, 2).substring(0, 2000)}
 
         try {
             const model = this.gemini.getGenerativeModel({
-                model: 'gemini-2.0-flash',
+                model: 'gemini-2.5-flash',
                 generationConfig: {
                     temperature: 0.2,
                     topP: 0.8,
@@ -390,8 +390,9 @@ ${JSON.stringify(trimmedWorkflow, null, 2).substring(0, 2000)}
 
             const prompt = `${systemPrompt}\n\nUSER REQUEST: ${userPrompt}\n\nResponse (JSON format):`;
             const result = await model.generateContent(prompt);
-            const response = await result.response;
-            const content = response.text();
+            // gemini-2.5-pro may include thinking parts — skip them
+            const ragParts = result.response.candidates?.[0]?.content?.parts || [];
+            const content = ragParts.filter((p: any) => !p.thought).map((p: any) => p.text || '').join('').trim() || result.response.text();
 
             if (!content) {
                 throw new Error('Empty response from Gemini');

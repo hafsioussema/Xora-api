@@ -3,11 +3,12 @@ Portfolio & Wallet API Endpoints (Phase 2).
 Exposes real portfolio state, balance, positions, and P&L tracking.
 """
 import logging
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
 from app.dependencies import get_database
 from app.services.orchestrators_portfolio import PortfolioOrchestrator
+from app.services.portfolio_analytics import PortfolioAnalyticsService
 
 logger = logging.getLogger(__name__)
 
@@ -20,6 +21,42 @@ router = APIRouter(
 # ─────────────────────────────────────────────────────────────
 #  Portfolio State Endpoints
 # ─────────────────────────────────────────────────────────────
+
+@router.get("/correlation")
+async def get_portfolio_correlation(
+    symbols: str = Query(..., description="Comma-separated list of symbols (e.g. BTC/USDT,ETH/USDT)"),
+    timeframe: str = Query(default="1h"),
+    db: AsyncIOMotorDatabase = Depends(get_database)
+):
+    """
+    Get Pearson correlation matrix for a list of assets.
+    """
+    try:
+        if not db:
+            return {'status': 'error', 'message': 'Database connection failed'}
+            
+        symbol_list = [s.strip() for s in symbols.split(",") if s.strip()]
+        
+        analytics_svc = PortfolioAnalyticsService(db)
+        result = await analytics_svc.get_correlation_matrix(symbol_list, timeframe)
+        
+        if "error" in result:
+            return {
+                'status': 'error',
+                'message': result["error"]
+            }
+            
+        return {
+            'status': 'success',
+            **result
+        }
+    except Exception as exc:
+        logger.error(f"❌ Failed to calculate correlation: {exc}")
+        return {
+            'status': 'error',
+            'message': str(exc)
+        }
+
 
 @router.get("/summary")
 async def get_portfolio_summary(db: AsyncIOMotorDatabase = Depends(get_database)):

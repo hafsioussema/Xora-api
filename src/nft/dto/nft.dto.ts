@@ -25,6 +25,18 @@ export class GenerateNFTDto {
   @IsOptional()
   @IsBoolean()
   singleImage?: boolean;
+
+  @IsOptional()
+  @IsString()
+  provider?: string;
+
+  @IsOptional()
+  @IsString()
+  apiKey?: string;
+
+  @IsOptional()
+  @IsString()
+  referenceImage?: string;
 }
 
 export class NFTResponseDto {
@@ -39,6 +51,10 @@ export class NFTResponseDto {
   transactionHash?: string;
   contractAddress?: string;
   tokenId?: string;
+  ipfsImageUrl?: string;
+  tokenURI?: string;
+  hederaTokenId?: string;
+  hederaSerialNumber?: number;
   metadata?: any;
   creditsUsed: number;
   createdAt: string;

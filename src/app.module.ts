@@ -14,11 +14,13 @@ import { ContractsModule } from './contracts/contracts.module';
 import { DeploymentModule } from './deployment/deployment.module';
 import { OptimizationModule } from './optimization/optimization.module';
 import { SecurityAuditModule } from './security-audit/security-audit.module';
+import { MigrationModule } from './migration/migration.module';
 
 /**
  * Module racine de l'application
  */
 import { WorkflowsModule } from './workflows/workflows.module';
+import { MarketplaceModule } from './marketplace/marketplace.module';
 import { ScrapingModule } from './scraping/scraping.module';
 import { AIModule } from './ai/ai.module';
 import { RagModule } from './rag/rag.module';
@@ -47,6 +49,8 @@ import { RagModule } from './rag/rag.module';
     DeploymentModule,
     OptimizationModule,
     SecurityAuditModule,
+    MarketplaceModule,
+    MigrationModule,
     ScrapingModule,
     AIModule,
     RagModule,

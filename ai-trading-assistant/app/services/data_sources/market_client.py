@@ -1,12 +1,26 @@
 """
 Market data client using ccxt.
 Fetches OHLCV candles from Binance (or any ccxt-supported exchange).
+
+FIX: Uses aiohttp ThreadedResolver to bypass broken aiodns/pycares
+DNS resolution on Windows. Without this, all API calls fail with
+"Could not contact DNS servers".
 """
 import logging
 from datetime import datetime, timezone
+
+import aiohttp
+from aiohttp.resolver import ThreadedResolver
 import ccxt.async_support as ccxt
 
 logger = logging.getLogger(__name__)
+
+
+def _make_session() -> aiohttp.ClientSession:
+    """Create an aiohttp session with ThreadedResolver (system DNS)."""
+    resolver = ThreadedResolver()
+    connector = aiohttp.TCPConnector(resolver=resolver, ssl=True)
+    return aiohttp.ClientSession(connector=connector)
 
 
 class MarketClient:
@@ -17,6 +31,10 @@ class MarketClient:
             "apiKey": api_key or None,
             "secret": api_secret or None,
             "enableRateLimit": True,
+            "timeout": 15000,
+            # ccxt uses aiohttp internally — we inject our custom session
+            # with ThreadedResolver to fix DNS issues on Windows
+            "session": _make_session(),
         })
 
     async def fetch_ohlcv(
@@ -52,13 +70,13 @@ class MarketClient:
             return candles
 
         except ccxt.NetworkError as exc:
-            logger.error("  ❌ Market data network error (timeout/conn): %s", exc)
+            logger.error("  ❌ Network error fetching %s: %s", symbol, exc)
             return []
         except ccxt.ExchangeError as exc:
-            logger.error("  ❌ Market data exchange error (API/auth): %s", exc)
+            logger.error("  ❌ Exchange error fetching %s: %s", symbol, exc)
             return []
         except Exception as exc:
-            logger.error("  ❌ Market data unexpected error: %s", exc)
+            logger.error("  ❌ Unexpected error fetching %s: %s", symbol, exc, exc_info=True)
             return []
 
     async def close(self):

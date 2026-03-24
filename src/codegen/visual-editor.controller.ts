@@ -4,7 +4,8 @@ import {
   ContractStructure,
   EditResult,
 } from './services/visual-editor.service';
-import { IsString, IsNotEmpty, IsOptional, IsNumber } from 'class-validator';
+import { IsString, IsNotEmpty, IsOptional, IsNumber, IsArray, ValidateNested } from 'class-validator';
+import { Type } from 'class-transformer';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { ApiBearerAuth } from '@nestjs/swagger';
 
@@ -31,6 +32,32 @@ class CompileCheckDto {
   @IsString()
   @IsNotEmpty()
   code: string;
+}
+
+class CompileFullDto {
+  @IsString()
+  @IsNotEmpty()
+  code: string;
+
+  @IsString()
+  @IsOptional()
+  contractName?: string;
+}
+
+class VulnerabilityDto {
+  @IsString() title: string;
+  @IsString() description: string;
+  @IsString() recommendation: string;
+  @IsOptional() lineNumbers?: number[];
+}
+
+class BatchFixDto {
+  @IsString()
+  @IsNotEmpty()
+  code: string;
+
+  @IsArray()
+  vulnerabilities: VulnerabilityDto[];
 }
 
 @Controller('codegen/editor')
@@ -66,6 +93,16 @@ export class VisualEditorController {
   }
 
   /**
+   * POST /api/codegen/editor/batch-fix
+   * Fix ALL vulnerabilities in a single AI call + single compile
+   */
+  @Post('batch-fix')
+  async batchFix(@Body() dto: BatchFixDto): Promise<EditResult> {
+    this.logger.log(`🔧 Batch-fix request: ${dto.vulnerabilities.length} vulnerabilities`);
+    return this.visualEditorService.aiBatchFix(dto.code, dto.vulnerabilities);
+  }
+
+  /**
    * POST /api/codegen/editor/compile-check
    * Quick compilation check
    */
@@ -77,5 +114,22 @@ export class VisualEditorController {
   }> {
     this.logger.log('🔨 Compile check request');
     return this.visualEditorService.compileCheck(dto.code);
+  }
+
+  /**
+   * POST /api/codegen/editor/compile-full
+   * Full compilation — returns ABI + bytecode for deployment
+   */
+  @Post('compile-full')
+  async compileFull(@Body() dto: CompileFullDto): Promise<{
+    success: boolean;
+    abi: string;
+    bytecode: string;
+    contractName: string;
+    errors: { message: string; line?: number; severity: string }[];
+    warnings: string[];
+  }> {
+    this.logger.log('🔨 Full compilation request (for deployment)');
+    return this.visualEditorService.compileFull(dto.code, dto.contractName);
   }
 }

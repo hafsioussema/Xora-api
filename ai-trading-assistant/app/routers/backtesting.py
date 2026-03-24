@@ -2,6 +2,7 @@
 Backtesting router.
 """
 from typing import Optional
+import logging
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from motor.motor_asyncio import AsyncIOMotorDatabase
@@ -16,6 +17,7 @@ from app.models.backtests import BacktestCompareRequest, BacktestRunRequest, Bac
 from app.services.backtesting import BacktestingService
 
 router = APIRouter(prefix="/api/v1/backtest", tags=["Backtesting"])
+logger = logging.getLogger(__name__)
 
 
 def _service(db: AsyncIOMotorDatabase = Depends(get_database)) -> BacktestingService:
@@ -34,16 +36,26 @@ async def run_backtest(
 ):
     """Launch a new backtest simulation with walk-forward validation."""
     enforce_user_scope(body.user_id, auth_user_id)
-    return await svc.run_backtest(
-        user_id=auth_user_id,
-        strategy_name=body.strategy_name,
-        symbol=body.symbol,
-        timeframe=body.timeframe,
-        start_date=body.start_date,
-        end_date=body.end_date,
-        parameters=body.parameters.model_dump() if body.parameters else None,
-        walk_forward=body.walk_forward,
-    )
+    try:
+        return await svc.run_backtest(
+            user_id=auth_user_id,
+            strategy_name=body.strategy_name,
+            symbol=body.symbol,
+            timeframe=body.timeframe,
+            start_date=body.start_date,
+            end_date=body.end_date,
+            parameters=body.parameters.model_dump() if body.parameters else None,
+            walk_forward=body.walk_forward,
+        )
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.error(
+            "backtest_run_failed",
+            exc_info=True,
+            extra={"user_id": auth_user_id, "symbol": body.symbol, "timeframe": body.timeframe},
+        )
+        raise HTTPException(status_code=502, detail="Backtest engine unavailable") from exc
 
 
 @router.get("/results")
@@ -58,13 +70,23 @@ async def list_backtests(
 ):
     """List backtest results for the authenticated user."""
     enforce_user_scope(user_id, auth_user_id)
-    return await svc.list_backtests(
-        user_id=auth_user_id,
-        strategy_name=strategy_name,
-        symbol=symbol,
-        status=status,
-        limit=limit,
-    )
+    try:
+        return await svc.list_backtests(
+            user_id=auth_user_id,
+            strategy_name=strategy_name,
+            symbol=symbol,
+            status=status,
+            limit=limit,
+        )
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.error(
+            "backtest_list_failed",
+            exc_info=True,
+            extra={"user_id": auth_user_id, "symbol": symbol, "status": status, "limit": limit},
+        )
+        raise HTTPException(status_code=502, detail="Backtest results unavailable") from exc
 
 
 @router.get("/results/{backtest_id}")
@@ -91,7 +113,17 @@ async def compare_backtests(
 ):
     """Compare multiple backtest results side-by-side."""
     enforce_user_scope(user_id, auth_user_id)
-    return await svc.compare_backtests(body.backtest_ids, user_id=auth_user_id)
+    try:
+        return await svc.compare_backtests(body.backtest_ids, user_id=auth_user_id)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.error(
+            "backtest_compare_failed",
+            exc_info=True,
+            extra={"user_id": auth_user_id, "backtest_count": len(body.backtest_ids)},
+        )
+        raise HTTPException(status_code=502, detail="Backtest comparison unavailable") from exc
 
 
 @router.get("/strategies/summary")

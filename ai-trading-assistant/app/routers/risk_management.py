@@ -1,12 +1,16 @@
 """
 Risk Management Router
 """
+import logging
+
 from fastapi import APIRouter, Depends, Query, HTTPException
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
 from app.dependencies import get_authenticated_user_id, get_database
 from app.services.risk_management import RiskManagementService
 from app.models.risk_signals import RiskEvaluateRequest
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(
     prefix="/api/v1/risk",
@@ -32,17 +36,27 @@ async def evaluate_risk(
     Full risk evaluation: position sizing, stop loss, allocation,
     drawdown check, and composite risk score.
     """
-    return await svc.evaluate_risk(
-        symbol=body.symbol,
-        timeframe=body.timeframe,
-        portfolio_value=body.portfolio_value,
-        current_exposure_pct=body.current_exposure_pct,
-        peak_portfolio_value=body.peak_portfolio_value,
-        current_portfolio_value=body.current_portfolio_value,
-        risk_per_trade_pct=body.risk_per_trade_pct,
-        max_exposure_pct=body.max_exposure_pct,
-        max_drawdown_pct=body.max_drawdown_pct,
-    )
+    try:
+        return await svc.evaluate_risk(
+            symbol=body.symbol,
+            timeframe=body.timeframe,
+            portfolio_value=body.portfolio_value,
+            current_exposure_pct=body.current_exposure_pct,
+            peak_portfolio_value=body.peak_portfolio_value,
+            current_portfolio_value=body.current_portfolio_value,
+            risk_per_trade_pct=body.risk_per_trade_pct,
+            max_exposure_pct=body.max_exposure_pct,
+            max_drawdown_pct=body.max_drawdown_pct,
+        )
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.error(
+            "risk_evaluate_failed",
+            exc_info=True,
+            extra={"symbol": body.symbol, "timeframe": body.timeframe},
+        )
+        raise HTTPException(status_code=502, detail="Risk engine unavailable") from exc
 
 
 @router.get("/assessment/{symbol:path}")
@@ -52,7 +66,17 @@ async def get_risk_assessment(
     svc: RiskManagementService = Depends(_service),
 ):
     """Get the latest stored risk assessment (no computation)."""
-    return await svc.get_risk_assessment(symbol, timeframe)
+    try:
+        return await svc.get_risk_assessment(symbol, timeframe)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.error(
+            "risk_assessment_failed",
+            exc_info=True,
+            extra={"symbol": symbol, "timeframe": timeframe},
+        )
+        raise HTTPException(status_code=502, detail="Risk assessment unavailable") from exc
 
 
 @router.get("/history/{symbol:path}")
@@ -86,12 +110,22 @@ async def list_alerts(
     svc: RiskManagementService = Depends(_service),
 ):
     """List risk alerts."""
-    return await svc.list_alerts(
-        symbol=symbol,
-        severity=severity,
-        acknowledged=acknowledged,
-        limit=limit,
-    )
+    try:
+        return await svc.list_alerts(
+            symbol=symbol,
+            severity=severity,
+            acknowledged=acknowledged,
+            limit=limit,
+        )
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.error(
+            "risk_alerts_list_failed",
+            exc_info=True,
+            extra={"symbol": symbol, "severity": severity, "limit": limit},
+        )
+        raise HTTPException(status_code=502, detail="Risk alerts unavailable") from exc
 
 
 @router.patch("/alerts/{alert_id}/acknowledge")

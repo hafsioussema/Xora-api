@@ -2,6 +2,7 @@
 Strategy router: CRUD and signal management for user strategies.
 """
 from typing import Optional
+import logging
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from motor.motor_asyncio import AsyncIOMotorDatabase
@@ -15,6 +16,7 @@ from app.models.strategies import StrategyCreate, StrategyUpdate
 from app.services.strategy_engine import StrategyService
 
 router = APIRouter(prefix="/api/v1/strategies", tags=["Strategies"])
+logger = logging.getLogger(__name__)
 
 
 def _service(db: AsyncIOMotorDatabase = Depends(get_database)) -> StrategyService:
@@ -32,7 +34,17 @@ async def create_strategy(
 ):
     """Create a new strategy."""
     enforce_user_scope(user_id, auth_user_id)
-    return await svc.create_strategy(auth_user_id, body.model_dump())
+    try:
+        return await svc.create_strategy(auth_user_id, body.model_dump())
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.error(
+            "strategy_create_failed",
+            exc_info=True,
+            extra={"user_id": auth_user_id, "symbol": body.symbol, "name": body.name},
+        )
+        raise HTTPException(status_code=502, detail="Strategy service unavailable") from exc
 
 
 @router.get("")
@@ -46,12 +58,22 @@ async def list_strategies(
 ):
     """List all strategies for the authenticated user."""
     enforce_user_scope(user_id, auth_user_id)
-    return await svc.list_strategies(
-        user_id=auth_user_id,
-        status=status,
-        symbol=symbol,
-        limit=limit,
-    )
+    try:
+        return await svc.list_strategies(
+            user_id=auth_user_id,
+            status=status,
+            symbol=symbol,
+            limit=limit,
+        )
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.error(
+            "strategy_list_failed",
+            exc_info=True,
+            extra={"user_id": auth_user_id, "symbol": symbol, "status": status, "limit": limit},
+        )
+        raise HTTPException(status_code=502, detail="Strategy list unavailable") from exc
 
 
 @router.get("/{strategy_id}")
@@ -161,7 +183,17 @@ async def evaluate_strategy(
 ):
     """Manually evaluate a strategy's entry conditions."""
     enforce_user_scope(user_id, auth_user_id)
-    signal = await svc.evaluate_strategy(strategy_id, user_id=auth_user_id)
+    try:
+        signal = await svc.evaluate_strategy(strategy_id, user_id=auth_user_id)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.error(
+            "strategy_evaluate_failed",
+            exc_info=True,
+            extra={"user_id": auth_user_id, "strategy_id": strategy_id},
+        )
+        raise HTTPException(status_code=502, detail="Strategy evaluation unavailable") from exc
     if not signal:
         return {"status": "no_signal", "message": "Entry conditions not met"}
     return signal

@@ -99,13 +99,27 @@ export class ChatService {
         if (call.name === 'generateContract') {
             const prompt = (call.args as any).prompt;
             actionResult = await this.integrationService.analyzeAndGenerate(prompt, 2);
+            // Always wrap codeGeneration as expected by the frontend
+            let codeGen = actionResult?.codeGeneration;
+            let wrappedData = {
+              ...actionResult,
+              codeGeneration: codeGen && codeGen.code ? {
+                code: codeGen.code,
+                blueprint: codeGen.blueprint,
+                compilation: codeGen.compilation,
+                iterations: codeGen.iterations,
+                totalIterations: codeGen.totalIterations,
+                generationTime: codeGen.generationTime,
+                // Ajoutez d'autres champs utiles ici si besoin
+              } : null
+            };
             return {
               type: 'tool_call',
               tool: 'generateContract',
               content: `I'm generating the smart contract for you based on: "${prompt}". Please check the widget below.`,
-              data: actionResult
+              data: wrappedData
             };
-        } 
+        }
         else if (call.name === 'auditContract') {
             const code = contextCode || (call.args as any).code;
             const nameMatch = code?.match(/(?:contract|interface|library)\s+(\w+)/);

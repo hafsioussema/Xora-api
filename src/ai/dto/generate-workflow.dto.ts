@@ -53,6 +53,9 @@ export class GenerateWorkflowResponseDto {
     /** Explanation of what was generated */
     explanation?: string;
 
+    /** Suggested name for the workflow */
+    suggestedName?: string;
+
     /** Error message if failed */
     error?: string;
 }

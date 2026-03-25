@@ -4,6 +4,7 @@ import { WorkflowsService } from './workflows.service';
 import { WorkflowsController } from './workflows.controller';
 import { Workflow, WorkflowSchema } from './schemas/workflow.schema';
 import { User, UserSchema } from '../users/schemas/user.schema';
+import { EditorSession, EditorSessionSchema } from './schemas/editor-session.schema';
 
 import { ConfigModule } from '@nestjs/config';
 import { GroqProvider } from './adapters/ai/groq.provider';
@@ -15,16 +16,19 @@ import { DiscordService } from './services/discord.service';
 import { GoogleOAuthService } from './services/google-oauth.service';
 import { GoogleAuthController } from './controllers/google-auth.controller';
 import { EncryptionService } from '../common/services/encryption.service';
+import { EditorSessionService } from './services/editor-session.service';
+import { EditorController } from './controllers/editor.controller';
 
 @Module({
     imports: [
         MongooseModule.forFeature([
             { name: Workflow.name, schema: WorkflowSchema },
             { name: User.name, schema: UserSchema },
+            { name: EditorSession.name, schema: EditorSessionSchema },
         ]),
         ConfigModule,
     ],
-    controllers: [WorkflowsController, GoogleAuthController],
+    controllers: [WorkflowsController, GoogleAuthController, EditorController],
     providers: [
         WorkflowsService,
         GroqProvider,
@@ -34,6 +38,7 @@ import { EncryptionService } from '../common/services/encryption.service';
         DiscordService,
         GoogleOAuthService,
         EncryptionService,
+        EditorSessionService,
     ],
     exports: [GroqProvider, TelegramAdapter, N8nService, TwilioService, DiscordService, GoogleOAuthService],
 })

@@ -1,6 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { GoogleGenerativeAI } from '@google/generative-ai';
+import Groq from 'groq-sdk';
 import { WorkflowEmbedderService, SimilarWorkflow } from '../../scraping/services/workflow-embedder.service';
 import { DocEmbedderService } from '../../scraping/services/doc-embedder.service';
 import { InjectModel } from '@nestjs/mongoose';
@@ -14,6 +15,7 @@ export interface RAGGenerationResult {
     workflow: Record<string, any>;
     references: SimilarWorkflow[];
     explanation: string;
+    suggestedName: string;
 }
 
 /**
@@ -27,6 +29,7 @@ export interface RAGGenerationResult {
 export class RAGWorkflowGeneratorService {
     private readonly logger = new Logger(RAGWorkflowGeneratorService.name);
     private gemini: GoogleGenerativeAI;
+    private groq: Groq;
 
     constructor(
         private configService: ConfigService,
@@ -36,10 +39,15 @@ export class RAGWorkflowGeneratorService {
         private scrapedWorkflowModel: Model<ScrapedWorkflow>,
     ) {
         const geminiKey = this.configService.get<string>('GEMINI_API_KEY');
-        if (!geminiKey) {
-            this.logger.warn('GEMINI_API_KEY is not set. RAG generation will not work.');
-        } else {
+        if (geminiKey) {
             this.gemini = new GoogleGenerativeAI(geminiKey);
+        }
+
+        const groqKey = this.configService.get<string>('GROQ_API_KEY');
+        if (!groqKey) {
+            this.logger.warn('GROQ_API_KEY is not set. RAG generation fallback to Gemini or fail.');
+        } else {
+            this.groq = new Groq({ apiKey: groqKey });
         }
     }
 
@@ -99,15 +107,104 @@ export class RAGWorkflowGeneratorService {
         const systemPrompt = this.buildSystemPrompt(workflowContexts, options, docResults);
         const userPrompt = this.buildUserPrompt(prompt, options);
 
-        // Step 6: Generate with Gemini
-        this.logger.log('🤖 Generating workflow with Gemini LLM...');
-        const generated = await this.callGemini(systemPrompt, userPrompt);
+        // Step 6: Generate with Gemini (Primary) or Groq (Fallback)
+        this.logger.log('🤖 Generating workflow with AI...');
+        let generated: { workflow: Record<string, any>; explanation: string };
+        
+        if (this.gemini) {
+            this.logger.log('Using Gemini (1.5-flash) primary...');
+            try {
+                generated = await this.callGemini(systemPrompt, userPrompt);
+            } catch (error) {
+                if (this.groq) {
+                    this.logger.warn(`Gemini primary failed, falling back to Groq: ${error.message}`);
+                    generated = await this.callGroq(systemPrompt, userPrompt);
+                } else {
+                    throw error;
+                }
+            }
+        } else if (this.groq) {
+            this.logger.log('Using Groq (Llama-3.3-70b) as primary fallback...');
+            generated = await this.callGroq(systemPrompt, userPrompt);
+        } else {
+            throw new Error('No AI provider (Gemini or Groq) is configured');
+        }
+
+        // Sanitize the generated workflow to ensure it renders correctly in n8n-demo
+        const sanitizedWorkflow = this.sanitizeWorkflow(generated.workflow);
+        const suggestedName = this.deriveSuggestedName(prompt, sanitizedWorkflow);
 
         return {
-            workflow: generated.workflow,
+            workflow: sanitizedWorkflow,
             references: similarWorkflows,
             explanation: generated.explanation,
+            suggestedName,
         };
+    }
+
+    /**
+     * Sanitizes the AI-generated workflow JSON to ensure it meets n8n strict schema requirements.
+     * Prevents "Could not load workflow preview" errors in the frontend.
+     */
+    private sanitizeWorkflow(workflow: Record<string, any>): Record<string, any> {
+        const sanitized = { ...workflow };
+        
+        // Ensure nodes is an array
+        if (!Array.isArray(sanitized.nodes)) {
+            sanitized.nodes = [];
+            this.logger.warn('AI generated missing or invalid "nodes" array.');
+        }
+
+        // Ensure connections is an object
+        if (!sanitized.connections || Array.isArray(sanitized.connections) || typeof sanitized.connections !== 'object') {
+            sanitized.connections = {};
+            this.logger.warn('AI generated missing or invalid "connections" object.');
+        }
+
+        // Provide defaults and IDs to all nodes
+        sanitized.nodes = sanitized.nodes.map((node: any, idx: number) => {
+            return {
+                ...node,
+                id: node.id || `node-generate-${Date.now()}-${idx}-${Math.floor(Math.random() * 1000)}`,
+                name: node.name || `Node ${idx + 1}`,
+                type: node.type || 'n8n-nodes-base.noOp',
+                typeVersion: node.typeVersion || 1,
+                position: Array.isArray(node.position) && node.position.length === 2 
+                    ? node.position 
+                    : [250 * idx, 300],
+                parameters: node.parameters || {},
+            };
+        });
+
+        // Ensure all connections reference valid nodes (basic array check)
+        for (const [nodeName, nodeConns] of Object.entries(sanitized.connections)) {
+            if (!nodeConns || typeof nodeConns !== 'object') {
+                delete sanitized.connections[nodeName];
+                continue;
+            }
+            // "main" socket should be array of arrays of objects. Try to fix if it's just array of objects
+            if (nodeConns['main'] && Array.isArray(nodeConns['main'])) {
+                if (nodeConns['main'].length > 0 && !Array.isArray(nodeConns['main'][0])) {
+                    // It's probably `[ { "node": "A", "type": "main", "index": 0 } ]` instead of `[ [ { ... } ] ]`
+                    nodeConns['main'] = [nodeConns['main']];
+                }
+            }
+        }
+
+        return sanitized;
+    }
+
+    private deriveSuggestedName(prompt: string, workflow: any): string {
+        // Try to find a good name. Default to "AI Generated Workflow"
+        if (prompt.length < 30) return prompt;
+        
+        const triggerNode = workflow.nodes?.find((n: any) => n.type.toLowerCase().includes('trigger') || n.type.toLowerCase().includes('webhook'));
+        if (triggerNode) {
+            const platform = triggerNode.type.split('.').pop()?.replace('Trigger', '') || 'AI';
+            return `${platform} Automation: ${prompt.substring(0, 20)}...`;
+        }
+
+        return `Smart Workflow: ${prompt.substring(0, 25)}...`;
     }
 
     /**
@@ -237,7 +334,7 @@ export class RAGWorkflowGeneratorService {
 
 ## Rules
 1. Return a JSON object with two keys: "workflow" (the n8n workflow JSON) and "explanation" (a brief explanation of what the workflow does).
-2. The workflow JSON MUST follow the standard n8n structure with "nodes" and "connections" arrays.
+2. The workflow JSON MUST follow the standard n8n structure with a "nodes" array and a "connections" object.
 3. Each node must have: "id", "name", "type", "typeVersion", "position", and "parameters".
 4. Use realistic node types (see list below).
 5. Position nodes logically on a grid (increment x by 250 for each step).
@@ -366,41 +463,30 @@ ${JSON.stringify(trimmedWorkflow, null, 2).substring(0, 2000)}
     }
 
     /**
-     * Call Gemini LLM to generate the workflow
+     * Call Groq to generate the workflow
      */
-    private async callGemini(
+    private async callGroq(
         systemPrompt: string,
         userPrompt: string,
     ): Promise<{ workflow: Record<string, any>; explanation: string }> {
-        if (!this.gemini) {
-            throw new Error('Gemini API key not configured');
-        }
-
         try {
-            const model = this.gemini.getGenerativeModel({
-                model: 'gemini-2.5-flash',
-                generationConfig: {
-                    temperature: 0.2,
-                    topP: 0.8,
-                    topK: 40,
-                    maxOutputTokens: 8192,
-                    responseMimeType: 'application/json',
-                },
+            const completion = await this.groq.chat.completions.create({
+                messages: [
+                    { role: 'system', content: systemPrompt },
+                    { role: 'user', content: userPrompt },
+                ],
+                model: 'llama-3.3-70b-versatile',
+                temperature: 0.2,
+                max_tokens: 8192,
+                response_format: { type: 'json_object' },
             });
 
-            const prompt = `${systemPrompt}\n\nUSER REQUEST: ${userPrompt}\n\nResponse (JSON format):`;
-            const result = await model.generateContent(prompt);
-            // gemini-2.5-pro may include thinking parts — skip them
-            const ragParts = result.response.candidates?.[0]?.content?.parts || [];
-            const content = ragParts.filter((p: any) => !p.thought).map((p: any) => p.text || '').join('').trim() || result.response.text();
-
+            const content = completion.choices[0]?.message?.content;
             if (!content) {
-                throw new Error('Empty response from Gemini');
+                throw new Error('Empty response from Groq');
             }
 
-            // Remove markdown fences if Gemini added them despite responseMimeType
-            const cleaned = content.replace(/```json\n?|```/g, '').trim();
-            const parsed = JSON.parse(cleaned);
+            const parsed = JSON.parse(content);
 
             // If response has workflow + explanation keys
             if (parsed.workflow && typeof parsed.workflow === 'object') {
@@ -420,7 +506,61 @@ ${JSON.stringify(trimmedWorkflow, null, 2).substring(0, 2000)}
 
             throw new Error('Response does not contain a valid workflow structure');
         } catch (error) {
-            this.logger.error(`Gemini generation failed: ${error.message}`);
+            this.logger.error(`Groq generation failed: ${error.message}`);
+            throw error;
+        }
+    }
+
+    /**
+     * Call Gemini LLM as fallback
+     */
+    private async callGemini(
+        systemPrompt: string,
+        userPrompt: string,
+    ): Promise<{ workflow: Record<string, any>; explanation: string }> {
+        if (!this.gemini) {
+            throw new Error('Gemini API key not configured');
+        }
+
+        try {
+            const model = this.gemini.getGenerativeModel({
+                model: 'gemini-2.5-flash',
+                generationConfig: {
+                    temperature: 0.2,
+                    topP: 0.8,
+                    maxOutputTokens: 8192,
+                    responseMimeType: 'application/json',
+                },
+            });
+
+            const prompt = `${systemPrompt}\n\nUSER REQUEST: ${userPrompt}\n\nResponse (JSON format):`;
+            const result = await model.generateContent(prompt);
+            const content = result.response.text();
+
+            if (!content) {
+                throw new Error('Empty response from Gemini');
+            }
+
+            const cleaned = content.replace(/```json\n?|```/g, '').trim();
+            const parsed = JSON.parse(cleaned);
+
+            if (parsed.workflow && typeof parsed.workflow === 'object') {
+                return {
+                    workflow: parsed.workflow,
+                    explanation: parsed.explanation || 'Workflow generated successfully.',
+                };
+            }
+
+            if (parsed.nodes && parsed.connections) {
+                return {
+                    workflow: parsed,
+                    explanation: 'Workflow generated successfully.',
+                };
+            }
+
+            throw new Error('Response does not contain a valid workflow structure');
+        } catch (error) {
+            this.logger.warn(`Gemini generation attempt failed: ${error.message}. Fallback may be attempted.`);
             throw error;
         }
     }

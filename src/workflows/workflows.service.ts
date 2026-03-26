@@ -228,7 +228,12 @@ export class WorkflowsService {
     }
 
     async findOne(id: string, userId: string): Promise<Workflow> {
-        return this.workflowModel.findOne({ _id: id, userId }).exec();
+        // If ID is a valid MongoDB ObjectId hex string (24 chars)
+        if (id.match(/^[0-9a-fA-F]{24}$/)) {
+            return this.workflowModel.findOne({ _id: id, userId }).exec();
+        }
+        // Otherwise, assume it might be an n8nWorkflowId (alphanumeric)
+        return this.workflowModel.findOne({ n8nWorkflowId: id, userId }).exec();
     }
 
     async remove(id: string, userId: string): Promise<any> {

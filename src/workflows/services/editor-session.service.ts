@@ -177,8 +177,8 @@ export class EditorSessionService {
       const match = setCookieHeader.match(/n8n-auth=([^;]+)/);
       if (match && match[1]) {
         this.cachedN8nCookie = match[1];
-        // Cache for 12 hours
-        this.cookieExpiry = Date.now() + 12 * 60 * 60 * 1000;
+        // Cache for 5 minutes instead of 12 hours to recover from n8n restarts quickly
+        this.cookieExpiry = Date.now() + 5 * 60 * 1000;
         return this.cachedN8nCookie;
       }
 

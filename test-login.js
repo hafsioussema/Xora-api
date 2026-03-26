@@ -1,13 +1,18 @@
-const email = process.env.N8N_ADMIN_EMAIL;
-const password = process.env.N8N_ADMIN_PASSWORD;
+const email = "chkilisaif776@gmail.com";
+const password = "CV4kDCB7uAD6q.j";
 
-fetch('http://localhost:5678/rest/login', {
-  method: 'POST',
-  headers: { 'Content-Type': 'application/json' },
-  body: JSON.stringify({ emailOrLdapLoginId: email, password })
-}).then(async r => {
-  console.log('Status:', r.status);
-  console.log('Set-Cookie:', r.headers.get('set-cookie'));
-  const body = await r.text();
-  console.log('Body:', body);
-}).catch(console.error);
+async function test() {
+  try {
+    const res = await fetch("http://localhost:5678/rest/login", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ emailOrLdapLoginId: email, password })
+    });
+    console.log("Status:", res.status);
+    console.log("Cookies:", res.headers.get("set-cookie"));
+    console.log("Body:", await res.text());
+  } catch (e) {
+    console.error(e);
+  }
+}
+test();

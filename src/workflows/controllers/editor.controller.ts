@@ -61,7 +61,8 @@ export class EditorController {
     schema: {
       example: {
         success: true,
-        iframeUrl: 'http://localhost:5679/workflow/abc123?sessionToken=eyJ...',
+        iframeUrl: 'http://localhost:5678/workflow/abc123',
+        n8nAuthCookie: 'eyJ...',
         sessionToken: 'eyJ...',
         expiresAt: '2026-03-26T12:00:00.000Z',
       },
@@ -94,18 +95,20 @@ export class EditorController {
       userAgent,
     );
 
-    // Build n8n iframe URL (use proxied URL)
-    const n8nUrl = this.configService.get<string>('N8N_EDITOR_URL')
-      || this.configService.get<string>('NEXT_PUBLIC_N8N_URL')
-      || 'http://localhost:5678';
+    // Build n8n iframe URL pointing to Nginx proxy solely to bypass X-Frame-Options
+    const n8nUrl = this.configService.get<string>('N8N_EDITOR_URL') || 'http://localhost:5679';
 
-    const iframeUrl = `${n8nUrl}/workflow/${workflow.n8nWorkflowId}?sessionToken=${session.sessionToken}`;
+    const iframeUrl = `${n8nUrl}/workflow/${workflow.n8nWorkflowId}`;
+    
+    // Get n8n-auth cookie to pass to frontend
+    const n8nAuthCookie = await this.editorSessionService.getN8nAuthCookie();
 
     this.logger.log(`Editor session created for workflow ${body.workflowId} (n8n: ${workflow.n8nWorkflowId})`);
 
     return {
       success: true,
       iframeUrl,
+      n8nAuthCookie,
       sessionToken: session.sessionToken,
       expiresAt: session.expiresAt,
     };
@@ -128,7 +131,8 @@ export class EditorController {
     schema: {
       example: {
         success: true,
-        iframeUrl: 'http://localhost:5679/?sessionToken=eyJ...',
+        iframeUrl: 'http://localhost:5678/',
+        n8nAuthCookie: 'eyJ...',
         sessionToken: 'eyJ...',
         expiresAt: '2026-03-26T12:00:00.000Z',
         workflowCount: 5,
@@ -155,15 +159,17 @@ export class EditorController {
       userAgent,
     );
 
-    const n8nUrl = this.configService.get<string>('N8N_EDITOR_URL')
-      || this.configService.get<string>('NEXT_PUBLIC_N8N_URL')
-      || 'http://localhost:5678';
+    const n8nUrl = this.configService.get<string>('N8N_EDITOR_URL') || 'http://localhost:5679';
 
-    const iframeUrl = `${n8nUrl}/?sessionToken=${session.sessionToken}`;
+    const iframeUrl = `${n8nUrl}/`;
+
+    // Get n8n-auth cookie to pass to frontend
+    const n8nAuthCookie = await this.editorSessionService.getN8nAuthCookie();
 
     return {
       success: true,
       iframeUrl,
+      n8nAuthCookie,
       sessionToken: session.sessionToken,
       expiresAt: session.expiresAt,
       workflowCount: n8nWorkflowIds.length,
@@ -193,6 +199,7 @@ export class EditorController {
   })
   async validateSession(
     @Query('token') token: string,
+    @Headers('X-Original-URI') originalUri: string,
     @Res({ passthrough: true }) res: Response,
   ) {
     if (!token) {
@@ -207,10 +214,32 @@ export class EditorController {
       return { valid: false, error: 'Invalid or expired session' };
     }
 
+    // Propagate the session token back as a header so nginx can capture it
+    // via auth_request_set and set the pc_session cookie on the iframe's origin
+    res.setHeader('X-Pc-Session-Token', token);
+
+    // Verify URI isolation: restrict access to non-allowed workflows
+    if (originalUri && session.allowedWorkflowIds && session.allowedWorkflowIds.length > 0) {
+      // 2. Check access to specific workflow
+      const workflowMatch = originalUri.match(/\/(?:workflow|rest\/workflows)\/([a-zA-Z0-9_\-]+)/);
+      if (workflowMatch && workflowMatch[1] && workflowMatch[1] !== 'new') {
+        const requestedId = workflowMatch[1];
+        // If the requested workflow ID is not in the allowed list, deny access
+        if (!session.allowedWorkflowIds.includes(requestedId)) {
+          this.logger.warn(`User ${session.userId} attempted to access unauthorized workflow ${requestedId}`);
+          res.status(403);
+          return { valid: false, error: 'Access denied to this workflow' };
+        }
+      }
+    }
+
     // Try to attach the n8n auto-login cookie so Nginx can proxy it to the iframe
     const n8nCookie = await this.editorSessionService.getN8nAuthCookie();
     if (n8nCookie) {
+      this.logger.debug(`Found n8n auth cookie: ${n8nCookie.substring(0, 20)}...`);
       res.setHeader('X-N8n-Auth-Cookie', n8nCookie);
+    } else {
+      this.logger.warn('Failed to retrieve n8n auth cookie');
     }
 
     return {

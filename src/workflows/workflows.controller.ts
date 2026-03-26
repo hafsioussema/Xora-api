@@ -139,6 +139,18 @@ export class WorkflowsController {
         return this.workflowsService.syncWithN8n(req.user.userId);
     }
 
+    @Post(':id/sync/n8n')
+    @ApiBearerAuth('JWT')
+    @ApiOperation({
+        summary: 'Sync a single workflow JSON and status actively from n8n to DB',
+        description: 'Updates the MongoDB workflow item with the latest nodes and connections from n8n.',
+    })
+    @ApiParam({ name: 'id', description: 'MongoDB Workflow ID' })
+    @ApiResponse({ status: 200, description: 'Workflow successfully synced', type: Workflow })
+    syncSingleFromN8n(@Param('id') id: string, @Request() req) {
+        return this.workflowsService.syncSingleWorkflowFromN8n(id, req.user.userId);
+    }
+
     // ════════════════════════════════════════════════════
     //  EXECUTIONS
     // ════════════════════════════════════════════════════

@@ -290,6 +290,43 @@ export class WorkflowsService {
         return stats;
     }
 
+    async syncSingleWorkflowFromN8n(id: string, userId: string): Promise<Workflow> {
+        const workflow = await this.findOne(id, userId);
+        if (!workflow?.n8nWorkflowId) {
+            throw new HttpException('Workflow not found or missing n8n connection', HttpStatus.NOT_FOUND);
+        }
+
+        try {
+            // Fetch latest workflow JSON from n8n natively
+            const n8nWorkflow = await this.n8nService.getWorkflow(workflow.n8nWorkflowId);
+            
+            // Only update the JSON components that reflect editor modifications
+            workflow.n8nWorkflowJson = {
+                ...workflow.n8nWorkflowJson,
+                nodes: n8nWorkflow.nodes,
+                connections: n8nWorkflow.connections,
+                settings: n8nWorkflow.settings
+            };
+            workflow.n8nActive = n8nWorkflow.active;
+            
+            // Apply updates to the MongoDB document
+            await this.workflowModel.updateOne(
+                { _id: (workflow as any)._id }, 
+                { 
+                    n8nWorkflowJson: workflow.n8nWorkflowJson, 
+                    n8nActive: workflow.n8nActive,
+                    isActive: workflow.n8nActive 
+                }
+            );
+
+            this.logger.log(`Successfully synced workflow ${(workflow as any)._id} from n8n`);
+            return workflow;
+        } catch (error: any) {
+            this.logger.error(`Failed to sync workflow tracking JSON from n8n: ${error.message}`);
+            throw new HttpException('Failed to sync workflow from n8n', HttpStatus.INTERNAL_SERVER_ERROR);
+        }
+    }
+
     async getExecutions(id: string, userId: string, limit = 20): Promise<any> {
         const workflow = await this.findOne(id, userId);
         if (!workflow?.n8nWorkflowId) throw new HttpException('Workflow missing n8n connection', HttpStatus.BAD_REQUEST);

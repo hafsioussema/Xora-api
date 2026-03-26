@@ -599,42 +599,54 @@ export class N8nService {
      */
     async updateWorkflow(n8nWorkflowId: string, workflowJson: any): Promise<any> {
         try {
-            const payload = { ...workflowJson };
-
-            // Remove readonly/internal fields rejected by n8n update schema
-            delete payload.id;
-            delete payload.createdAt;
-            delete payload.updatedAt;
-            delete payload.isArchived;
-            delete payload.versionId;
-            delete payload.activeVersionId;
-            delete payload.versionCounter;
-            delete payload.triggerCount;
-            delete payload.shared;
-            delete payload.tags;
-            delete payload.active;
-
-            // Build safe payload with only fields n8n expects
+            // Build minimal safe payload - only include fields n8n accepts in PUT requests
             const safePayload: any = {
-                name: payload.name,
-                nodes: payload.nodes,
-                connections: payload.connections,
+                name: workflowJson.name,
+                nodes: [],
+                connections: {},
             };
 
-            // Add optional fields only if they have actual values (not empty objects/null)
-            if (payload.settings && Object.keys(payload.settings).length > 0) {
-                safePayload.settings = payload.settings;
-            }
-            if (payload.staticData && Object.keys(payload.staticData).length > 0) {
-                safePayload.staticData = payload.staticData;
-            }
-            if (payload.pinData && Object.keys(payload.pinData).length > 0) {
-                safePayload.pinData = payload.pinData;
-            }
-            if (payload.meta && Object.keys(payload.meta).length > 0) {
-                safePayload.meta = payload.meta;
+            // Clean and validate nodes
+            if (workflowJson.nodes && Array.isArray(workflowJson.nodes)) {
+                safePayload.nodes = workflowJson.nodes.map((node: any) => {
+                    const cleanNode: any = {
+                        id: node.id,
+                        name: node.name,
+                        type: node.type,
+                        typeVersion: node.typeVersion || 1,
+                        position: node.position || [0, 0],
+                        parameters: node.parameters || {},
+                    };
+                    
+                    // Only include these optional fields if they exist
+                    if (node.credentials) cleanNode.credentials = node.credentials;
+                    if (typeof node.disabled === 'boolean') cleanNode.disabled = node.disabled;
+                    if (node.webhookId) cleanNode.webhookId = node.webhookId;
+                    
+                    return cleanNode;
+                });
             }
 
+            // Clean connections: only include valid connection structures
+            if (workflowJson.connections && typeof workflowJson.connections === 'object') {
+                for (const nodeName in workflowJson.connections) {
+                    const conn = workflowJson.connections[nodeName];
+                    if (conn && typeof conn === 'object') {
+                        safePayload.connections[nodeName] = {};
+                        
+                        // Only include 'main' type (skip 'error' and other types)
+                        if (Array.isArray(conn.main)) {
+                            safePayload.connections[nodeName].main = conn.main;
+                        }
+                    }
+                }
+            }
+
+            // Only add settings if it exists and is not empty
+            if (workflowJson.settings && typeof workflowJson.settings === 'object' && Object.keys(workflowJson.settings).length > 0) {
+                safePayload.settings = workflowJson.settings;
+            }
+            
             this.logger.debug(`Sending payload to n8n: ${JSON.stringify(safePayload).substring(0, 500)}...`);
 
             const res = await axios.put(

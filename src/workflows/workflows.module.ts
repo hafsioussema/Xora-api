@@ -12,6 +12,8 @@ import { GroqProvider } from './adapters/ai/groq.provider';
 import { TelegramAdapter } from './adapters/platforms/telegram.adapter';
 import { N8nService } from './services/n8n.service';
 import { SpeechToTextService } from './services/speech-to-text.service';
+import { WorkflowAnalyzerService } from './services/workflow-analyzer.service';
+import { RecommendationApplierService } from './services/recommendation-applier.service';
 import { TwilioService } from './services/twilio.service';
 import { DiscordService } from './services/discord.service';
 import { GoogleOAuthService } from './services/google-oauth.service';
@@ -38,6 +40,8 @@ import { AIModule } from '../ai/ai.module';
         TelegramAdapter,
         N8nService,
         SpeechToTextService,
+        WorkflowAnalyzerService,
+        RecommendationApplierService,
         TwilioService,
         DiscordService,
         GoogleOAuthService,

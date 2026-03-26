@@ -728,4 +728,64 @@ ${JSON.stringify(trimmedWorkflow)}`;
 
         return userPrompt;
     }
+
+    /**
+     * Generate text with RAG context (for analysis, recommendations, etc.)
+     * Used by workflow analyzer and other non-workflow generation tasks
+     */
+    async generateWithRAG(prompt: string, ragContext: string): Promise<string> {
+        try {
+            this.logger.debug('🧠 Generating with RAG context...');
+
+            const systemPrompt = `You are an expert n8n workflow optimization AI. 
+You have deep knowledge of workflow best practices, optimization techniques, and n8n capabilities.
+Analyze the provided context and provide detailed, actionable insights.`;
+
+            const fullPrompt = `${systemPrompt}
+
+Context:
+${ragContext}
+
+User Request:
+${prompt}
+
+Provide a detailed, structured response.`;
+
+            // Try Gemini first
+            if (this.gemini) {
+                try {
+                    const model = this.gemini.getGenerativeModel({ model: 'gemini-2.5-flash' });
+                    const result = await model.generateContent(fullPrompt);
+                    const response = result.response;
+                    const text = response.text();
+                    this.logger.debug('✅ Successfully generated with Gemini');
+                    return text;
+                } catch (geminiError) {
+                    this.logger.warn(`Gemini failed: ${geminiError.message}, falling back to Groq`);
+                }
+            }
+
+            // Fallback to Groq
+            if (this.groq) {
+                const message = await this.groq.chat.completions.create({
+                    model: 'llama-3.3-70b-versatile',
+                    max_tokens: 2048,
+                    messages: [
+                        {
+                            role: 'user',
+                            content: fullPrompt,
+                        },
+                    ],
+                });
+                const text = message.choices[0]?.message?.content || '';
+                this.logger.debug('✅ Successfully generated with Groq');
+                return text;
+            }
+
+            throw new Error('No AI service available (Gemini or Groq)');
+        } catch (error) {
+            this.logger.error(`Failed to generate with RAG: ${error.message}`);
+            throw error;
+        }
+    }
 }

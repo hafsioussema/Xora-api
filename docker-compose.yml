@@ -17,6 +17,9 @@ services:
       # Allow embedding the editor UI without strict cookie restrictions in HTTP
       - N8N_SECURE_COOKIE=false
       - N8N_DISABLE_UI=false
+      # Extended data retention with pruning
+      - EXECUTIONS_DATA_MAX_AGE=87600
+      - EXECUTIONS_DATA_PRUNE_MAX_COUNT=0
     volumes:
       - n8n_data:/home/node/.n8n
     restart: unless-stopped

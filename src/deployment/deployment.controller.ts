@@ -135,6 +135,62 @@ export class DeploymentController {
   }
 
   /**
+   * GET /api/deployment/treasury
+   * Get treasury account ID for token purchases (PUBLIC)
+   */
+  @Get('treasury')
+  async getTreasuryAccount(): Promise<any> {
+    const treasuryId = this.deploymentService.getTreasuryAccountId();
+    return { treasuryAccountId: treasuryId };
+  }
+
+  /**
+   * GET /api/deployment/pct-balance/:accountId
+   * Get PCT token balance for an account (PUBLIC)
+   */
+  @Get('pct-balance/:accountId')
+  async getPctBalance(@Param('accountId') accountId: string): Promise<any> {
+    const balance = this.deploymentService.getPctBalance(accountId);
+    return { accountId, pctBalance: balance };
+  }
+
+  /**
+   * POST /api/deployment/purchase-tokens
+   * Confirm token purchase after HBAR transfer (PUBLIC - HBAR transfer is proof of payment)
+   */
+  @Post('purchase-tokens')
+  async purchaseTokens(
+    @Body()
+    request: {
+      accountId: string;
+      amountHbar: number;
+      network?: string;
+    },
+  ): Promise<any> {
+    this.logger.log(`💰 Token purchase request: ${request.amountHbar} HBAR from ${request.accountId}`);
+    return this.deploymentService.purchaseTokens(
+      request.accountId,
+      request.amountHbar,
+      request.network || 'hedera-testnet',
+    );
+  }
+
+  /**
+   * GET /api/deployment/account-balance/:accountId/:network
+   * Get account HBAR & PCT balance (PROTECTED)
+   */
+  @Get('account-balance/:accountId/:network')
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth('JWT')
+  async getAccountBalance(
+    @Param('accountId') accountId: string,
+    @Param('network') network: string = 'hedera-testnet',
+  ): Promise<any> {
+    this.logger.log(`💵 Getting account balance for ${accountId}`);
+    return this.deploymentService.getAccountBalance(accountId, network);
+  }
+
+  /**
    * POST /api/deployment/verify
    * Verify contract on HashScan (PROTECTED)
    */

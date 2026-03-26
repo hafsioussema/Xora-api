@@ -125,7 +125,11 @@ class Settings(BaseSettings):
     )
     training_cv_folds: int = Field(
         default=3,
-        description="Number of stratified cross-validation folds",
+        description="Number of walk-forward validation folds",
+    )
+    training_cv_purge_gap: int = Field(
+        default=1,
+        description="Gap (in samples) between train and test windows for purged walk-forward CV",
     )
     drift_zscore_threshold: float = Field(
         default=3.0,

@@ -11,10 +11,12 @@ from pathlib import Path
 from statistics import mean, pstdev
 
 import joblib
-from sklearn.model_selection import StratifiedKFold, cross_val_score, train_test_split
+from sklearn.base import clone
+from sklearn.model_selection import train_test_split
 from sklearn.metrics import accuracy_score, f1_score, precision_score, recall_score
 
 from app.config import settings
+from app.services.ml.splitters import temporal_holdout_indices, purged_walk_forward_indices
 
 logger = logging.getLogger(__name__)
 
@@ -122,29 +124,34 @@ def train_xgboost(
     X_test: list, y_test: list,
     symbol: str, timeframe: str,
     feature_names: list[str],
+    legacy_split: tuple[list, list, list, list] | None = None,
 ) -> dict:
     """Train an XGBoost classifier and save to disk."""
     from xgboost import XGBClassifier
 
-    model = XGBClassifier(
-        n_estimators=200,
-        max_depth=6,
-        learning_rate=0.1,
-        objective="multi:softprob",
-        num_class=3,
-        eval_metric="mlogloss",
-        use_label_encoder=False,
-        verbosity=0,
-        random_state=_training_seed(),
-    )
+    def _factory():
+        return XGBClassifier(
+            n_estimators=200,
+            max_depth=6,
+            learning_rate=0.1,
+            objective="multi:softprob",
+            num_class=3,
+            eval_metric="mlogloss",
+            use_label_encoder=False,
+            verbosity=0,
+            random_state=_training_seed(),
+        )
+
+    model = _factory()
 
     logger.info("🌳 Training XGBoost (%d samples)…", len(X_train))
-    cv_metrics = _compute_cv_metrics(model, X_train, y_train)
+    cv_metrics = _compute_cv_metrics(_factory, X_train, y_train)
     model.fit(X_train, y_train)
 
     # Evaluate
     y_pred = model.predict(X_test)
     metrics = {**_compute_metrics(y_test, y_pred), **cv_metrics}
+    split_comparison = _compute_split_comparison(_factory, X_train, y_train, X_test, y_test, legacy_split)
 
     # Save
     version_id = f"xgboost_v{uuid.uuid4().hex[:8]}"
@@ -158,6 +165,9 @@ def train_xgboost(
         "hyperparameters": {
             "n_estimators": 200, "max_depth": 6, "learning_rate": 0.1,
         },
+        "split_strategy": "temporal_holdout",
+        "evaluation_protocol": "purged_walk_forward",
+        "split_comparison": split_comparison,
         **metrics,
     }
 
@@ -167,27 +177,32 @@ def train_lightgbm(
     X_test: list, y_test: list,
     symbol: str, timeframe: str,
     feature_names: list[str],
+    legacy_split: tuple[list, list, list, list] | None = None,
 ) -> dict:
     """Train a LightGBM classifier and save to disk."""
     from lightgbm import LGBMClassifier
 
-    model = LGBMClassifier(
-        n_estimators=200,
-        max_depth=6,
-        learning_rate=0.1,
-        objective="multiclass",
-        num_class=3,
-        verbose=-1,
-        random_state=_training_seed(),
-    )
+    def _factory():
+        return LGBMClassifier(
+            n_estimators=200,
+            max_depth=6,
+            learning_rate=0.1,
+            objective="multiclass",
+            num_class=3,
+            verbose=-1,
+            random_state=_training_seed(),
+        )
+
+    model = _factory()
 
     logger.info("🌿 Training LightGBM (%d samples)…", len(X_train))
-    cv_metrics = _compute_cv_metrics(model, X_train, y_train)
+    cv_metrics = _compute_cv_metrics(_factory, X_train, y_train)
     model.fit(X_train, y_train)
 
     # Evaluate
     y_pred = model.predict(X_test)
     metrics = {**_compute_metrics(y_test, y_pred), **cv_metrics}
+    split_comparison = _compute_split_comparison(_factory, X_train, y_train, X_test, y_test, legacy_split)
 
     # Save
     version_id = f"lightgbm_v{uuid.uuid4().hex[:8]}"
@@ -201,6 +216,9 @@ def train_lightgbm(
         "hyperparameters": {
             "n_estimators": 200, "max_depth": 6, "learning_rate": 0.1,
         },
+        "split_strategy": "temporal_holdout",
+        "evaluation_protocol": "purged_walk_forward",
+        "split_comparison": split_comparison,
         **metrics,
     }
 
@@ -210,6 +228,7 @@ def train_lstm_placeholder(
     X_test: list, y_test: list,
     symbol: str, timeframe: str,
     feature_names: list[str],
+    legacy_split: tuple[list, list, list, list] | None = None,
 ) -> dict:
     """
     LSTM placeholder — uses a simple sklearn classifier as stand-in.
@@ -219,14 +238,18 @@ def train_lstm_placeholder(
 
     logger.info("🧠 Training LSTM placeholder (%d samples)…", len(X_train))
 
-    model = GradientBoostingClassifier(
-        n_estimators=100, max_depth=4, random_state=_training_seed(),
-    )
-    cv_metrics = _compute_cv_metrics(model, X_train, y_train)
+    def _factory():
+        return GradientBoostingClassifier(
+            n_estimators=100, max_depth=4, random_state=_training_seed(),
+        )
+
+    model = _factory()
+    cv_metrics = _compute_cv_metrics(_factory, X_train, y_train)
     model.fit(X_train, y_train)
 
     y_pred = model.predict(X_test)
     metrics = {**_compute_metrics(y_test, y_pred), **cv_metrics}
+    split_comparison = _compute_split_comparison(_factory, X_train, y_train, X_test, y_test, legacy_split)
 
     version_id = f"lstm_v{uuid.uuid4().hex[:8]}"
     model_path = _save_model(model, symbol, "lstm", version_id)
@@ -237,6 +260,9 @@ def train_lstm_placeholder(
         "model_path": model_path,
         "feature_names": feature_names,
         "hyperparameters": {"type": "placeholder_gradient_boosting"},
+        "split_strategy": "temporal_holdout",
+        "evaluation_protocol": "purged_walk_forward",
+        "split_comparison": split_comparison,
         **metrics,
     }
 
@@ -256,35 +282,102 @@ def _compute_metrics(y_true: list, y_pred: list) -> dict:
     }
 
 
-def _compute_cv_metrics(model, X_train: list, y_train: list) -> dict:
-    """Compute cross-validation metrics when class coverage allows it."""
+def _compute_cv_metrics(model_factory, X_train: list, y_train: list) -> dict:
+    """Compute purged walk-forward CV metrics on chronological training data."""
     if not X_train or not y_train:
         return {"cv_enabled": False}
 
-    class_counts: dict[int, int] = {}
-    for label in y_train:
-        class_counts[label] = class_counts.get(label, 0) + 1
-
-    if len(class_counts) < 2:
-        return {"cv_enabled": False, "cv_reason": "single_class"}
-
-    min_class_count = min(class_counts.values())
     requested_folds = max(2, int(settings.training_cv_folds))
-    n_splits = min(requested_folds, min_class_count)
-    if n_splits < 2:
-        return {"cv_enabled": False, "cv_reason": "insufficient_class_samples"}
+    purge_gap = max(0, int(getattr(settings, "training_cv_purge_gap", 1)))
+    splits = purged_walk_forward_indices(
+        n_samples=len(X_train),
+        n_splits=requested_folds,
+        purge_gap=purge_gap,
+        min_train_size=20,
+    )
+    if not splits:
+        return {"cv_enabled": False, "cv_reason": "insufficient_samples_for_walk_forward"}
 
-    splitter = StratifiedKFold(n_splits=n_splits, shuffle=True, random_state=_training_seed())
-    acc_scores = cross_val_score(model, X_train, y_train, cv=splitter, scoring="accuracy")
-    f1_scores = cross_val_score(model, X_train, y_train, cv=splitter, scoring="f1_weighted")
+    acc_scores: list[float] = []
+    f1_scores: list[float] = []
+    for split in splits:
+        fold_model = clone(model_factory())
+        X_tr = [X_train[i] for i in split.train_idx]
+        y_tr = [y_train[i] for i in split.train_idx]
+        X_te = [X_train[i] for i in split.test_idx]
+        y_te = [y_train[i] for i in split.test_idx]
+
+        if len(set(y_tr)) < 2:
+            continue
+
+        fold_model.fit(X_tr, y_tr)
+        y_pred = fold_model.predict(X_te)
+        acc_scores.append(float(accuracy_score(y_te, y_pred)))
+        f1_scores.append(float(f1_score(y_te, y_pred, average="weighted", zero_division=0)))
+
+    if not acc_scores:
+        return {"cv_enabled": False, "cv_reason": "invalid_folds"}
+
     return {
         "cv_enabled": True,
-        "cv_folds": int(n_splits),
-        "cv_accuracy_mean": round(float(acc_scores.mean()), 4),
-        "cv_accuracy_std": round(float(acc_scores.std()), 4),
-        "cv_f1_mean": round(float(f1_scores.mean()), 4),
-        "cv_f1_std": round(float(f1_scores.std()), 4),
+        "cv_method": "purged_walk_forward",
+        "cv_folds": int(len(acc_scores)),
+        "cv_purge_gap": int(purge_gap),
+        "cv_accuracy_mean": round(float(mean(acc_scores)), 4),
+        "cv_accuracy_std": round(float(pstdev(acc_scores)) if len(acc_scores) > 1 else 0.0, 4),
+        "cv_f1_mean": round(float(mean(f1_scores)), 4),
+        "cv_f1_std": round(float(pstdev(f1_scores)) if len(f1_scores) > 1 else 0.0, 4),
     }
+
+
+def _compute_split_comparison(
+    model_factory,
+    X_train_new: list,
+    y_train_new: list,
+    X_test_new: list,
+    y_test_new: list,
+    legacy_split: tuple[list, list, list, list] | None,
+) -> dict:
+    """Compare temporal split performance vs previous random stratified split."""
+    out: dict = {
+        "new_split": {
+            "method": "temporal_holdout",
+            "train_samples": len(y_train_new),
+            "test_samples": len(y_test_new),
+        },
+        "legacy_split": {
+            "method": "random_stratified_shuffle",
+            "available": legacy_split is not None,
+        },
+    }
+
+    try:
+        model_new = clone(model_factory())
+        model_new.fit(X_train_new, y_train_new)
+        y_pred_new = model_new.predict(X_test_new)
+        out["new_split"].update(_compute_metrics(y_test_new, y_pred_new))
+    except Exception as exc:
+        out["new_split"]["error"] = str(exc)
+
+    if not legacy_split:
+        return out
+
+    X_train_old, X_test_old, y_train_old, y_test_old = legacy_split
+    out["legacy_split"].update(
+        {
+            "train_samples": len(y_train_old),
+            "test_samples": len(y_test_old),
+        }
+    )
+    try:
+        model_old = clone(model_factory())
+        model_old.fit(X_train_old, y_train_old)
+        y_pred_old = model_old.predict(X_test_old)
+        out["legacy_split"].update(_compute_metrics(y_test_old, y_pred_old))
+    except Exception as exc:
+        out["legacy_split"]["error"] = str(exc)
+
+    return out
 
 
 def _build_training_profile(X: list[list[float]], labels: list[int], feature_names: list[str]) -> dict:
@@ -376,13 +469,28 @@ def run_training_pipeline(
     X, feature_names = _extract_feature_matrix(labeled_docs)
     training_profile = _build_training_profile(X, labels, feature_names)
 
-    # Split
-    X_train, X_test, y_train, y_test = train_test_split(
-        X, labels, test_size=test_size, random_state=_training_seed(), stratify=labels,
-    )
+    # New split (chronological holdout)
+    split = temporal_holdout_indices(len(X), test_size)
+    X_train = [X[i] for i in split.train_idx]
+    X_test = [X[i] for i in split.test_idx]
+    y_train = [labels[i] for i in split.train_idx]
+    y_test = [labels[i] for i in split.test_idx]
+
+    # Legacy split for comparison only (not used for production model selection)
+    legacy_split: tuple[list, list, list, list] | None = None
+    try:
+        legacy_split = train_test_split(
+            X,
+            labels,
+            test_size=test_size,
+            random_state=_training_seed(),
+            stratify=labels,
+        )
+    except Exception:
+        legacy_split = None
 
     logger.info(
-        "  📊 Dataset: %d train / %d test | Labels: %s",
+        "  📊 Dataset: %d train / %d test | Labels: %s | split=temporal_holdout",
         len(X_train), len(X_test),
         {LABEL_MAP[k]: labels.count(k) for k in set(labels)},
     )
@@ -399,9 +507,17 @@ def run_training_pipeline(
             result = trainer(
                 X_train, y_train, X_test, y_test,
                 symbol, timeframe, feature_names,
+                legacy_split,
             )
             result["test_samples"] = len(X_test)
             result["training_profile"] = training_profile
+            result["split_details"] = {
+                "strategy": "temporal_holdout",
+                "train_start": 0,
+                "train_end": len(X_train) - 1,
+                "test_start": len(X_train),
+                "test_end": len(X_train) + len(X_test) - 1,
+            }
             results.append(result)
             logger.info(
                 "  ✅ %s trained — accuracy=%.3f, f1=%.3f",

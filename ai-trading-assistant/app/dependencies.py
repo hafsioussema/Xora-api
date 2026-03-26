@@ -8,7 +8,8 @@ import json
 import httpx
 from motor.motor_asyncio import AsyncIOMotorDatabase
 from redis.asyncio import Redis
-from fastapi import Depends, HTTPException, Request
+from fastapi import Depends, HTTPException, Request, Security
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from starlette.requests import HTTPConnection
 from slowapi import Limiter
 from slowapi.util import get_remote_address
@@ -17,6 +18,7 @@ from app.config import settings
 
 # Global rate limiter
 limiter = Limiter(key_func=get_remote_address)
+bearer_scheme = HTTPBearer(auto_error=False)
 
 
 async def get_database(conn: HTTPConnection) -> AsyncIOMotorDatabase:
@@ -137,6 +139,7 @@ async def _validate_token_http(token: str) -> str:
 
 async def get_authenticated_user_id(
     conn: HTTPConnection,
+    bearer: HTTPAuthorizationCredentials | None = Security(bearer_scheme),
     redis: Redis | None = Depends(get_redis),
 ) -> str:
     """
@@ -151,6 +154,8 @@ async def get_authenticated_user_id(
         raise HTTPException(status_code=401, detail="Authentication required")
 
     token = getattr(conn.state, "auth_token", None)
+    if not token and bearer is not None:
+        token = (bearer.credentials or "").strip()
     if not token:
         auth_header = conn.headers.get("authorization", "")
         if auth_header.lower().startswith("bearer "):

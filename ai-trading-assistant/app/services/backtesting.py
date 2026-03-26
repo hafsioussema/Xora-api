@@ -463,12 +463,14 @@ class BacktestingService:
                 logger.warning("  ⚠️ Auto-fetch from Binance failed: %s", exc)
 
         prices = list(reversed(prices))  # oldest first
+        prices = sorted(prices, key=lambda p: p.get("timestamp") or datetime.min.replace(tzinfo=timezone.utc))
 
         # Load predictions
         preds = await self.predictions_repo.get_predictions(
             symbol, timeframe, limit=5000
         )
         preds = list(reversed(preds))  # oldest first
+        preds = sorted(preds, key=lambda p: p.get("timestamp") or datetime.min.replace(tzinfo=timezone.utc))
 
         # Time-filter if dates are provided
         if start_date:

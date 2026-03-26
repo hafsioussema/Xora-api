@@ -21,6 +21,11 @@ from app.services.indicators import (
     compute_lag_features,
     compute_time_features,
     compute_atr,
+    compute_stochastic,
+    compute_roc,
+    compute_adx,
+    compute_autocorrelation,
+    compute_price_action,
 )
 
 logger = logging.getLogger(__name__)
@@ -32,7 +37,7 @@ MIN_CANDLES = 40
 class FeatureEngineeringService:
     """Compute and persist feature vectors from raw data."""
 
-    FEATURE_SET_VERSION = "v2"
+    FEATURE_SET_VERSION = "v3"
 
     def __init__(self, db: AsyncIOMotorDatabase):
         self.market_repo = MarketDataRepository(db)
@@ -167,7 +172,7 @@ class FeatureEngineeringService:
         lows: list[float],
         timestamp: datetime,
     ) -> dict[str, float | None]:
-        """Compute all 8 indicator groups and merge into a flat dict."""
+        """Compute all 13 indicator groups and merge into a flat dict."""
         features: dict[str, float | None] = {}
 
         # 1. RSI
@@ -199,6 +204,30 @@ class FeatureEngineeringService:
 
         # 8. ATR
         features["atr_14"] = compute_atr(highs, lows, closes, period=14)
+
+        # ─── PHASE 2 WEEK 5: ADVANCED FEATURES ───────────────────
+        
+        # 9. Stochastic Oscillator (momentum)
+        stoch = compute_stochastic(closes, highs, lows, period=14, smooth_k=3)
+        features.update(stoch)
+
+        # 10. Rate of Change (ROC) — momentum
+        features["roc_12"] = compute_roc(closes, period=12)
+
+        # 11. ADX (Average Directional Index) — trend strength
+        features["adx_14"] = compute_adx(highs, lows, closes, period=14)
+
+        # 12. Autocorrelation of returns — pattern persistence
+        returns = []
+        if len(closes) >= 2:
+            for i in range(1, len(closes)):
+                ret = (closes[i] - closes[i-1]) / closes[i-1] if closes[i-1] != 0 else 0
+                returns.append(ret)
+        features["autocorr_lag1"] = compute_autocorrelation(returns, lag=1) if len(returns) >= 2 else None
+
+        # 13. Price Action features
+        pa = compute_price_action(closes, highs, lows, period=20)
+        features.update(pa)
 
         return features
 

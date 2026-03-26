@@ -14,6 +14,9 @@ from app.repositories.model_versions_repo import ModelVersionsRepository
 from app.services.ml.training import run_training_pipeline
 from app.services.ml.inference import load_model, predict_single, clear_cache
 from app.services.ml.ensemble import ensemble_predict
+from app.services.ml.data_quality import DataQualityValidator
+from app.services.ml.feature_scaling import FeatureScaler, handle_missing_values
+from app.services.ml.dataset_cache import DatasetCacheManager
 
 logger = logging.getLogger(__name__)
 
@@ -102,6 +105,9 @@ class MLEngineService:
                 "evaluation_protocol": result.get("evaluation_protocol"),
                 "split_comparison": result.get("split_comparison"),
                 "training_profile": result.get("training_profile", {}),
+                "scaling_method": result.get("scaling_method", "standard"),
+                "scaling_stats": result.get("scaling_stats"),
+                "data_quality_report": result.get("data_quality_report"),
                 "model_path": result["model_path"],
                 "is_active": True,
                 "created_at": datetime.now(timezone.utc),

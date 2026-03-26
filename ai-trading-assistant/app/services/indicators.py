@@ -253,3 +253,194 @@ def compute_atr(highs: list[float], lows: list[float], closes: list[float], peri
     if pd.isna(val):
         return None
     return round(float(val), 8)
+
+
+# ─────────────────────────────────────────────────────────────
+#  Stochastic Oscillator (K% and D%)
+# ─────────────────────────────────────────────────────────────
+
+def compute_stochastic(
+    closes: list[float],
+    highs: list[float],
+    lows: list[float],
+    period: int = 14,
+    smooth_k: int = 3,
+) -> dict[str, float | None]:
+    """
+    Compute Stochastic Oscillator (K% and D%).
+    Ranges from 0 to 100.
+    """
+    if len(closes) < period or len(highs) != len(closes) or len(lows) != len(closes):
+        return {"stoch_k": None, "stoch_d": None}
+
+    df_h = pd.Series(highs)
+    df_l = pd.Series(lows)
+    df_c = pd.Series(closes)
+
+    lowest_low = df_l.rolling(window=period).min()
+    highest_high = df_h.rolling(window=period).max()
+    
+    k_raw = 100.0 * (df_c - lowest_low) / (highest_high - lowest_low)
+    k_raw = pd.Series(k_raw).fillna(50.0)
+    
+    k = k_raw.rolling(window=smooth_k).mean()
+    d = k.rolling(window=smooth_k).mean()
+    
+    k_val = float(k.iloc[-1])
+    d_val = float(d.iloc[-1])
+    
+    if pd.isna(k_val) or pd.isna(d_val):
+        return {"stoch_k": None, "stoch_d": None}
+    
+    return {
+        "stoch_k": round(max(0.0, min(100.0, k_val)), 4),
+        "stoch_d": round(max(0.0, min(100.0, d_val)), 4),
+    }
+
+
+# ─────────────────────────────────────────────────────────────
+#  ROC — Rate of Change
+# ─────────────────────────────────────────────────────────────
+
+def compute_roc(closes: list[float], period: int = 12) -> float | None:
+    """
+    Compute Rate of Change (ROC) — momentum oscillator.
+    ROC = ((Close - Close N periods ago) / Close N periods ago) * 100
+    """
+    if len(closes) < period + 1:
+        return None
+
+    df = pd.Series(closes)
+    roc = ((df - df.shift(period)) / df.shift(period)) * 100.0
+    
+    val = roc.iloc[-1]
+    if pd.isna(val):
+        return None
+    return round(float(val), 4)
+
+
+# ─────────────────────────────────────────────────────────────
+#  ADX — Average Directional Index (Trend Strength)
+# ─────────────────────────────────────────────────────────────
+
+def compute_adx(
+    highs: list[float],
+    lows: list[float],
+    closes: list[float],
+    period: int = 14,
+) -> float | None:
+    """
+    Compute ADX (Average Directional Index) — measures trend strength (0-100).
+    Does NOT indicate direction, only strength.
+    """
+    if len(closes) < period + 1 or len(highs) != len(closes) or len(lows) != len(closes):
+        return None
+
+    df_h = pd.Series(highs)
+    df_l = pd.Series(lows)
+    df_c = pd.Series(closes)
+
+    # Directional movements
+    up_move = df_h - df_h.shift(1)
+    down_move = df_l.shift(1) - df_l
+    
+    # True Range
+    tr1 = df_h - df_l
+    tr2 = (df_h - df_c.shift(1)).abs()
+    tr3 = (df_l - df_c.shift(1)).abs()
+    tr = pd.concat([tr1, tr2, tr3], axis=1).max(axis=1)
+    
+    # Positive and Negative Directional Index
+    pos_dm = up_move.where((up_move > down_move) & (up_move > 0), 0)
+    neg_dm = down_move.where((down_move > up_move) & (down_move > 0), 0)
+    
+    # Smooth using Wilder's method
+    alpha = 1.0 / period
+    pos_di = 100.0 * pos_dm.ewm(alpha=alpha, adjust=False).mean() / tr.ewm(alpha=alpha, adjust=False).mean()
+    neg_di = 100.0 * neg_dm.ewm(alpha=alpha, adjust=False).mean() / tr.ewm(alpha=alpha, adjust=False).mean()
+    
+    # ADX = EMA of DX
+    dx = 100.0 * (pos_di - neg_di).abs() / (pos_di + neg_di)
+    adx = dx.ewm(alpha=alpha, adjust=False).mean()
+    
+    val = adx.iloc[-1]
+    if pd.isna(val):
+        return None
+    return round(float(val), 4)
+
+
+# ─────────────────────────────────────────────────────────────
+#  Autocorrelation — Self-correlation at lag-1
+# ─────────────────────────────────────────────────────────────
+
+def compute_autocorrelation(returns: list[float], lag: int = 1) -> float | None:
+    """
+    Compute autocorrelation of returns at specified lag.
+    Measures how much current return correlates with past returns.
+    Ranges from -1 to 1.
+    """
+    if len(returns) < lag + 2:
+        return None
+
+    df = pd.Series(returns)
+    
+    # Compute lag-N autocorrelation
+    autocorr = df.autocorr(lag=lag)
+    
+    if pd.isna(autocorr):
+        return None
+    return round(float(autocorr), 4)
+
+
+# ─────────────────────────────────────────────────────────────
+#  Price Action Features
+# ─────────────────────────────────────────────────────────────
+
+def compute_price_action(
+    closes: list[float],
+    highs: list[float],
+    lows: list[float],
+    period: int = 20,
+) -> dict[str, float | None]:
+    """
+    Compute price action features:
+    - High-Low range over period
+    - Body size (open-close range estimate)
+    - Highest close, lowest close over period
+    """
+    if len(closes) < period:
+        return {
+            "hl_range": None,
+            "hl_range_pct": None,
+            "highest_close_period": None,
+            "lowest_close_period": None,
+        }
+
+    df_h = pd.Series(highs)
+    df_l = pd.Series(lows)
+    df_c = pd.Series(closes)
+
+    hl_range = df_h.rolling(window=period).max() - df_l.rolling(window=period).min()
+    current_high = df_h.rolling(window=period).max().iloc[-1]
+    current_low = df_l.rolling(window=period).min().iloc[-1]
+    
+    hl_range_val = float(hl_range.iloc[-1])
+    current_close = float(df_c.iloc[-1])
+    
+    # High-Low range as % of current close
+    hl_range_pct = (hl_range_val / current_close * 100.0) if current_close != 0 else 0.0
+    
+    # Position of current close in the period's range (0=low, 1=high)
+    range_span = current_high - current_low
+    if range_span == 0:
+        close_position = 0.5
+    else:
+        close_position = (current_close - current_low) / range_span
+
+    return {
+        "hl_range": round(hl_range_val, 8),
+        "hl_range_pct": round(hl_range_pct, 4),
+        "close_position_in_range": round(close_position, 4),
+        "highest_close_period": round(current_high, 8),
+        "lowest_close_period": round(current_low, 8),
+    }

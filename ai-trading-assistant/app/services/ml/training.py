@@ -17,6 +17,8 @@ from sklearn.metrics import accuracy_score, f1_score, precision_score, recall_sc
 
 from app.config import settings
 from app.services.ml.splitters import temporal_holdout_indices, purged_walk_forward_indices
+from app.services.ml.data_quality import DataQualityValidator
+from app.services.ml.feature_scaling import FeatureScaler, handle_missing_values
 
 logger = logging.getLogger(__name__)
 
@@ -468,6 +470,18 @@ def run_training_pipeline(
     # Extract features
     X, feature_names = _extract_feature_matrix(labeled_docs)
     training_profile = _build_training_profile(X, labels, feature_names)
+    
+    # Data quality validation (Phase 2 Week 5)
+    validator = DataQualityValidator()
+    quality_report = validator.validate_features(X, feature_names)
+    if not quality_report.is_valid():
+        logger.warning("⚠️  Data quality issues detected: %s", quality_report.checks_failed)
+    label_report = validator.validate_labels(labels)
+    if not label_report.is_valid():
+        logger.warning("⚠️  Label quality issues: %s", label_report.checks_failed)
+    
+    # Handle missing values in features (Phase 2 Week 5)
+    X = handle_missing_values(X, feature_names, method="forward_fill")
 
     # New split (chronological holdout)
     split = temporal_holdout_indices(len(X), test_size)
@@ -475,6 +489,13 @@ def run_training_pipeline(
     X_test = [X[i] for i in split.test_idx]
     y_train = [labels[i] for i in split.train_idx]
     y_test = [labels[i] for i in split.test_idx]
+    
+    # Feature scaling (Phase 2 Week 5)
+    scaler = FeatureScaler(method="standard")
+    scaler.fit(X_train, feature_names)
+    X_train_scaled = scaler.transform(X_train, feature_names, handle_missing="mean")
+    X_test_scaled = scaler.transform(X_test, feature_names, handle_missing="mean")
+    scaling_stats = scaler.get_statistics_dict()
 
     # Legacy split for comparison only (not used for production model selection)
     legacy_split: tuple[list, list, list, list] | None = None
@@ -495,7 +516,7 @@ def run_training_pipeline(
         {LABEL_MAP[k]: labels.count(k) for k in set(labels)},
     )
 
-    # Train each model
+    # Train each model (using scaled data)
     results = []
     for mt in model_types:
         trainer = TRAINERS.get(mt)
@@ -505,10 +526,14 @@ def run_training_pipeline(
 
         try:
             result = trainer(
-                X_train, y_train, X_test, y_test,
+                X_train_scaled, y_train, X_test_scaled, y_test,
                 symbol, timeframe, feature_names,
                 legacy_split,
             )
+            # Add scaling metadata to result
+            result["scaling_method"] = scaling_stats["method"]
+            result["scaling_stats"] = scaling_stats
+            result["data_quality_report"] = quality_report.summary_dict()
             result["test_samples"] = len(X_test)
             result["training_profile"] = training_profile
             result["split_details"] = {

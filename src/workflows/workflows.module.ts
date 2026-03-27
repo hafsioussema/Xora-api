@@ -1,4 +1,4 @@
-import { Module } from '@nestjs/common';
+import { Module, forwardRef } from '@nestjs/common';
 import { MongooseModule } from '@nestjs/mongoose';
 import { WorkflowsService } from './workflows.service';
 import { WorkflowsController } from './workflows.controller';
@@ -18,10 +18,10 @@ import { TwilioService } from './services/twilio.service';
 import { DiscordService } from './services/discord.service';
 import { GoogleOAuthService } from './services/google-oauth.service';
 import { GoogleAuthController } from './controllers/google-auth.controller';
-import { EncryptionService } from '../common/services/encryption.service';
 import { EditorSessionService } from './services/editor-session.service';
 import { EditorController } from './controllers/editor.controller';
 import { AIModule } from '../ai/ai.module';
+import { CommonModule } from '../common/common.module';
 
 @Module({
     imports: [
@@ -31,7 +31,8 @@ import { AIModule } from '../ai/ai.module';
             { name: EditorSession.name, schema: EditorSessionSchema },
         ]),
         ConfigModule,
-        AIModule,
+        CommonModule,
+        forwardRef(() => AIModule),
     ],
     controllers: [WorkflowsController, GoogleAuthController, EditorController],
     providers: [
@@ -45,10 +46,9 @@ import { AIModule } from '../ai/ai.module';
         TwilioService,
         DiscordService,
         GoogleOAuthService,
-        EncryptionService,
         EditorSessionService,
     ],
-    exports: [GroqProvider, TelegramAdapter, N8nService, TwilioService, DiscordService, GoogleOAuthService],
+    exports: [WorkflowsService, GroqProvider, TelegramAdapter, N8nService, TwilioService, DiscordService, GoogleOAuthService],
 })
 
 export class WorkflowsModule { }

@@ -35,7 +35,9 @@ export class N8nService {
      */
     async getAvailableTemplates(): Promise<any> {
         try {
-            const configPath = join(__dirname, '../../n8n_templates/metadata', 'templates.config.json');
+            // __dirname points to dist/src/workflows/services/
+            // We need to go up to dist/n8n_templates/metadata/
+            const configPath = join(__dirname, '../../../n8n_templates/metadata', 'templates.config.json');
             this.logger.debug(`Loading templates config from: ${configPath}`);
             const content = await readFile(configPath, 'utf-8');
             return JSON.parse(content);
@@ -71,7 +73,7 @@ export class N8nService {
                 this.logger.warn(`Template ID '${templateId}' not found in config, trying fallback filename: ${templateFile}`);
             }
 
-            const filePath = join(__dirname, '../../n8n_templates', templateFile);
+            const filePath = join(__dirname, '../../../n8n_templates', templateFile);
             this.logger.debug(`Loading template from: ${filePath}`);
             const content = await readFile(filePath, 'utf-8');
             return JSON.parse(content);

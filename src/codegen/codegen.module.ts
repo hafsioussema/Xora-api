@@ -1,5 +1,6 @@
 import { Module } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
+import { UsersModule } from '../users/users.module';
 import { CodegenController } from './codegen.controller';
 import { VisualEditorController } from './visual-editor.controller';
 import { AICodeGenerationOrchestratorService } from './services/ai-codegen-orchestrator.service';
@@ -9,7 +10,7 @@ import { HardhatCompilerService } from './services/hardhat-compiler.service';
 import { VisualEditorService } from './services/visual-editor.service';
 
 @Module({
-    imports: [ConfigModule],
+    imports: [ConfigModule, UsersModule],
     controllers: [CodegenController, VisualEditorController],
     providers: [
         AICodeGenerationOrchestratorService,

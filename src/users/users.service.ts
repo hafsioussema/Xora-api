@@ -268,4 +268,139 @@ export class UsersService {
       { new: true },
     );
   }
+
+  // ─── PCT Balance Management (MongoDB-backed) ───
+
+  /**
+   * Obtenir le solde PCT d'un utilisateur par wallet address (accountId Hedera)
+   */
+  async getPctBalance(walletAddress: string): Promise<number> {
+    const user = await this.findByWalletAddress(walletAddress);
+    return user?.pctBalance ?? 0;
+  }
+
+  /**
+   * Créditer des PCT tokens au solde d'un utilisateur (après achat HBAR)
+   * ✅ ATOMIC OPERATION: Uses $inc to prevent race conditions
+   */
+  async creditPctBalance(walletAddress: string, amount: number): Promise<{ newBalance: number }> {
+    if (amount <= 0) throw new Error('Credit amount must be positive');
+
+    const user = await this.userModel.findOneAndUpdate(
+      { walletAddress: walletAddress.toLowerCase() },
+      { $inc: { pctBalance: amount } },
+      { new: true },
+    );
+
+    if (!user) {
+      throw new Error(`No user found with wallet ${walletAddress}`);
+    }
+
+    return { newBalance: user.pctBalance };
+  }
+
+  /**
+   * Déduire des PCT tokens du solde d'un utilisateur (après génération de contrat)
+   * ✅ ATOMIC OPERATION: Uses $inc with negative value + balance check in one query
+   * ✅ Prevents negative balance via query filter
+   */
+  async deductPctBalance(
+    walletAddress: string,
+    amount: number,
+  ): Promise<{ success: boolean; newBalance: number; error?: string }> {
+    if (amount <= 0) {
+      return { success: false, newBalance: 0, error: 'Deduct amount must be positive' };
+    }
+
+    // Atomic: only decrement if current balance >= amount (prevents negative balance)
+    const user = await this.userModel.findOneAndUpdate(
+      {
+        walletAddress: walletAddress.toLowerCase(),
+        pctBalance: { $gte: amount },
+      },
+      { $inc: { pctBalance: -amount } },
+      { new: true },
+    );
+
+    if (!user) {
+      // Check if user exists but has insufficient balance
+      const existing = await this.findByWalletAddress(walletAddress);
+      if (!existing) {
+        return { success: false, newBalance: 0, error: `No user found with wallet ${walletAddress}` };
+      }
+      return {
+        success: false,
+        newBalance: existing.pctBalance,
+        error: `Insufficient balance: ${existing.pctBalance} PCT available, ${amount} PCT required`,
+      };
+    }
+
+    return { success: true, newBalance: user.pctBalance };
+  }
+
+  // ─── PCT Balance Management by User ID (JWT-based) ───
+
+  /**
+   * Obtenir le solde PCT d'un utilisateur par son ID MongoDB
+   */
+  async getPctBalanceById(userId: string): Promise<number> {
+    const user = await this.findById(userId);
+    return user?.pctBalance ?? 0;
+  }
+
+  /**
+   * Créditer des PCT tokens par user ID (après achat HBAR)
+   * ✅ ATOMIC OPERATION
+   */
+  async creditPctBalanceById(userId: string, amount: number): Promise<{ newBalance: number }> {
+    if (amount <= 0) throw new Error('Credit amount must be positive');
+
+    const user = await this.userModel.findByIdAndUpdate(
+      userId,
+      { $inc: { pctBalance: amount } },
+      { new: true },
+    );
+
+    if (!user) {
+      throw new Error(`No user found with id ${userId}`);
+    }
+
+    return { newBalance: user.pctBalance };
+  }
+
+  /**
+   * Déduire des PCT tokens par user ID (après génération de contrat)
+   * ✅ ATOMIC OPERATION: prevents negative balance
+   */
+  async deductPctBalanceById(
+    userId: string,
+    amount: number,
+  ): Promise<{ success: boolean; newBalance: number; error?: string }> {
+    if (amount <= 0) {
+      return { success: false, newBalance: 0, error: 'Deduct amount must be positive' };
+    }
+
+    const user = await this.userModel.findOneAndUpdate(
+      {
+        _id: userId,
+        pctBalance: { $gte: amount },
+      },
+      { $inc: { pctBalance: -amount } },
+      { new: true },
+    );
+
+    if (!user) {
+      const existing = await this.findById(userId);
+      if (!existing) {
+        return { success: false, newBalance: 0, error: `No user found with id ${userId}` };
+      }
+      return {
+        success: false,
+        newBalance: existing.pctBalance,
+        error: `Insufficient balance: ${existing.pctBalance} PCT available, ${amount} PCT required`,
+      };
+    }
+
+    return { success: true, newBalance: user.pctBalance };
+  }
 }

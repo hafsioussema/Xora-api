@@ -141,7 +141,14 @@ export class DeploymentController {
   @Get('treasury')
   async getTreasuryAccount(): Promise<any> {
     const treasuryId = this.deploymentService.getTreasuryAccountId();
-    return { treasuryAccountId: treasuryId };
+    // Convert Hedera account ID (0.0.X) to EVM "long-zero" address for WalletConnect
+    let treasuryEvmAddress: string | null = null;
+    if (treasuryId) {
+      const parts = treasuryId.split('.');
+      const accountNum = parseInt(parts[parts.length - 1], 10);
+      treasuryEvmAddress = '0x' + accountNum.toString(16).padStart(40, '0');
+    }
+    return { treasuryAccountId: treasuryId, treasuryEvmAddress };
   }
 
   /**
@@ -150,7 +157,7 @@ export class DeploymentController {
    */
   @Get('pct-balance/:accountId')
   async getPctBalance(@Param('accountId') accountId: string): Promise<any> {
-    const balance = this.deploymentService.getPctBalance(accountId);
+    const balance = await this.deploymentService.getPctBalance(accountId);
     return { accountId, pctBalance: balance };
   }
 
@@ -173,6 +180,29 @@ export class DeploymentController {
       request.amountHbar,
       request.network || 'hedera-testnet',
     );
+  }
+
+  /**
+   * POST /api/deployment/deduct-coins
+   * Deduct PCT tokens after contract generation (PUBLIC - accountId is proof of ownership)
+   */
+  @Post('deduct-coins')
+  async deductCoins(
+    @Body()
+    request: {
+      accountId: string;
+      amount: number;
+      reason?: string;
+    },
+  ): Promise<any> {
+    this.logger.log(`💸 Deduct request: ${request.amount} PCT from ${request.accountId} (${request.reason || 'contract-generation'})`);
+    const result = await this.deploymentService.deductPctTokens(request.accountId, request.amount);
+    return {
+      ...result,
+      accountId: request.accountId,
+      amountDeducted: result.success ? request.amount : 0,
+      pctBalance: result.newBalance,
+    };
   }
 
   /**

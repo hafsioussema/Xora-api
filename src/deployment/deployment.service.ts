@@ -10,6 +10,7 @@ import {
 } from '@hashgraph/sdk';
 import * as fs from 'fs';
 import * as path from 'path';
+import { UsersService } from '../users/users.service';
 
 /**
  * On-chain deployment service
@@ -22,14 +23,14 @@ export class DeploymentService {
   private signers: Map<string, ethers.Signer> = new Map();
   private deploymentKeys: Map<string, string> = new Map();
   private treasuryAccountId: string | null = null;
-  // In-memory PCT balances (keyed by accountId)
-  private pctBalances: Map<string, number> = new Map();
 
-  constructor(private configService: ConfigService) {
+  constructor(
+    private configService: ConfigService,
+    private usersService: UsersService,
+  ) {
     this.initializeProviders();
     this.initializeDeploymentKeys();
     this.initializeTreasury();
-    this.loadPctBalances();
   }
 
   /**
@@ -65,36 +66,8 @@ export class DeploymentService {
     });
   }
 
-  /**
-   * PCT balances persistence file
-   */
-  private get pctBalancesFile(): string {
-    return path.join(process.cwd(), '.pct-balances.json');
-  }
-
   private get treasuryFile(): string {
     return path.join(process.cwd(), '.treasury-account.json');
-  }
-
-  private loadPctBalances(): void {
-    try {
-      if (fs.existsSync(this.pctBalancesFile)) {
-        const data = JSON.parse(fs.readFileSync(this.pctBalancesFile, 'utf-8'));
-        this.pctBalances = new Map(Object.entries(data));
-        this.logger.log(`📦 Loaded ${this.pctBalances.size} PCT balance(s)`);
-      }
-    } catch (e) {
-      this.logger.warn('⚠️ Could not load PCT balances');
-    }
-  }
-
-  private savePctBalances(): void {
-    try {
-      const obj = Object.fromEntries(this.pctBalances);
-      fs.writeFileSync(this.pctBalancesFile, JSON.stringify(obj, null, 2));
-    } catch (e) {
-      this.logger.warn('⚠️ Could not save PCT balances');
-    }
   }
 
   /**
@@ -172,19 +145,31 @@ export class DeploymentService {
 
   /**
    * Credit PCT tokens to an account after verified HBAR transfer
+   * ✅ Uses MongoDB (atomic $inc)
    */
-  creditPctTokens(accountId: string, amount: number): void {
-    const current = this.pctBalances.get(accountId) || 0;
-    this.pctBalances.set(accountId, current + amount);
-    this.savePctBalances();
-    this.logger.log(`💎 Credited ${amount} PCT to ${accountId} (total: ${current + amount})`);
+  async creditPctTokens(accountId: string, amount: number): Promise<void> {
+    await this.usersService.creditPctBalance(accountId, amount);
+    this.logger.log(`💎 Credited ${amount} PCT to ${accountId}`);
+  }
+
+  /**
+   * Deduct PCT tokens from an account (for contract generation costs)
+   * ✅ Uses MongoDB (atomic $inc with balance check)
+   */
+  async deductPctTokens(accountId: string, amount: number): Promise<{ success: boolean; newBalance: number; error?: string }> {
+    const result = await this.usersService.deductPctBalance(accountId, amount);
+    if (result.success) {
+      this.logger.log(`💸 Deducted ${amount} PCT from ${accountId} (new balance: ${result.newBalance})`);
+    }
+    return result;
   }
 
   /**
    * Get PCT balance for an account
+   * ✅ Uses MongoDB
    */
-  getPctBalance(accountId: string): number {
-    return this.pctBalances.get(accountId) || 0;
+  async getPctBalance(accountId: string): Promise<number> {
+    return this.usersService.getPctBalance(accountId);
   }
 
   /**
@@ -689,9 +674,9 @@ export class DeploymentService {
       const PCT_PER_HBAR = 100;
       const pctAmount = amountHbar * PCT_PER_HBAR;
 
-      // Credit PCT tokens to the user's account
-      this.creditPctTokens(accountId, pctAmount);
-      const pctBalance = this.getPctBalance(accountId);
+      // Credit PCT tokens to the user's account (MongoDB + fallback)
+      await this.creditPctTokens(accountId, pctAmount);
+      const pctBalance = await this.getPctBalance(accountId);
 
       this.logger.log(`✅ Purchase complete: ${pctAmount} PCT credited to ${accountId} (balance: ${pctBalance})`);
 

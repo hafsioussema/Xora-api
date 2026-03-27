@@ -3,6 +3,7 @@ import { ConfigModule } from '@nestjs/config';
 import { MongooseModule } from '@nestjs/mongoose';
 import { ScrapingModule } from '../scraping/scraping.module';
 import { RAGWorkflowGeneratorService } from './services/rag-workflow-generator.service';
+import { AIWorkflowOrchestratorService } from './services/ai-workflow-orchestrator.service';
 import { AIWorkflowController } from './controllers/ai-workflow.controller';
 import { ScrapedWorkflow, ScrapedWorkflowSchema } from '../scraping/schemas/scraped-workflow.schema';
 
@@ -15,7 +16,7 @@ import { ScrapedWorkflow, ScrapedWorkflowSchema } from '../scraping/schemas/scra
         ]),
     ],
     controllers: [AIWorkflowController],
-    providers: [RAGWorkflowGeneratorService],
-    exports: [RAGWorkflowGeneratorService],
+    providers: [AIWorkflowOrchestratorService, RAGWorkflowGeneratorService],
+    exports: [AIWorkflowOrchestratorService, RAGWorkflowGeneratorService],
 })
 export class AIModule { }

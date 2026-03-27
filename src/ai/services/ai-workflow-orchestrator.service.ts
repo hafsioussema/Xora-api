@@ -1,0 +1,791 @@
+import { Injectable, Logger } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import { GoogleGenerativeAI } from '@google/generative-ai';
+import Groq from 'groq-sdk';
+import { DocEmbedderService } from '../../scraping/services/doc-embedder.service';
+import { WorkflowEmbedderService } from '../../scraping/services/workflow-embedder.service';
+import { InjectModel } from '@nestjs/mongoose';
+import { Model } from 'mongoose';
+import { ScrapedWorkflow } from '../../scraping/schemas/scraped-workflow.schema';
+
+/**
+ * Unified AI Workflow Generation Result
+ * Shared interface for both creation and editing operations
+ */
+export interface AIWorkflowResult {
+    workflow: Record<string, any>;
+    explanation: string;
+    mode?: 'apply' | 'suggest'; // Only for editing mode
+    suggestion?: string; // Only for editing mode (when mode === 'suggest')
+    references?: any[]; // Only for creation mode
+    suggestedName?: string; // Only for creation mode
+}
+
+/**
+ * AIWorkflowOrchestratorService
+ *
+ * Unified service for both AI workflow creation and editing.
+ * Uses Gemini 2.5 Flash with configurable prompts to generate or modify workflows.
+ * Handles RAG retrieval, Groq fallback, and JSON parsing.
+ */
+@Injectable()
+export class AIWorkflowOrchestratorService {
+    private readonly logger = new Logger(AIWorkflowOrchestratorService.name);
+    private gemini: GoogleGenerativeAI;
+    private groq: Groq;
+
+    constructor(
+        private configService: ConfigService,
+        private docEmbedderService: DocEmbedderService,
+        private embedderService: WorkflowEmbedderService,
+        @InjectModel(ScrapedWorkflow.name)
+        private scrapedWorkflowModel: Model<ScrapedWorkflow>,
+    ) {
+        const geminiKey = this.configService.get<string>('GEMINI_API_KEY');
+        if (geminiKey) {
+            this.gemini = new GoogleGenerativeAI(geminiKey);
+        }
+
+        const groqKey = this.configService.get<string>('GROQ_API_KEY');
+        if (groqKey) {
+            this.groq = new Groq({ apiKey: groqKey });
+        }
+    }
+
+    /**
+     * Generate workflow with AI using a configurable prompt
+     * Used by both creation and editing flows
+     *
+     * @param userPrompt The user's natural language request
+     * @param mode 'create' for new workflows, 'edit' for modifying existing workflows
+     * @param context Additional context (for editing, this includes the existing workflow)
+     * @param options RAG search options (used in both 'create' and 'edit' modes)
+     */
+    async generateWorkflow(
+        userPrompt: string,
+        mode: 'create' | 'edit' = 'create',
+        context?: any,
+        options?: {
+            platform?: string;
+            integrations?: string[];
+            category?: string;
+            topK?: number;
+            forceApply?: boolean; // For edit mode
+        },
+    ): Promise<AIWorkflowResult> {
+        this.logger.log(
+            `🤖 AI workflow ${mode} request: "${userPrompt.substring(0, 80)}..."`,
+        );
+
+        try {
+            // Step 1: Retrieve RAG context for BOTH creation and editing
+            // Editing benefits from similar workflows and documentation too
+            this.logger.log(`🔍 Retrieving RAG context for ${mode} mode...`);
+            const ragContext = await this.retrieveRAGContext(userPrompt, options);
+
+            // Step 2: Build system and user prompts based on mode
+            let systemPrompt: string;
+            let finalUserPrompt: string;
+
+            if (mode === 'create') {
+                // For creation, use reference workflows and documentation
+                systemPrompt = this.buildCreationSystemPrompt(
+                    ragContext.workflows,
+                    ragContext.docs,
+                    options,
+                );
+                finalUserPrompt = this.buildUserPrompt(userPrompt, options);
+            } else {
+                // For editing, ALSO use reference workflows and documentation in system prompt
+                // Then add the current workflow as context in user prompt
+                systemPrompt = this.buildEditingSystemPrompt(
+                    options?.forceApply ?? false,
+                    ragContext.docs, // Include documentation for editing too
+                );
+                finalUserPrompt = this.buildEditingUserPrompt(userPrompt, context);
+            }
+
+            // Step 3: Call AI (Gemini primary, Groq fallback)
+            this.logger.log('🤖 Generating workflow with AI...');
+            let generated: any;
+
+            if (this.gemini) {
+                this.logger.log('Using Gemini (2.5-flash) primary...');
+                try {
+                    generated = await this.callGemini(systemPrompt, finalUserPrompt);
+                } catch (error) {
+                    if (this.groq) {
+                        this.logger.warn(
+                            `Gemini primary failed, falling back to Groq: ${error.message}`,
+                        );
+                        generated = await this.callGroq(systemPrompt, finalUserPrompt);
+                    } else {
+                        throw error;
+                    }
+                }
+            } else if (this.groq) {
+                this.logger.log('Using Groq (Llama-3.3-70b) as primary fallback...');
+                generated = await this.callGroq(systemPrompt, finalUserPrompt);
+            } else {
+                throw new Error('No AI provider (Gemini or Groq) is configured');
+            }
+
+            // Step 4: Process result based on mode
+            if (mode === 'create') {
+                const sanitized = this.sanitizeWorkflow(generated.workflow);
+                const suggestedName = this.deriveSuggestedName(userPrompt, sanitized);
+
+                return {
+                    workflow: sanitized,
+                    explanation: generated.explanation,
+                    references: ragContext.workflows,
+                    suggestedName,
+                };
+            } else {
+                // Editing mode: preserve mode and suggestion fields
+                return {
+                    workflow: generated.workflow,
+                    explanation: generated.message || generated.explanation || 'Workflow updated.',
+                    mode: generated.mode,
+                    suggestion: generated.suggestion,
+                };
+            }
+        } catch (error) {
+            this.logger.error(
+                `AI ${mode} failed: ${error.message}`,
+            );
+            throw error;
+        }
+    }
+
+    /**
+     * Retrieve RAG context for workflow creation
+     */
+    private async retrieveRAGContext(
+        prompt: string,
+        options?: {
+            platform?: string;
+            integrations?: string[];
+            category?: string;
+            topK?: number;
+        },
+    ): Promise<{ workflows: any[]; docs: any[] }> {
+        const topK = options?.topK || 5;
+
+        // Enrich query with platform/integrations
+        const enrichedQuery = this.buildEnrichedQuery(prompt, options);
+        this.logger.log(`🔍 Searching similar workflows for: "${enrichedQuery.substring(0, 80)}..."`);
+
+        // Search similar workflows
+        const filters = this.buildPineconeFilters(options);
+        let similarWorkflows: any[] = [];
+
+        try {
+            similarWorkflows = await this.embedderService.searchSimilarWorkflows(
+                enrichedQuery,
+                topK,
+                filters,
+            );
+        } catch (error) {
+            this.logger.warn(`Vector search failed, falling back to MongoDB text search: ${error.message}`);
+        }
+
+        if (similarWorkflows.length === 0) {
+            this.logger.log('🕵️ No semantic results found. Using MongoDB keywords search fallback...');
+            similarWorkflows = await this.fallbackTextSearch(prompt, topK, options);
+        }
+
+        this.logger.log(`📊 Found ${similarWorkflows.length} similar workflows`);
+
+        // Fetch full workflow data
+        const workflowContexts = await this.fetchFullWorkflowData(similarWorkflows);
+
+        // Search documentation
+        const nodeTypesInContext = workflowContexts.flatMap(
+            ctx => ctx.workflow?.nodes?.map((n: any) => n.type) || [],
+        );
+        const docResults = await this.docEmbedderService
+            .searchDocs(enrichedQuery, 3, nodeTypesInContext)
+            .catch(async () => this.docEmbedderService.searchDocsFallback(enrichedQuery, 3));
+
+        this.logger.log(`📖 Found ${docResults.length} relevant documentation pages`);
+
+        return {
+            workflows: similarWorkflows,
+            docs: docResults,
+        };
+    }
+
+    /**
+     * Build system prompt for CREATION mode
+     */
+    private buildCreationSystemPrompt(
+        workflows: any[],
+        docs: any[],
+        options?: { platform?: string },
+    ): string {
+        let systemPrompt = `You are an expert n8n workflow generator. Your task is to create valid n8n workflow JSON based on user requirements.
+
+## Rules
+1. Return a JSON object with two keys: "workflow" (the n8n workflow JSON) and "explanation" (a brief explanation of what the workflow does).
+2. The workflow JSON MUST follow the standard n8n structure with a "nodes" array and a "connections" object.
+3. Each node must have: "id", "name", "type", "typeVersion", "position", and "parameters".
+4. Use realistic node types (see list below).
+5. Position nodes logically on a grid (increment x by 250 for each step).
+6. Return ONLY the JSON object, no markdown formatting.
+7. ## CRITICAL: Connections MUST be non-empty. You MUST connect the nodes together using the "connections" object.
+
+## CRITICAL: Trigger Node Types
+The FIRST node in the workflow MUST be a TRIGGER node. Use the correct type:
+- Telegram bot: "n8n-nodes-base.telegramTrigger" (NOT "n8n-nodes-base.telegram")
+- WhatsApp/HTTP webhook: "n8n-nodes-base.webhook"
+- Schedule/Cron: "n8n-nodes-base.scheduleTrigger"
+- Email: "n8n-nodes-base.emailReadImap"
+- Discord: "n8n-nodes-base.discordTrigger"
+- Manual/Custom: "n8n-nodes-base.manualTrigger"
+
+Common action nodes: "n8n-nodes-base.httpRequest", "n8n-nodes-base.telegram" (for sending messages), "n8n-nodes-base.googleSheets", "n8n-nodes-base.openAi", "n8n-nodes-base.code", "n8n-nodes-base.if"
+
+## CRITICAL: Connections Format
+Connections MUST use this EXACT n8n format:
+\`\`\`json
+"connections": {
+  "Node A": {
+    "main": [
+      [{ "node": "Node B", "type": "main", "index": 0 }]
+    ]
+  }
+}
+\`\`\`
+IMPORTANT: "main" is an array of arrays. Each inner array contains objects with "node" (target name), "type" ("main"), and "index" (0). NEVER use plain strings like "main": ["Node B"].`;
+
+        if (options?.platform) {
+            systemPrompt += `\n\n## Target Platform
+The workflow should be built for: ${options.platform}`;
+        }
+
+        if (docs.length > 0) {
+            systemPrompt += `\n\n## Official n8n Documentation
+Use the following documentation to ensure correct node configuration and parameter names:\n`;
+            for (const doc of docs) {
+                systemPrompt += `\n### ${doc.title} (${doc.url})
+${doc.content}\n`;
+            }
+        }
+
+        if (workflows.length > 0) {
+            systemPrompt += `\n\n## Reference Workflows (for inspiration)
+Below are similar existing workflows. Use them as structural inspiration but adapt to the user's specific needs.\n`;
+
+            for (const wf of workflows) {
+                const trimmed = this.trimWorkflowForContext(wf.workflow);
+                systemPrompt += `\n### "${wf.title}" (similarity: ${(wf.score * 100).toFixed(0)}%)
+\`\`\`json
+${JSON.stringify(trimmed, null, 2).substring(0, 2000)}
+\`\`\`\n`;
+            }
+        }
+
+        return systemPrompt;
+    }
+
+    /**
+     * Build system prompt for EDITING mode (now with RAG documentation)
+     */
+    private buildEditingSystemPrompt(forceApply: boolean, docs: any[] = []): string {
+        let systemPrompt = `You are an expert n8n workflow editing assistant.
+
+TASK:
+- User provides a natural language instruction to edit an existing n8n workflow.
+- Decide if the request should be applied directly or if it should first return a suggestion requiring confirmation.
+
+RULES:
+1) Return strict JSON only.
+2) JSON format:
+{
+  "mode": "apply" | "suggest",
+  "message": "short user-friendly message",
+  "suggestion": "optional suggestion text",
+  "workflow": { ...full n8n workflow json when mode=apply ... }
+}
+3) If FORCE_APPLY is true, you MUST return mode=apply.
+4) Preserve workflow integrity: keep valid nodes, connections, settings.
+5) For performance vague requests (e.g. "too slow"), prefer mode=suggest unless FORCE_APPLY is true.
+6) IMPORTANT: In connections, use node IDs (from node.id) as keys, NOT node names!
+
+FORCE_APPLY: ${forceApply ? 'true' : 'false'}`;
+
+        // Add documentation context for editing too
+        if (docs.length > 0) {
+            systemPrompt += `\n\n## Official n8n Documentation
+Use the following documentation to ensure correct node configuration and parameter names:\n`;
+            for (const doc of docs) {
+                systemPrompt += `\n### ${doc.title} (${doc.url})
+${doc.content}\n`;
+            }
+        }
+
+        return systemPrompt;
+    }
+
+    /**
+     * Build user prompt for EDITING mode
+     */
+    private buildEditingUserPrompt(instruction: string, currentWorkflow: any): string {
+        // Trim the workflow to avoid exceeding token limits in edit mode
+        const trimmedWorkflow = this.trimWorkflowForContext(currentWorkflow);
+        
+        return `USER INSTRUCTION:
+${instruction}
+
+CURRENT WORKFLOW JSON:
+${JSON.stringify(trimmedWorkflow)}`;
+    }
+
+    /**
+     * Call Gemini LLM
+     */
+    private async callGemini(
+        systemPrompt: string,
+        userPrompt: string,
+    ): Promise<any> {
+        if (!this.gemini) {
+            throw new Error('Gemini API key not configured');
+        }
+
+        try {
+            const model = this.gemini.getGenerativeModel({
+                model: 'gemini-2.5-flash',
+                generationConfig: {
+                    temperature: 0.2,
+                    topP: 0.8,
+                    maxOutputTokens: 8192,
+                    responseMimeType: 'application/json',
+                },
+            });
+
+            const prompt = `${systemPrompt}\n\n${userPrompt}\n\nResponse (JSON format):`;
+            const result = await model.generateContent(prompt);
+            const content = result.response.text();
+
+            if (!content) {
+                throw new Error('Empty response from Gemini');
+            }
+
+            const cleaned = content.replace(/```json\n?|```/g, '').trim();
+            const parsed = JSON.parse(cleaned);
+
+            return this.normalizeAIResponse(parsed);
+        } catch (error) {
+            this.logger.warn(`Gemini generation failed: ${error.message}`);
+            throw error;
+        }
+    }
+
+    /**
+     * Call Groq LLM (fallback)
+     */
+    private async callGroq(
+        systemPrompt: string,
+        userPrompt: string,
+    ): Promise<any> {
+        try {
+            const completion = await this.groq.chat.completions.create({
+                messages: [
+                    { role: 'system', content: systemPrompt },
+                    { role: 'user', content: userPrompt },
+                ],
+                model: 'llama-3.3-70b-versatile',
+                temperature: 0.2,
+                max_tokens: 8192,
+                response_format: { type: 'json_object' },
+            });
+
+            const content = completion.choices[0]?.message?.content;
+            if (!content) {
+                throw new Error('Empty response from Groq');
+            }
+
+            const parsed = JSON.parse(content);
+            return this.normalizeAIResponse(parsed);
+        } catch (error) {
+            this.logger.error(`Groq generation failed: ${error.message}`);
+            throw error;
+        }
+    }
+
+    /**
+     * Normalize AI response to handle different formats
+     */
+    private normalizeAIResponse(parsed: any): any {
+        try {
+            // Handle editing mode response (has mode field)
+            if (parsed.mode && (parsed.mode === 'apply' || parsed.mode === 'suggest')) {
+                // For editing: may or may not have workflow yet
+                return {
+                    workflow: parsed.workflow || null,
+                    explanation: parsed.explanation || parsed.message || 'Operation completed.',
+                    message: parsed.message || parsed.explanation,
+                    mode: parsed.mode,
+                    suggestion: parsed.suggestion,
+                };
+            }
+
+            // Handle creation mode response
+            if (parsed.workflow && typeof parsed.workflow === 'object' && !Array.isArray(parsed.workflow)) {
+                // Validate it has nodes and connections
+                if (Array.isArray(parsed.workflow.nodes) && typeof parsed.workflow.connections === 'object') {
+                    return {
+                        workflow: parsed.workflow,
+                        explanation: parsed.explanation || 'Workflow generated successfully.',
+                        message: parsed.message,
+                        mode: parsed.mode,
+                        suggestion: parsed.suggestion,
+                    };
+                }
+            }
+
+            // Handle if response IS the workflow itself (has nodes)
+            if (Array.isArray(parsed.nodes) && typeof parsed.connections === 'object') {
+                return {
+                    workflow: parsed,
+                    explanation: parsed.explanation || 'Workflow generated successfully.',
+                    message: parsed.message || 'Workflow generated successfully.',
+                    mode: parsed.mode,
+                    suggestion: parsed.suggestion,
+                };
+            }
+
+            this.logger.warn('Unexpected AI response format', { parsed });
+            throw new Error('Response does not contain a valid workflow structure');
+        } catch (error) {
+            this.logger.error(`Failed to normalize AI response: ${error.message}`);
+            throw error;
+        }
+    }
+
+    /**
+     * Sanitize workflow to meet n8n schema requirements
+     */
+    private sanitizeWorkflow(workflow: Record<string, any>): Record<string, any> {
+        if (!workflow || typeof workflow !== 'object') {
+            this.logger.warn('Received non-object workflow for sanitization', { workflow });
+            return { nodes: [], connections: {} };
+        }
+
+        const sanitized = { ...workflow };
+
+        // Ensure nodes is an array
+        if (!Array.isArray(sanitized.nodes)) {
+            sanitized.nodes = [];
+            this.logger.warn('AI generated missing or invalid "nodes" array.');
+        }
+
+        // Ensure connections is an object
+        if (!sanitized.connections || Array.isArray(sanitized.connections) || typeof sanitized.connections !== 'object') {
+            sanitized.connections = {};
+            this.logger.warn('AI generated missing or invalid "connections" object.');
+        }
+
+        // Safely map nodes with error handling
+        try {
+            sanitized.nodes = sanitized.nodes.map((node: any, idx: number) => {
+                if (typeof node !== 'object' || node === null) {
+                    this.logger.warn(`Node ${idx} is not a valid object:`, node);
+                    node = {};
+                }
+                return {
+                    ...node,
+                    id: node.id || `node-generate-${Date.now()}-${idx}-${Math.floor(Math.random() * 1000)}`,
+                    name: node.name || `Node ${idx + 1}`,
+                    type: node.type || 'n8n-nodes-base.noOp',
+                    typeVersion: node.typeVersion || 1,
+                    position: Array.isArray(node.position) && node.position.length === 2
+                        ? node.position
+                        : [250 * idx, 300],
+                    parameters: typeof node.parameters === 'object' && node.parameters !== null ? node.parameters : {},
+                };
+            });
+        } catch (error) {
+            this.logger.error(`Error sanitizing nodes: ${error.message}`);
+            sanitized.nodes = [];
+        }
+
+        // Safely process connections
+        try {
+            const sanitizedConns: any = {};
+            for (const [nodeName, nodeConns] of Object.entries(sanitized.connections)) {
+                if (!nodeConns || typeof nodeConns !== 'object') {
+                    continue;
+                }
+                if (nodeConns['main'] && Array.isArray(nodeConns['main'])) {
+                    if (nodeConns['main'].length > 0 && !Array.isArray(nodeConns['main'][0])) {
+                        nodeConns['main'] = [nodeConns['main']];
+                    }
+                }
+                sanitizedConns[nodeName] = nodeConns;
+            }
+            sanitized.connections = sanitizedConns;
+        } catch (error) {
+            this.logger.error(`Error sanitizing connections: ${error.message}`);
+            sanitized.connections = {};
+        }
+
+        return sanitized;
+    }
+
+    /**
+     * Derive suggested name from prompt and workflow
+     */
+    private deriveSuggestedName(prompt: string, workflow: any): string {
+        if (prompt.length < 30) return prompt;
+
+        const triggerNode = workflow.nodes?.find(
+            (n: any) =>
+                n.type.toLowerCase().includes('trigger') ||
+                n.type.toLowerCase().includes('webhook'),
+        );
+        if (triggerNode) {
+            const platform = triggerNode.type.split('.').pop()?.replace('Trigger', '') || 'AI';
+            return `${platform} Automation: ${prompt.substring(0, 20)}...`;
+        }
+
+        return `Smart Workflow: ${prompt.substring(0, 25)}...`;
+    }
+
+    /**
+     * Build enriched query with platform/integrations hints
+     */
+    private buildEnrichedQuery(
+        prompt: string,
+        options?: { platform?: string; integrations?: string[] },
+    ): string {
+        let query = prompt;
+        if (options?.platform) {
+            query += ` platform:${options.platform}`;
+        }
+        if (options?.integrations?.length) {
+            query += ` integrations:${options.integrations.join(',')}`;
+        }
+        return query;
+    }
+
+    /**
+     * Build Pinecone metadata filters
+     */
+    private buildPineconeFilters(
+        options?: { platform?: string; category?: string },
+    ): Record<string, any> | undefined {
+        const filters: Record<string, any> = {};
+
+        if (options?.platform) {
+            const p = options.platform.toLowerCase();
+            const capitalized = p.charAt(0).toUpperCase() + p.slice(1);
+            filters.platforms = { $in: [p, capitalized] };
+        }
+        if (options?.category) {
+            const c = options.category.toLowerCase();
+            const capitalized = c.charAt(0).toUpperCase() + c.slice(1);
+            filters.category = { $in: [c, capitalized] };
+        }
+
+        return Object.keys(filters).length > 0 ? filters : undefined;
+    }
+
+    /**
+     * Fetch full workflow data from MongoDB
+     */
+    private async fetchFullWorkflowData(
+        similarWorkflows: any[],
+    ): Promise<Array<{ title: string; workflow: Record<string, any>; score: number }>> {
+        const contexts: Array<{ title: string; workflow: Record<string, any>; score: number }> = [];
+
+        for (const sw of similarWorkflows.slice(0, 3)) {
+            try {
+                const doc = await this.scrapedWorkflowModel.findOne({
+                    $or: [{ url: sw.url }, { title: sw.title }],
+                });
+
+                if (doc?.workflowJson) {
+                    contexts.push({
+                        title: sw.title,
+                        workflow: doc.workflowJson,
+                        score: sw.score,
+                    });
+                }
+            } catch (error) {
+                this.logger.debug(`Could not fetch full workflow for ${sw.title}: ${error.message}`);
+            }
+        }
+
+        return contexts;
+    }
+
+    /**
+     * Fallback to MongoDB text search
+     */
+    private async fallbackTextSearch(
+        prompt: string,
+        topK: number,
+        options?: { platform?: string; integrations?: string[]; category?: string },
+    ): Promise<any[]> {
+        const query: any = {
+            $text: { $search: prompt },
+        };
+
+        if (options?.platform) {
+            query.platforms = { $regex: new RegExp(`^${options.platform}$`, 'i') };
+        }
+
+        if (options?.category) {
+            query.category = { $regex: new RegExp(`^${options.category}$`, 'i') };
+        }
+
+        try {
+            const results = await this.scrapedWorkflowModel
+                .find(query, { score: { $meta: 'textScore' } })
+                .sort({ score: { $meta: 'textScore' } })
+                .limit(topK)
+                .exec();
+
+            return results.map(doc => ({
+                id: doc.id,
+                score: (doc as any)._doc.score || 0.5,
+                title: doc.title,
+                description: doc.description || '',
+                category: doc.category || '',
+                integrations: doc.integrations || [],
+                platforms: doc.platforms || [],
+                url: doc.url,
+            }));
+        } catch (error) {
+            this.logger.error(`Fallback search failed: ${error.message}`);
+            return [];
+        }
+    }
+
+    /**
+     * Trim workflow for context
+     */
+    private trimWorkflowForContext(workflow: Record<string, any>): Record<string, any> {
+        if (!workflow) return {};
+
+        const trimmed: Record<string, any> = {};
+
+        if (workflow.nodes) {
+            trimmed.nodes = workflow.nodes.map((node: any) => ({
+                name: node.name,
+                type: node.type,
+                typeVersion: node.typeVersion,
+                position: node.position,
+                parameters: this.trimParameters(node.parameters),
+            }));
+        }
+
+        if (workflow.connections) {
+            trimmed.connections = workflow.connections;
+        }
+
+        return trimmed;
+    }
+
+    /**
+     * Trim node parameters to essential keys
+     */
+    private trimParameters(params: Record<string, any>): Record<string, any> {
+        if (!params) return {};
+
+        const trimmed: Record<string, any> = {};
+        const essentialKeys = [
+            'operation', 'resource', 'chatId', 'text', 'url',
+            'method', 'authentication', 'mode', 'model',
+        ];
+
+        for (const key of essentialKeys) {
+            if (params[key] !== undefined) {
+                trimmed[key] = params[key];
+            }
+        }
+
+        return trimmed;
+    }
+
+    /**
+     * Build user prompt
+     */
+    private buildUserPrompt(
+        prompt: string,
+        options?: { platform?: string; integrations?: string[] },
+    ): string {
+        let userPrompt = `Create an n8n workflow for: ${prompt}`;
+
+        if (options?.platform) {
+            userPrompt += `\nPlatform: ${options.platform}`;
+        }
+        if (options?.integrations?.length) {
+            userPrompt += `\nRequired integrations: ${options.integrations.join(', ')}`;
+        }
+
+        return userPrompt;
+    }
+
+    /**
+     * Generate text with RAG context (for analysis, recommendations, etc.)
+     * Used by workflow analyzer and other non-workflow generation tasks
+     */
+    async generateWithRAG(prompt: string, ragContext: string): Promise<string> {
+        try {
+            this.logger.debug('🧠 Generating with RAG context...');
+
+            const systemPrompt = `You are an expert n8n workflow optimization AI. 
+You have deep knowledge of workflow best practices, optimization techniques, and n8n capabilities.
+Analyze the provided context and provide detailed, actionable insights.`;
+
+            const fullPrompt = `${systemPrompt}
+
+Context:
+${ragContext}
+
+User Request:
+${prompt}
+
+Provide a detailed, structured response.`;
+
+            // Try Gemini first
+            if (this.gemini) {
+                try {
+                    const model = this.gemini.getGenerativeModel({ model: 'gemini-2.5-flash' });
+                    const result = await model.generateContent(fullPrompt);
+                    const response = result.response;
+                    const text = response.text();
+                    this.logger.debug('✅ Successfully generated with Gemini');
+                    return text;
+                } catch (geminiError) {
+                    this.logger.warn(`Gemini failed: ${geminiError.message}, falling back to Groq`);
+                }
+            }
+
+            // Fallback to Groq
+            if (this.groq) {
+                const message = await this.groq.chat.completions.create({
+                    model: 'llama-3.3-70b-versatile',
+                    max_tokens: 2048,
+                    messages: [
+                        {
+                            role: 'user',
+                            content: fullPrompt,
+                        },
+                    ],
+                });
+                const text = message.choices[0]?.message?.content || '';
+                this.logger.debug('✅ Successfully generated with Groq');
+                return text;
+            }
+
+            throw new Error('No AI service available (Gemini or Groq)');
+        } catch (error) {
+            this.logger.error(`Failed to generate with RAG: ${error.message}`);
+            throw error;
+        }
+    }
+}

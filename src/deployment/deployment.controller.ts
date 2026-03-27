@@ -135,6 +135,92 @@ export class DeploymentController {
   }
 
   /**
+   * GET /api/deployment/treasury
+   * Get treasury account ID for token purchases (PUBLIC)
+   */
+  @Get('treasury')
+  async getTreasuryAccount(): Promise<any> {
+    const treasuryId = this.deploymentService.getTreasuryAccountId();
+    // Convert Hedera account ID (0.0.X) to EVM "long-zero" address for WalletConnect
+    let treasuryEvmAddress: string | null = null;
+    if (treasuryId) {
+      const parts = treasuryId.split('.');
+      const accountNum = parseInt(parts[parts.length - 1], 10);
+      treasuryEvmAddress = '0x' + accountNum.toString(16).padStart(40, '0');
+    }
+    return { treasuryAccountId: treasuryId, treasuryEvmAddress };
+  }
+
+  /**
+   * GET /api/deployment/pct-balance/:accountId
+   * Get PCT token balance for an account (PUBLIC)
+   */
+  @Get('pct-balance/:accountId')
+  async getPctBalance(@Param('accountId') accountId: string): Promise<any> {
+    const balance = await this.deploymentService.getPctBalance(accountId);
+    return { accountId, pctBalance: balance };
+  }
+
+  /**
+   * POST /api/deployment/purchase-tokens
+   * Confirm token purchase after HBAR transfer (PUBLIC - HBAR transfer is proof of payment)
+   */
+  @Post('purchase-tokens')
+  async purchaseTokens(
+    @Body()
+    request: {
+      accountId: string;
+      amountHbar: number;
+      network?: string;
+    },
+  ): Promise<any> {
+    this.logger.log(`💰 Token purchase request: ${request.amountHbar} HBAR from ${request.accountId}`);
+    return this.deploymentService.purchaseTokens(
+      request.accountId,
+      request.amountHbar,
+      request.network || 'hedera-testnet',
+    );
+  }
+
+  /**
+   * POST /api/deployment/deduct-coins
+   * Deduct PCT tokens after contract generation (PUBLIC - accountId is proof of ownership)
+   */
+  @Post('deduct-coins')
+  async deductCoins(
+    @Body()
+    request: {
+      accountId: string;
+      amount: number;
+      reason?: string;
+    },
+  ): Promise<any> {
+    this.logger.log(`💸 Deduct request: ${request.amount} PCT from ${request.accountId} (${request.reason || 'contract-generation'})`);
+    const result = await this.deploymentService.deductPctTokens(request.accountId, request.amount);
+    return {
+      ...result,
+      accountId: request.accountId,
+      amountDeducted: result.success ? request.amount : 0,
+      pctBalance: result.newBalance,
+    };
+  }
+
+  /**
+   * GET /api/deployment/account-balance/:accountId/:network
+   * Get account HBAR & PCT balance (PROTECTED)
+   */
+  @Get('account-balance/:accountId/:network')
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth('JWT')
+  async getAccountBalance(
+    @Param('accountId') accountId: string,
+    @Param('network') network: string = 'hedera-testnet',
+  ): Promise<any> {
+    this.logger.log(`💵 Getting account balance for ${accountId}`);
+    return this.deploymentService.getAccountBalance(accountId, network);
+  }
+
+  /**
    * POST /api/deployment/verify
    * Verify contract on HashScan (PROTECTED)
    */

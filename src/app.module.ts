@@ -24,6 +24,8 @@ import { MarketplaceModule } from './marketplace/marketplace.module';
 import { ScrapingModule } from './scraping/scraping.module';
 import { AIModule } from './ai/ai.module';
 import { RagModule } from './rag/rag.module';
+import { ChatModule } from './chat/chat.module';
+import { BudgetGuardModule } from './budget-guard/budget-guard.module';
 
 @Module({
   imports: [
@@ -54,6 +56,8 @@ import { RagModule } from './rag/rag.module';
     ScrapingModule,
     AIModule,
     RagModule,
+    ChatModule,
+    BudgetGuardModule,
   ],
   controllers: [AppController],
   providers: [AppService],

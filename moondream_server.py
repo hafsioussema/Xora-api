@@ -13,7 +13,19 @@ from enum import Enum
 import torch
 from PIL import Image
 from transformers import AutoTokenizer
-from moondream.hf import LATEST_REVISION, Moondream, detect_device
+
+# Handle different moondream import paths (version compatibility)
+try:
+    from moondream.hf import LATEST_REVISION, Moondream, detect_device
+except ImportError:
+    try:
+        # Fallback for newer moondream versions
+        from moondream import Moondream, detect_device, LATEST_REVISION
+    except ImportError:
+        # Fallback for moondream as direct module
+        from moondream import Moondream, detect_device
+        LATEST_REVISION = "2024-03-21"  # Default if not available
+
 from fastapi import FastAPI, UploadFile, File, HTTPException
 from fastapi.responses import JSONResponse
 import uvicorn
@@ -74,7 +86,7 @@ async def load_model():
         
         logger.info("Moondream 2B model loaded successfully")
     except Exception as e:
-        logger.error(f"Failed to load model: {e}")
+        logger.error(f"Failed to load model: {e}", exc_info=True)
         raise
 
 @app.get("/health")

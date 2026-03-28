@@ -155,7 +155,7 @@
         },
         {
             "parameters": {
-                "modelName": "models/gemini-2.0-flash",
+                "modelName": "models/gemini-2.5-flash",
                 "options": {
                     "temperature": 0.3
                 }
@@ -251,7 +251,7 @@
         },
         {
             "parameters": {
-                "modelName": "models/gemini-2.0-flash",
+                "modelName": "models/gemini-2.5-flash",
                 "options": {}
             },
             "id": "gemini-chat-model-retrieval",

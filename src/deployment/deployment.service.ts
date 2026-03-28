@@ -1,6 +1,16 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { ethers, ContractFactory } from 'ethers';
+import {
+  Client,
+  AccountCreateTransaction,
+  PrivateKey,
+  Hbar,
+  AccountId,
+} from '@hashgraph/sdk';
+import * as fs from 'fs';
+import * as path from 'path';
+import { UsersService } from '../users/users.service';
 
 /**
  * On-chain deployment service
@@ -12,10 +22,15 @@ export class DeploymentService {
   private providers: Map<string, ethers.Provider> = new Map();
   private signers: Map<string, ethers.Signer> = new Map();
   private deploymentKeys: Map<string, string> = new Map();
+  private treasuryAccountId: string | null = null;
 
-  constructor(private configService: ConfigService) {
+  constructor(
+    private configService: ConfigService,
+    private usersService: UsersService,
+  ) {
     this.initializeProviders();
     this.initializeDeploymentKeys();
+    this.initializeTreasury();
   }
 
   /**
@@ -49,6 +64,112 @@ export class DeploymentService {
         this.logger.warn(`⚠️ No deployment key for ${net}`);
       }
     });
+  }
+
+  private get treasuryFile(): string {
+    return path.join(process.cwd(), '.treasury-account.json');
+  }
+
+  /**
+   * Auto-create a treasury account on Hedera testnet (one-time)
+   */
+  private async initializeTreasury(): Promise<void> {
+    try {
+      // Check if treasury already exists on disk
+      if (fs.existsSync(this.treasuryFile)) {
+        const data = JSON.parse(fs.readFileSync(this.treasuryFile, 'utf-8'));
+        this.treasuryAccountId = data.accountId;
+        this.logger.log(`🏦 Treasury loaded: ${this.treasuryAccountId}`);
+        return;
+      }
+
+      // Check env
+      const envTreasury = this.configService.get<string>('PCT_TREASURY_ACCOUNT_ID');
+      if (envTreasury) {
+        this.treasuryAccountId = envTreasury;
+        this.logger.log(`🏦 Treasury from env: ${this.treasuryAccountId}`);
+        return;
+      }
+
+      // Auto-create a new treasury account on testnet
+      const operatorId = this.configService.get<string>('HEDERA_DEPLOYMENT_ACCOUNT_ID');
+      const operatorKeyHex = this.configService.get<string>('HEDERA_DEPLOYMENT_ACCOUNT_PRIVATE_KEY');
+      if (!operatorId || !operatorKeyHex) {
+        this.logger.warn('⚠️ Cannot create treasury: missing operator credentials');
+        return;
+      }
+
+      const operatorKey = PrivateKey.fromStringECDSA(operatorKeyHex);
+      const client = Client.forTestnet().setOperator(
+        AccountId.fromString(operatorId),
+        operatorKey,
+      );
+
+      // Generate a new key for the treasury account
+      const treasuryKey = PrivateKey.generateECDSA();
+
+      const txResponse = await new AccountCreateTransaction()
+        .setKey(treasuryKey.publicKey)
+        .setInitialBalance(new Hbar(1)) // 1 HBAR to fund the new account
+        .execute(client);
+
+      const receipt = await txResponse.getReceipt(client);
+      const newAccountId = receipt.accountId?.toString();
+
+      if (newAccountId) {
+        this.treasuryAccountId = newAccountId;
+        // Save to disk for persistence across restarts
+        fs.writeFileSync(
+          this.treasuryFile,
+          JSON.stringify({
+            accountId: newAccountId,
+            privateKey: treasuryKey.toStringRaw(),
+            createdAt: new Date().toISOString(),
+          }, null, 2),
+        );
+        this.logger.log(`🏦 Treasury account CREATED: ${newAccountId}`);
+      }
+
+      client.close();
+    } catch (error) {
+      this.logger.error(`❌ Treasury initialization failed: ${error.message}`);
+    }
+  }
+
+  /**
+   * Get the treasury account ID
+   */
+  getTreasuryAccountId(): string | null {
+    return this.treasuryAccountId;
+  }
+
+  /**
+   * Credit PCT tokens to an account after verified HBAR transfer
+   * ✅ Uses MongoDB (atomic $inc)
+   */
+  async creditPctTokens(accountId: string, amount: number): Promise<void> {
+    await this.usersService.creditPctBalance(accountId, amount);
+    this.logger.log(`💎 Credited ${amount} PCT to ${accountId}`);
+  }
+
+  /**
+   * Deduct PCT tokens from an account (for contract generation costs)
+   * ✅ Uses MongoDB (atomic $inc with balance check)
+   */
+  async deductPctTokens(accountId: string, amount: number): Promise<{ success: boolean; newBalance: number; error?: string }> {
+    const result = await this.usersService.deductPctBalance(accountId, amount);
+    if (result.success) {
+      this.logger.log(`💸 Deducted ${amount} PCT from ${accountId} (new balance: ${result.newBalance})`);
+    }
+    return result;
+  }
+
+  /**
+   * Get PCT balance for an account
+   * ✅ Uses MongoDB
+   */
+  async getPctBalance(accountId: string): Promise<number> {
+    return this.usersService.getPctBalance(accountId);
   }
 
   /**
@@ -524,6 +645,88 @@ export class DeploymentService {
       return {
         balance: '0',
         balanceHbar: '0',
+      };
+    }
+  }
+
+  /**
+   * Purchase PCT tokens by transferring HBAR
+   * Rate: 1 HBAR = 100 PCT (configurable)
+   */
+  async purchaseTokens(
+    accountId: string,
+    amountHbar: number,
+    network: string = 'hedera-testnet',
+  ): Promise<{
+    success: boolean;
+    pctAmount?: number;
+    pctBalance?: number;
+    transactionHash?: string;
+    error?: string;
+  }> {
+    this.logger.log(`💰 Token purchase confirmed: ${amountHbar} HBAR from ${accountId} on ${network}`);
+
+    try {
+      if (amountHbar <= 0 || amountHbar > 10000) {
+        return { success: false, error: 'Amount must be between 0 and 10,000 HBAR' };
+      }
+
+      const PCT_PER_HBAR = 100;
+      const pctAmount = amountHbar * PCT_PER_HBAR;
+
+      // Credit PCT tokens to the user's account (MongoDB + fallback)
+      await this.creditPctTokens(accountId, pctAmount);
+      const pctBalance = await this.getPctBalance(accountId);
+
+      this.logger.log(`✅ Purchase complete: ${pctAmount} PCT credited to ${accountId} (balance: ${pctBalance})`);
+
+      return {
+        success: true,
+        pctAmount,
+        pctBalance,
+      };
+    } catch (error) {
+      this.logger.error(`❌ Token purchase failed: ${error.message}`);
+      return {
+        success: false,
+        error: error.message,
+      };
+    }
+  }
+
+  /**
+   * Get account HBAR balance via mirror node
+   */
+  async getAccountBalance(
+    accountId: string,
+    network: string = 'hedera-testnet',
+  ): Promise<{
+    hbarBalance: string;
+    pctBalance: string;
+  }> {
+    try {
+      const baseUrl = network === 'hedera'
+        ? 'https://mainnet-public.mirrornode.hedera.com'
+        : 'https://testnet.mirrornode.hedera.com';
+
+      const response = await fetch(`${baseUrl}/api/v1/accounts/${accountId}`);
+      if (!response.ok) {
+        throw new Error(`Mirror node returned ${response.status}`);
+      }
+
+      const data = await response.json();
+      const hbarBalance = (Number(data.balance?.balance || 0) / 1e8).toFixed(4);
+      const pctBalance = this.getPctBalance(accountId).toString();
+
+      return {
+        hbarBalance,
+        pctBalance,
+      };
+    } catch (error) {
+      this.logger.error(`❌ Could not fetch account balance: ${error.message}`);
+      return {
+        hbarBalance: '0',
+        pctBalance: this.getPctBalance(accountId).toString(),
       };
     }
   }

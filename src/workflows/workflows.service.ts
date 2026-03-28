@@ -1,4 +1,5 @@
 import { Injectable, Logger, HttpException, HttpStatus } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model } from 'mongoose';
 import { Workflow, WorkflowDocument } from './schemas/workflow.schema';
@@ -9,6 +10,7 @@ import { N8nService } from './services/n8n.service';
 import { TwilioService } from './services/twilio.service';
 import { DiscordService } from './services/discord.service';
 import { GoogleOAuthService } from './services/google-oauth.service';
+import { AIWorkflowOrchestratorService } from '../ai/services/ai-workflow-orchestrator.service';
 import { randomUUID } from 'crypto';
 
 @Injectable()
@@ -23,6 +25,8 @@ export class WorkflowsService {
         private twilioService: TwilioService,
         private discordService: DiscordService,
         private googleOAuthService: GoogleOAuthService,
+        private configService: ConfigService,
+        private orchestratorService: AIWorkflowOrchestratorService,
     ) { }
 
     async create(createWorkflowDto: CreateWorkflowDto, userId: string): Promise<Workflow> {
@@ -34,6 +38,7 @@ export class WorkflowsService {
         const googleCalendarCredId = user?.n8nCredentials?.googleCalendarOAuth2Api || googleSheetsCredId;
 
         let metadata = { ...createWorkflowDto.metadata };
+        const isManualMode = createWorkflowDto.triggerType === 'manual';
         let googleSheetId = metadata.googleSheetId || metadata.GOOGLE_SHEET_ID;
         let sheetName = metadata.SHEET_NAME || metadata.sheetName || 'Sheet1';
 
@@ -127,6 +132,7 @@ export class WorkflowsService {
             const prompt = metadata?.prompt || 'A helpful assistant';
             const telegramToken = metadata?.telegramBotToken || metadata?.botToken || '';
             const webhookId = randomUUID();
+            const templateIdToUse = createWorkflowDto.templateId || (isManualMode ? 'manual' : 'telegram-intelligent');
 
             // Merge webhookId into metadata so n8n.service uses it and we can save it
             metadata = { ...metadata, WEBHOOK_ID: webhookId };
@@ -135,7 +141,7 @@ export class WorkflowsService {
                 createWorkflowDto.name,
                 prompt,
                 telegramToken,
-                createWorkflowDto.templateId,
+                templateIdToUse,
                 { ...metadata, googleSheetsCredId, gmailCredId, googleCalendarCredId },
             );
 
@@ -228,7 +234,12 @@ export class WorkflowsService {
     }
 
     async findOne(id: string, userId: string): Promise<Workflow> {
-        return this.workflowModel.findOne({ _id: id, userId }).exec();
+        // If ID is a valid MongoDB ObjectId hex string (24 chars)
+        if (id.match(/^[0-9a-fA-F]{24}$/)) {
+            return this.workflowModel.findOne({ _id: id, userId }).exec();
+        }
+        // Otherwise, assume it might be an n8nWorkflowId (alphanumeric)
+        return this.workflowModel.findOne({ n8nWorkflowId: id, userId }).exec();
     }
 
     async remove(id: string, userId: string): Promise<any> {
@@ -283,6 +294,43 @@ export class WorkflowsService {
         }
 
         return stats;
+    }
+
+    async syncSingleWorkflowFromN8n(id: string, userId: string): Promise<Workflow> {
+        const workflow = await this.findOne(id, userId);
+        if (!workflow?.n8nWorkflowId) {
+            throw new HttpException('Workflow not found or missing n8n connection', HttpStatus.NOT_FOUND);
+        }
+
+        try {
+            // Fetch latest workflow JSON from n8n natively
+            const n8nWorkflow = await this.n8nService.getWorkflow(workflow.n8nWorkflowId);
+            
+            // Only update the JSON components that reflect editor modifications
+            workflow.n8nWorkflowJson = {
+                ...workflow.n8nWorkflowJson,
+                nodes: n8nWorkflow.nodes,
+                connections: n8nWorkflow.connections,
+                settings: n8nWorkflow.settings
+            };
+            workflow.n8nActive = n8nWorkflow.active;
+            
+            // Apply updates to the MongoDB document
+            await this.workflowModel.updateOne(
+                { _id: (workflow as any)._id }, 
+                { 
+                    n8nWorkflowJson: workflow.n8nWorkflowJson, 
+                    n8nActive: workflow.n8nActive,
+                    isActive: workflow.n8nActive 
+                }
+            );
+
+            this.logger.log(`Successfully synced workflow ${(workflow as any)._id} from n8n`);
+            return workflow;
+        } catch (error: any) {
+            this.logger.error(`Failed to sync workflow tracking JSON from n8n: ${error.message}`);
+            throw new HttpException('Failed to sync workflow from n8n', HttpStatus.INTERNAL_SERVER_ERROR);
+        }
     }
 
     async getExecutions(id: string, userId: string, limit = 20): Promise<any> {
@@ -491,5 +539,163 @@ export class WorkflowsService {
 
         // return unique by ID
         return results.filter((v, i, a) => a.findIndex(t => t.id === v.id) === i);
+    }
+
+    /**
+     * Edit workflow with AI assistance using unified orchestrator
+     * Delegates to AIWorkflowOrchestratorService with 'edit' mode
+     */
+    async editWorkflowWithAi(
+        id: string,
+        userId: string,
+        instruction: string,
+        forceApply = false,
+    ): Promise<{ success: boolean; requiresConfirmation: boolean; message: string; suggestion?: string; workflow?: any }> {
+        const workflow = await this.findOne(id, userId);
+        if (!workflow?.n8nWorkflowId) {
+            throw new HttpException('Workflow not found or missing n8n connection', HttpStatus.NOT_FOUND);
+        }
+
+        this.logger.log(`🤖 Fetching latest workflow from n8n: ${workflow.n8nWorkflowId}`);
+        let latest: any;
+        try {
+            latest = await this.n8nService.getWorkflow(workflow.n8nWorkflowId);
+        } catch (error) {
+            this.logger.error(`Failed to fetch workflow from n8n: ${error.message}`);
+            throw new HttpException(`Could not fetch workflow from n8n: ${error.message}`, HttpStatus.BAD_REQUEST);
+        }
+
+        if (!latest) {
+            throw new HttpException('Workflow not found in n8n', HttpStatus.NOT_FOUND);
+        }
+
+        this.logger.log(`🤖 Calling AI orchestrator in edit mode...`);
+        let result: any;
+        try {
+            // Use orchestrator in 'edit' mode
+            result = await this.orchestratorService.generateWorkflow(
+                instruction,
+                'edit',
+                latest,
+                { forceApply },
+            );
+        } catch (error) {
+            this.logger.error(`AI generation failed: ${error.message}`);
+            throw new HttpException(`AI generation failed: ${error.message}`, HttpStatus.BAD_REQUEST);
+        }
+
+        // Handle suggestion mode (requires user confirmation)
+        if (result.mode === 'suggest' && !forceApply) {
+            return {
+                success: true,
+                requiresConfirmation: true,
+                message: result.explanation,
+                suggestion: result.suggestion || instruction,
+            };
+        }
+
+        // Handle apply mode (direct application)
+        let generatedWorkflow = result.workflow;
+        if (!generatedWorkflow) {
+            throw new HttpException('AI did not return a workflow', HttpStatus.BAD_REQUEST);
+        }
+
+        if (!Array.isArray(generatedWorkflow.nodes)) {
+            this.logger.error(`Invalid workflow structure: nodes is not an array`, { generatedWorkflow });
+            throw new HttpException('AI returned invalid workflow structure: nodes must be an array', HttpStatus.BAD_REQUEST);
+        }
+
+        if (typeof generatedWorkflow.connections !== 'object') {
+            this.logger.error(`Invalid workflow structure: connections is not an object`, { generatedWorkflow });
+            throw new HttpException('AI returned invalid workflow structure: connections must be an object', HttpStatus.BAD_REQUEST);
+        }
+
+        // Normalize connections: if keys are node names instead of IDs, map them to IDs
+        generatedWorkflow = this.normalizeWorkflowConnections(generatedWorkflow);
+
+        // CRITICAL: Merge AI-generated workflow with existing metadata
+        // The AI only generates nodes and connections, but n8n requires the full workflow object
+        // including name, settings, staticData, meta, etc.
+        const mergedWorkflow = {
+            ...latest, // Start with existing workflow properties
+            ...generatedWorkflow, // Override with AI-generated nodes and connections
+            // Ensure these critical fields are preserved from the existing workflow
+            name: latest.name || 'Updated Workflow',
+            id: latest.id,
+            active: latest.active !== undefined ? latest.active : true,
+        };
+
+        this.logger.log(`📤 Updating workflow in n8n...`);
+        try {
+            await this.n8nService.updateWorkflow(workflow.n8nWorkflowId, mergedWorkflow);
+        } catch (error) {
+            this.logger.error(`Failed to update workflow in n8n: ${error.message}`);
+            throw new HttpException(`Failed to update workflow: ${error.message}`, HttpStatus.BAD_REQUEST);
+        }
+
+        let updated: any;
+        try {
+            updated = await this.n8nService.getWorkflow(workflow.n8nWorkflowId);
+        } catch (error) {
+            this.logger.error(`Failed to fetch updated workflow: ${error.message}`);
+            throw new HttpException(`Failed to fetch updated workflow: ${error.message}`, HttpStatus.BAD_REQUEST);
+        }
+
+        // Update in MongoDB
+        this.logger.log(`💾 Updating workflow in MongoDB...`);
+        await this.workflowModel.updateOne(
+            { _id: (workflow as any)._id },
+            {
+                n8nWorkflowJson: updated,
+                n8nActive: updated.active,
+                isActive: updated.active,
+            },
+        );
+
+        return {
+            success: true,
+            requiresConfirmation: false,
+            message: result.explanation,
+            workflow: updated,
+        };
+    }
+
+    /**
+     * Normalizes workflow connections by mapping node names to node IDs if necessary.
+     * n8n API expects connections object keys to be node IDs, not names.
+     */
+    private normalizeWorkflowConnections(workflow: any): any {
+        if (!workflow.connections || typeof workflow.connections !== 'object' || !Array.isArray(workflow.nodes)) {
+            return workflow;
+        }
+
+        // Build a map of node names to IDs
+        const nameToIdMap: Record<string, string> = {};
+        for (const node of workflow.nodes) {
+            if (node.id && node.name) {
+                nameToIdMap[node.name] = node.id;
+            }
+        }
+
+        // Check if any connection keys are names instead of IDs
+        const normalizedConnections: any = {};
+        let needsNormalization = false;
+
+        for (const [key, value] of Object.entries(workflow.connections)) {
+            const actualKey = nameToIdMap[key] || key; // Map name to ID if it exists in map
+            normalizedConnections[actualKey] = value;
+
+            if (actualKey !== key) {
+                needsNormalization = true;
+                this.logger.debug(`Normalized connection key from "${key}" to "${actualKey}"`);
+            }
+        }
+
+        if (needsNormalization) {
+            this.logger.log('Connections normalized: mapped node names to IDs');
+            return { ...workflow, connections: normalizedConnections };
+        }
+
+        return workflow;
     }
 }

@@ -368,7 +368,7 @@ export class N8nService {
      * @param workflowJson The complete n8n workflow JSON
      * @returns Object with the n8n workflow ID and active status
      */
-    async deployWorkflow(workflowJson: Record<string, any>): Promise<{ id: string; active: boolean }> {
+    async deployWorkflow(workflowJson: Record<string, any>, autoActivate = true): Promise<{ id: string; active: boolean }> {
         if (!this.n8nApiKey) {
             this.logger.warn('N8N_API_KEY not set — skipping deployment');
             return { id: 'mock-n8n-id', active: false };
@@ -398,15 +398,17 @@ export class N8nService {
             const workflowId = createRes.data.id;
             this.logger.log(`Workflow created in n8n: ${workflowId}`);
 
-            // 2. Activate it
-            await axios.post(
-                `${this.n8nUrl}/workflows/${workflowId}/activate`,
-                {},
-                { headers: this.headers },
-            );
-            this.logger.log(`Workflow ${workflowId} activated`);
+            // 2. Activate it (optional for manual/empty workflows)
+            if (autoActivate) {
+                await axios.post(
+                    `${this.n8nUrl}/workflows/${workflowId}/activate`,
+                    {},
+                    { headers: this.headers },
+                );
+                this.logger.log(`Workflow ${workflowId} activated`);
+            }
 
-            return { id: workflowId, active: true };
+            return { id: workflowId, active: autoActivate };
         } catch (error) {
             this.logger.error(`Failed to deploy/activate workflow: ${error?.message}`);
             if (error?.response?.data) {
@@ -433,12 +435,15 @@ export class N8nService {
         metadata: Record<string, any> = {}
     ): Promise<{ n8nWorkflowId: string; n8nActive: boolean; n8nCredentialId: string; n8nWorkflowJson: any }> {
 
+        const isManual = templateId === 'manual';
         const isWhatsApp = templateId.startsWith('whatsapp-');
         const isDiscord = templateId.startsWith('discord-');
 
         // Step 1: Create platform credential
         let platformCredId: string = '';
-        if (isWhatsApp) {
+        if (isManual) {
+            platformCredId = 'manual-no-credential';
+        } else if (isWhatsApp) {
             const twilioSid = metadata.twilioAccountSid || metadata.TWILIO_ACCOUNT_SID;
             const twilioAuth = metadata.twilioAuthToken || metadata.TWILIO_AUTH_TOKEN;
             if (!twilioSid || !twilioAuth) {
@@ -452,10 +457,10 @@ export class N8nService {
         }
 
         // Step 2: Create Groq credential (used by both platforms)
-        const groqCredId = await this.createGroqCredential();
+        const groqCredId = isManual ? '' : await this.createGroqCredential();
 
         // Step 3: Create Pinecone + Gemini credentials if it's a RAG template
-        const isRag = templateId.includes('rag-agent');
+        const isRag = !isManual && templateId.includes('rag-agent');
         let pineconeCredId = '';
         let geminiCredId = '';
         if (isRag) {
@@ -504,7 +509,9 @@ export class N8nService {
         };
 
         // Platform-specific variables
-        if (isWhatsApp) {
+        if (isManual) {
+            config.PLATFORM = 'manual';
+        } else if (isWhatsApp) {
             config.TWILIO_CREDENTIAL_ID = platformCredId;
             config.TWILIO_ACCOUNT_SID = metadata.twilioAccountSid || metadata.TWILIO_ACCOUNT_SID;
             config.WHATSAPP_NUMBER = metadata.whatsappNumber || metadata.WHATSAPP_NUMBER || '';
@@ -522,7 +529,19 @@ export class N8nService {
 
         // Step 4: Generate or Use AI-Generated workflow JSON
         let workflowJson: any;
-        if (metadata.aiGeneratedWorkflow) {
+        if (isManual && metadata.aiGeneratedWorkflow) {
+            this.logger.log('Using AI-generated workflow JSON in manual mode');
+            workflowJson = this.replaceVariables(metadata.aiGeneratedWorkflow, config);
+            workflowJson.name = workflowJson.name || botName;
+            workflowJson.settings = workflowJson.settings || { executionOrder: 'v1' };
+        } else if (isManual) {
+            workflowJson = {
+                name: botName,
+                nodes: [],
+                connections: {},
+                settings: { executionOrder: 'v1' },
+            };
+        } else if (metadata.aiGeneratedWorkflow) {
             this.logger.log('Using AI-generated workflow JSON from RAG');
             workflowJson = this.replaceVariables(metadata.aiGeneratedWorkflow, config);
         } else {
@@ -530,7 +549,7 @@ export class N8nService {
         }
 
         // Step 5: Deploy & activate
-        const { id, active } = await this.deployWorkflow(workflowJson);
+        const { id, active } = await this.deployWorkflow(workflowJson, !isManual);
 
 
         // Step 6: Fetch the full deployed workflow JSON for storage in DB
@@ -580,19 +599,70 @@ export class N8nService {
      */
     async updateWorkflow(n8nWorkflowId: string, workflowJson: any): Promise<any> {
         try {
-            const payload = { ...workflowJson };
-            delete payload.id;
-            delete payload.createdAt;
-            delete payload.updatedAt;
+            // Build minimal safe payload - only include fields n8n accepts in PUT requests
+            const safePayload: any = {
+                name: workflowJson.name,
+                nodes: [],
+                connections: {},
+            };
+
+            // Clean and validate nodes
+            if (workflowJson.nodes && Array.isArray(workflowJson.nodes)) {
+                safePayload.nodes = workflowJson.nodes.map((node: any) => {
+                    const cleanNode: any = {
+                        id: node.id,
+                        name: node.name,
+                        type: node.type,
+                        typeVersion: node.typeVersion || 1,
+                        position: node.position || [0, 0],
+                        parameters: node.parameters || {},
+                    };
+                    
+                    // Only include these optional fields if they exist
+                    if (node.credentials) cleanNode.credentials = node.credentials;
+                    if (typeof node.disabled === 'boolean') cleanNode.disabled = node.disabled;
+                    if (node.webhookId) cleanNode.webhookId = node.webhookId;
+                    
+                    return cleanNode;
+                });
+            }
+
+            // Clean connections: only include valid connection structures
+            if (workflowJson.connections && typeof workflowJson.connections === 'object') {
+                for (const nodeName in workflowJson.connections) {
+                    const conn = workflowJson.connections[nodeName];
+                    if (conn && typeof conn === 'object') {
+                        safePayload.connections[nodeName] = {};
+                        
+                        // Only include 'main' type (skip 'error' and other types)
+                        if (Array.isArray(conn.main)) {
+                            safePayload.connections[nodeName].main = conn.main;
+                        }
+                    }
+                }
+            }
+
+            // Only add settings if it exists and is not empty
+            if (workflowJson.settings && typeof workflowJson.settings === 'object' && Object.keys(workflowJson.settings).length > 0) {
+                safePayload.settings = workflowJson.settings;
+            }
+            
+            this.logger.debug(`Sending payload to n8n: ${JSON.stringify(safePayload).substring(0, 500)}...`);
 
             const res = await axios.put(
                 `${this.n8nUrl}/workflows/${n8nWorkflowId}`,
-                payload,
+                safePayload,
                 { headers: this.headers },
             );
             return res.data;
-        } catch (error) {
-            this.logger.error(`Failed to update n8n workflow ${n8nWorkflowId}: ${error?.message}`);
+        } catch (error: any) {
+            const errorDetails = {
+                message: error?.message,
+                status: error?.response?.status,
+                statusText: error?.response?.statusText,
+                data: error?.response?.data,
+            };
+            this.logger.error(`Failed to update n8n workflow ${n8nWorkflowId}: ${JSON.stringify(errorDetails)}`);
             throw error;
         }
     }

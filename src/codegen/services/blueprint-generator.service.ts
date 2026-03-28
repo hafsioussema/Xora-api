@@ -556,17 +556,23 @@ Output ONLY the complete Solidity code. No markdown, no explanations, no comment
   private extractSolidityCode(raw: string): string {
     let code = raw;
 
-    // Try to extract from markdown code block
-    const codeBlockMatch = raw.match(/```(?:solidity)?\s*\n([\s\S]*?)```/);
+    // Strip ALL markdown code fences (handles multiple blocks, optional language tag, spaces)
+    // Match ```solidity or ``` at start/end, even with spaces or missing newlines
+    const codeBlockMatch = raw.match(/```(?:solidity|sol)?\s*\n?([\s\S]*?)```/);
     if (codeBlockMatch) {
       code = codeBlockMatch[1].trim();
-    } else {
-      // If it starts with // SPDX or pragma, it's already clean
-      const spdxMatch = raw.match(/(\/\/\s*SPDX[\s\S]*)/);
+    }
+
+    // Safety net: remove any remaining ``` lines that weren't matched
+    code = code.replace(/^```(?:solidity|sol)?\s*$/gm, '').replace(/^```\s*$/gm, '');
+
+    // If code still contains non-Solidity preamble, extract from SPDX/pragma
+    if (!code.startsWith('//') && !code.startsWith('pragma')) {
+      const spdxMatch = code.match(/(\/\/\s*SPDX[\s\S]*)/);
       if (spdxMatch) {
         code = spdxMatch[1].trim();
       } else {
-        const pragmaMatch = raw.match(/(pragma\s+solidity[\s\S]*)/);
+        const pragmaMatch = code.match(/(pragma\s+solidity[\s\S]*)/);
         if (pragmaMatch) {
           code = pragmaMatch[1].trim();
         }

@@ -25,6 +25,8 @@ import { MarketplaceModule } from './marketplace/marketplace.module';
 import { ScrapingModule } from './scraping/scraping.module';
 import { AIModule } from './ai/ai.module';
 import { RagModule } from './rag/rag.module';
+import { ChatModule } from './chat/chat.module';
+import { BudgetGuardModule } from './budget-guard/budget-guard.module';
 import { TeachableModule } from './teachable/teachable.module';
 
 @Module({
@@ -66,6 +68,8 @@ import { TeachableModule } from './teachable/teachable.module';
     ScrapingModule,
     AIModule,
     RagModule,
+    ChatModule,
+    BudgetGuardModule,
     TeachableModule,
   ],
   controllers: [AppController],

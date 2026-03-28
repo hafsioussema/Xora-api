@@ -379,20 +379,19 @@ export class N8nService {
         try {
             this.logger.debug(`Deploying workflow JSON for "${workflowJson.name}"`);
 
-            // 1. Create the workflow using ONLY fields n8n accepts
-            // n8n API is strict and rejects ANY additional properties
+            // STRICT WHITELIST: n8n API only accepts these exact fields
+            // Any other fields will cause: "request/body must NOT have additional properties"
             const workflowPayload: Record<string, any> = {};
             
-            // Whitelist: only include fields that n8n API accepts
-            const allowedFields = ['name', 'nodes', 'connections', 'settings', 'active', 'staticData', 'pinData', 'meta', 'input', 'inputData'];
+            const ALLOWED_FIELDS = ['name', 'nodes', 'connections', 'settings', 'staticData'];
             
-            for (const field of allowedFields) {
-                if (field in workflowJson) {
+            for (const field of ALLOWED_FIELDS) {
+                if (field in workflowJson && workflowJson[field] !== undefined) {
                     workflowPayload[field] = workflowJson[field];
                 }
             }
             
-            // Ensure minimum REQUIRED fields exist
+            // Ensure REQUIRED fields always exist
             if (!workflowPayload.name) {
                 workflowPayload.name = `Workflow-${Date.now()}`;
             }
@@ -402,12 +401,11 @@ export class N8nService {
             if (!workflowPayload.connections) {
                 workflowPayload.connections = {};
             }
-            // CRITICAL: settings is required by n8n API
             if (!workflowPayload.settings) {
                 workflowPayload.settings = {};
             }
             
-            this.logger.debug(`Final payload keys: ${Object.keys(workflowPayload).join(', ')}`);
+            this.logger.debug(`Deploying with ONLY these fields: ${Object.keys(workflowPayload).join(', ')}`);
 
             const createRes = await axios.post(
                 `${this.n8nUrl}/workflows`,

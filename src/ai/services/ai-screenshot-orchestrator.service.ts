@@ -369,26 +369,69 @@ Return ONLY the valid JSON workflow.`;
       };
     }
 
-    // Ensure all nodes have required fields
-    const nodes = (workflow.nodes || []).map((node: any) => ({
-      id: node.id || `node-${Math.random().toString(36).substr(2, 9)}`,
-      name: node.name || 'Unnamed Node',
-      type: node.type || 'n8n-nodes-base.noOp',
-      typeVersion: node.typeVersion || 1,
-      position: node.position || [0, 0],
-      parameters: node.parameters || {},
-      ...(node.credentials && { credentials: node.credentials }),
-      ...(node.webhookId && { webhookId: node.webhookId }),
-    }));
+    // Deep clone to remove any circular references or non-serializable objects
+    const deepClone = (obj: any): any => {
+      if (obj === null || typeof obj !== 'object') {
+        return obj;
+      }
+      
+      if (Array.isArray(obj)) {
+        return obj.map(item => deepClone(item));
+      }
 
-    // Validate connections
-    const connections = workflow.connections || {};
+      if (obj instanceof Date) {
+        return obj.toISOString();
+      }
+
+      if (obj instanceof Map || obj instanceof Set) {
+        return Array.from(obj);
+      }
+
+      // Plain object - recursively clone
+      const cloned: any = {};
+      for (const key in obj) {
+        if (Object.prototype.hasOwnProperty.call(obj, key)) {
+          const value = obj[key];
+          // Skip functions and undefined values
+          if (typeof value === 'function' || value === undefined) {
+            continue;
+          }
+          cloned[key] = deepClone(value);
+        }
+      }
+      return cloned;
+    };
+
+    // Ensure all nodes have required fields
+    const nodes = (workflow.nodes || []).map((node: any) => {
+      const cleanNode: any = {
+        id: node.id || `node-${Math.random().toString(36).substr(2, 9)}`,
+        name: node.name || 'Unnamed Node',
+        type: node.type || 'n8n-nodes-base.noOp',
+        typeVersion: node.typeVersion || 1,
+        position: node.position || [0, 0],
+        parameters: deepClone(node.parameters || {}),
+      };
+
+      if (node.credentials) {
+        cleanNode.credentials = deepClone(node.credentials);
+      }
+
+      if (node.webhookId) {
+        cleanNode.webhookId = node.webhookId;
+      }
+
+      return cleanNode;
+    });
+
+    // Validate connections - deep clone to remove any circular refs
+    const connections = deepClone(workflow.connections || {});
 
     return {
       name: workflow.name || 'Generated Workflow',
       nodes,
       connections,
-      settings: workflow.settings || {},
+      settings: deepClone(workflow.settings || {}),
     };
   }
 }

@@ -192,27 +192,68 @@ export class AIWorkflowController {
             const base64 = buffer.toString('base64');
 
             // Step 1: Vision Analysis (Agent 1)
+            this.logger.log('📸 Step 1: Performing vision analysis...');
             const analysis = await this.screenshotService.analyzeScreenshot(
                 base64,
                 body?.notes,
                 'screenshot',
                 file.mimetype || 'image/png',
             );
+            this.logger.log('✅ Vision analysis complete');
 
             // Step 2: Workflow Generation (Agent 2)
+            this.logger.log('🛠️ Step 2: Generating workflow...');
             const workflow = await this.screenshotService.generateWorkflowFromAnalysis(
                 analysis,
             );
+            this.logger.log('✅ Workflow generation complete');
+
+            // Step 3: Validate workflow is serializable
+            this.logger.log('🔍 Step 3: Validating workflow serialization...');
+            try {
+                JSON.stringify(workflow);
+                this.logger.log('✅ Workflow is serializable');
+            } catch (serializationError) {
+                this.logger.error(`❌ Workflow serialization failed: ${serializationError.message}`);
+                throw new HttpException(
+                    {
+                        statusCode: HttpStatus.INTERNAL_SERVER_ERROR,
+                        message: 'Workflow object serialization failed',
+                        detail: serializationError.message,
+                    },
+                    HttpStatus.INTERNAL_SERVER_ERROR,
+                );
+            }
 
             // Apply smart defaults for services
             const suggestedIntegrations = this.extractUniqueServices(analysis);
 
-            return {
+            // Step 4: Build response object
+            this.logger.log('📦 Step 4: Building response object...');
+            const response = {
                 workflow,
                 analysis,
                 correctionsMade: false,
                 suggestedIntegrations,
             };
+
+            // Validate response is serializable
+            try {
+                JSON.stringify(response);
+                this.logger.log('✅ Response object is serializable');
+            } catch (responseError) {
+                this.logger.error(`❌ Response serialization failed: ${responseError.message}`);
+                throw new HttpException(
+                    {
+                        statusCode: HttpStatus.INTERNAL_SERVER_ERROR,
+                        message: 'Response object serialization failed',
+                        detail: responseError.message,
+                    },
+                    HttpStatus.INTERNAL_SERVER_ERROR,
+                );
+            }
+
+            return response;
         } catch (error) {
             this.handleApiError(error);
         }
@@ -243,26 +284,67 @@ export class AIWorkflowController {
             const sketchBase64 = file.buffer.toString('base64');
 
             // Step 1: Vision Analysis
+            this.logger.log('🎨 Step 1: Performing sketch vision analysis...');
             const analysis = await this.screenshotService.analyzeScreenshot(
                 sketchBase64,
                 body?.notes,
                 'sketch',
                 file.mimetype || 'image/png',
             );
+            this.logger.log('✅ Sketch vision analysis complete');
 
             // Step 2: Workflow Generation
+            this.logger.log('🛠️ Step 2: Generating workflow from sketch...');
             const workflow = await this.screenshotService.generateWorkflowFromAnalysis(
                 analysis,
             );
+            this.logger.log('✅ Sketch workflow generation complete');
+
+            // Step 3: Validate workflow is serializable
+            this.logger.log('🔍 Step 3: Validating workflow serialization...');
+            try {
+                JSON.stringify(workflow);
+                this.logger.log('✅ Workflow is serializable');
+            } catch (serializationError) {
+                this.logger.error(`❌ Workflow serialization failed: ${serializationError.message}`);
+                throw new HttpException(
+                    {
+                        statusCode: HttpStatus.INTERNAL_SERVER_ERROR,
+                        message: 'Workflow object serialization failed',
+                        detail: serializationError.message,
+                    },
+                    HttpStatus.INTERNAL_SERVER_ERROR,
+                );
+            }
 
             const suggestedIntegrations = this.extractUniqueServices(analysis);
 
-            return {
+            // Step 4: Build response object
+            this.logger.log('📦 Step 4: Building response object...');
+            const response = {
                 workflow,
                 analysis,
                 correctionsMade: false,
                 suggestedIntegrations,
             };
+
+            // Validate response is serializable
+            try {
+                JSON.stringify(response);
+                this.logger.log('✅ Response object is serializable');
+            } catch (responseError) {
+                this.logger.error(`❌ Response serialization failed: ${responseError.message}`);
+                throw new HttpException(
+                    {
+                        statusCode: HttpStatus.INTERNAL_SERVER_ERROR,
+                        message: 'Response object serialization failed',
+                        detail: responseError.message,
+                    },
+                    HttpStatus.INTERNAL_SERVER_ERROR,
+                );
+            }
+
+            return response;
         } catch (error) {
             this.handleApiError(error);
         }

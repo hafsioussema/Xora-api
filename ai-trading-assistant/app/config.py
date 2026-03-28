@@ -95,9 +95,63 @@ class Settings(BaseSettings):
         default=30,
         description="Expiry horizon for RAG vector documents in days",
     )
+    rag_hybrid_vector_weight: float = Field(
+        default=0.55,
+        description="Hybrid retrieval weight for vector similarity score",
+    )
+    rag_hybrid_keyword_weight: float = Field(
+        default=0.30,
+        description="Hybrid retrieval weight for keyword/text score",
+    )
+    rag_hybrid_freshness_weight: float = Field(
+        default=0.15,
+        description="Hybrid retrieval weight for freshness score",
+    )
+    rag_reranker_enabled: bool = Field(
+        default=True,
+        description="Enable cross-encoder reranking on hybrid retrieval candidates",
+    )
+    rag_reranker_model_name: str = Field(
+        default="cross-encoder/ms-marco-MiniLM-L-6-v2",
+        description="Cross-encoder model used for reranking retrieved chunks",
+    )
+    rag_reranker_pool_size: int = Field(
+        default=24,
+        description="Max number of hybrid candidates passed to reranker",
+    )
     scheduler_rag_ingestion_enabled: bool = Field(
         default=True,
         description="Enable RAG ingestion during periodic scheduler runs",
+    )
+
+    # ── Pinecone Vector Store (P3 Migration) ──────────────────
+    rag_pinecone_api_key: str = Field(
+        default="",
+        description="Pinecone API key for authentication",
+    )
+    rag_pinecone_index_name: str = Field(
+        default="trading-assistant",
+        description="Pinecone index name for vector storage",
+    )
+    rag_pinecone_namespace: str = Field(
+        default="",
+        description="Pinecone namespace (optional, for multi-tenancy)",
+    )
+    rag_pinecone_retrieval_enabled: bool = Field(
+        default=True,
+        description="Enable Pinecone as retrieval backend (false=Chroma only)",
+    )
+    rag_pinecone_primary_ratio: int = Field(
+        default=100,
+        description="Percentage of queries routed to Pinecone (0-100) for canary rollout",
+    )
+    rag_pinecone_shadow_read_enabled: bool = Field(
+        default=True,
+        description="Enable shadow-read metrics collection (Pinecone reads alongside Chroma)",
+    )
+    rag_pinecone_shadow_read_ratio: int = Field(
+        default=100,
+        description="Percentage of queries shadow-read from Pinecone (0-100) when enabled",
     )
 
     # Authentication / Authorization

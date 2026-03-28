@@ -39,6 +39,7 @@ from app.routers import (
     chat,
     sandbox,
     strategies,
+    pinecone_management,
 )
 
 configure_logging(debug=settings.api_debug)
@@ -204,6 +205,7 @@ app.include_router(streaming.router)
 app.include_router(chat.router)
 app.include_router(sandbox.router)
 app.include_router(strategies.router)
+app.include_router(pinecone_management.router)
 
 
 @app.get("/", tags=["Root"])

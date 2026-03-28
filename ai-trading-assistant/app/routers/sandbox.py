@@ -30,6 +30,8 @@ class OrderRequest(BaseModel):
     side: str = Field(..., description="buy or sell")
     quantity: float = Field(..., gt=0)
     current_price: float | None = Field(default=None, description="Optional real-time frontend price")
+    strategy_id: str | None = Field(default=None, description="Optional originating strategy id")
+    signal_id: str | None = Field(default=None, description="Optional originating strategy signal id")
 
 
 @router.get("/account")
@@ -58,6 +60,8 @@ async def place_order(
         amount=body.quantity,
         user_id=auth_user_id,
         current_price=body.current_price,
+        strategy_id=body.strategy_id,
+        signal_id=body.signal_id,
     )
     if result.get("status") == "error":
         raise HTTPException(status_code=400, detail=result.get("message", "Order failed"))

@@ -1,6 +1,7 @@
 import logging
 from datetime import datetime, timezone
 from typing import Dict, Any, List
+from uuid import uuid4
 from motor.motor_asyncio import AsyncIOMotorDatabase
 from bson import ObjectId
 
@@ -71,7 +72,70 @@ class SandboxService:
             logger.error(f"Error fetching portfolio: {e}")
             raise
 
-    async def execute_trade(self, symbol: str, action: str, amount: float, user_id: str = "default", current_price: float = None) -> Dict[str, Any]:
+    @staticmethod
+    def _normalize_position_lots(position: Dict[str, Any], symbol: str) -> List[Dict[str, Any]]:
+        lots = position.get("lots")
+        if isinstance(lots, list) and lots:
+            normalized: List[Dict[str, Any]] = []
+            for lot in lots:
+                if not isinstance(lot, dict):
+                    continue
+                qty = float(lot.get("amount", 0) or 0)
+                entry_price = float(lot.get("entry_price", 0) or 0)
+                if qty <= 0 or entry_price <= 0:
+                    continue
+                normalized.append({
+                    "lot_id": lot.get("lot_id") or uuid4().hex[:10],
+                    "amount": qty,
+                    "entry_price": entry_price,
+                    "entry_time": lot.get("entry_time") or datetime.now(timezone.utc),
+                    "strategy_id": lot.get("strategy_id"),
+                    "signal_id": lot.get("signal_id"),
+                })
+            if normalized:
+                return normalized
+
+        amount = float(position.get("amount", 0) or 0)
+        avg_price = float(position.get("avg_price", 0) or 0)
+        if amount <= 0 or avg_price <= 0:
+            return []
+        return [{
+            "lot_id": uuid4().hex[:10],
+            "amount": amount,
+            "entry_price": avg_price,
+            "entry_time": datetime.now(timezone.utc),
+            "strategy_id": position.get("strategy_id"),
+            "signal_id": position.get("signal_id"),
+        }]
+
+    @staticmethod
+    def _build_position_payload(lots: List[Dict[str, Any]]) -> Dict[str, Any]:
+        total_amount = sum(float(lot.get("amount", 0) or 0) for lot in lots)
+        total_cost = sum((float(lot.get("amount", 0) or 0) * float(lot.get("entry_price", 0) or 0)) for lot in lots)
+        avg_price = (total_cost / total_amount) if total_amount > 0 else 0.0
+        strategy_ids = {str(lot.get("strategy_id")) for lot in lots if lot.get("strategy_id")}
+        signal_ids = {str(lot.get("signal_id")) for lot in lots if lot.get("signal_id")}
+        payload: Dict[str, Any] = {
+            "amount": total_amount,
+            "avg_price": avg_price,
+            "lots": lots,
+        }
+        if len(strategy_ids) == 1:
+            payload["strategy_id"] = next(iter(strategy_ids))
+        if len(signal_ids) == 1:
+            payload["signal_id"] = next(iter(signal_ids))
+        return payload
+
+    async def execute_trade(
+        self,
+        symbol: str,
+        action: str,
+        amount: float,
+        user_id: str = "default",
+        current_price: float = None,
+        strategy_id: str | None = None,
+        signal_id: str | None = None,
+    ) -> Dict[str, Any]:
         """Execute a buy/sell trade in sandbox."""
         action = action.lower()
         portfolio = await self.get_portfolio(user_id)
@@ -98,57 +162,115 @@ class SandboxService:
             new_balance = portfolio["usdt_balance"] - cost
             
             # Update Position (Average Entry Price logic)
-            current_pos = portfolio["positions"].get(base_currency, {"amount": 0, "avg_price": 0})
+            current_pos = portfolio["positions"].get(base_currency, {"amount": 0, "avg_price": 0, "lots": []})
             current_amt = current_pos["amount"]
-            current_avg = current_pos.get("avg_price", 0)
-            
-            new_amt = current_amt + amount
-            new_avg = ((current_amt * current_avg) + (amount * price)) / new_amt
+            now = datetime.now(timezone.utc)
+            lots = self._normalize_position_lots(current_pos, symbol)
+            lots.append({
+                "lot_id": uuid4().hex[:10],
+                "amount": amount,
+                "entry_price": price,
+                "entry_time": now,
+                "strategy_id": strategy_id,
+                "signal_id": signal_id,
+            })
+            position_payload = self._build_position_payload(lots)
+            trade_id = f"sbx_{uuid4().hex[:10]}"
             
             update = {
                 "$set": {
                     "usdt_balance": new_balance,
-                    f"positions.{base_currency}": {"amount": new_amt, "avg_price": new_avg},
-                    "updated_at": datetime.now(timezone.utc)
+                    f"positions.{base_currency}": position_payload,
+                    "updated_at": now,
                 },
                 "$push": {
                     "trades": {
+                        "trade_id": trade_id,
                         "symbol": symbol,
                         "action": "buy",
                         "amount": amount,
                         "price": price,
                         "cost": cost,
-                        "timestamp": datetime.now(timezone.utc)
+                        "timestamp": now,
+                        "strategy_id": strategy_id,
+                        "signal_id": signal_id,
                     }
                 }
             }
-            
+             
         elif action == "sell":
-            current_pos = portfolio["positions"].get(base_currency, {"amount": 0})
+            current_pos = portfolio["positions"].get(base_currency, {"amount": 0, "avg_price": 0, "lots": []})
             if current_pos["amount"] < amount:
                 return {"status": "error", "message": f"Insufficient assets: Have {current_pos['amount']} {base_currency}"}
             
             new_balance = portfolio["usdt_balance"] + cost
-            new_amt = current_pos["amount"] - amount
-            
-            # If sold all, remove key, else update
-            pos_update = {"amount": new_amt, "avg_price": current_pos.get("avg_price", 0)}
-            
+            now = datetime.now(timezone.utc)
+            lots = self._normalize_position_lots(current_pos, symbol)
+            remaining_to_sell = amount
+            remaining_lots: List[Dict[str, Any]] = []
+            strategy_allocations: Dict[str, Dict[str, Any]] = {}
+            realized_pnl = 0.0
+
+            for lot in lots:
+                lot_amount = float(lot.get("amount", 0) or 0)
+                if lot_amount <= 0:
+                    continue
+                if remaining_to_sell <= 0:
+                    remaining_lots.append(lot)
+                    continue
+                consumed = min(lot_amount, remaining_to_sell)
+                remaining = lot_amount - consumed
+                lot_pnl = (price - float(lot.get("entry_price", 0) or 0)) * consumed
+                realized_pnl += lot_pnl
+                strategy_ref = lot.get("strategy_id")
+                if strategy_ref:
+                    bucket = strategy_allocations.setdefault(str(strategy_ref), {
+                        "strategy_id": str(strategy_ref),
+                        "quantity": 0.0,
+                        "realized_pnl": 0.0,
+                        "signal_ids": [],
+                    })
+                    bucket["quantity"] += consumed
+                    bucket["realized_pnl"] += lot_pnl
+                    if lot.get("signal_id"):
+                        bucket["signal_ids"].append(str(lot.get("signal_id")))
+                if remaining > 0:
+                    next_lot = dict(lot)
+                    next_lot["amount"] = remaining
+                    remaining_lots.append(next_lot)
+                remaining_to_sell -= consumed
+
+            if remaining_to_sell > 1e-9:
+                return {"status": "error", "message": f"Position lot mismatch for {base_currency}"}
+
+            pos_update = self._build_position_payload(remaining_lots)
+            trade_id = f"sbx_{uuid4().hex[:10]}"
+             
             update = {
                 "$set": {
                     "usdt_balance": new_balance,
                     f"positions.{base_currency}": pos_update,
-                    "updated_at": datetime.now(timezone.utc)
+                    "updated_at": now,
                 },
                 "$push": {
                     "trades": {
+                        "trade_id": trade_id,
                         "symbol": symbol,
                         "action": "sell",
                         "amount": amount,
                         "price": price,
                         "revenue": cost,
-                        "pnl": (price - current_pos.get("avg_price", 0)) * amount,
-                        "timestamp": datetime.now(timezone.utc)
+                        "pnl": realized_pnl,
+                        "timestamp": now,
+                        "strategy_allocations": [
+                            {
+                                **allocation,
+                                "quantity": round(float(allocation["quantity"]), 8),
+                                "realized_pnl": round(float(allocation["realized_pnl"]), 8),
+                                "signal_ids": sorted(set(allocation["signal_ids"])),
+                            }
+                            for allocation in strategy_allocations.values()
+                        ],
                     }
                 }
             }
@@ -156,6 +278,11 @@ class SandboxService:
             return {"status": "error", "message": "Invalid action. Use 'buy' or 'sell'"}
 
         await self.collection.update_one({"user_id": user_id}, update)
+        if signal_id and trade_id:
+            await self.db["strategy_signals"].update_one(
+                {"signal_id": signal_id, "user_id": user_id},
+                {"$set": {"trade_id": trade_id}},
+            )
         
         return {
             "status": "success",
@@ -163,7 +290,8 @@ class SandboxService:
             "symbol": symbol,
             "amount": amount,
             "price": price,
-            "total_value": cost
+            "total_value": cost,
+            "trade_id": trade_id,
         }
 
     async def reset_portfolio(self, user_id: str = "default"):

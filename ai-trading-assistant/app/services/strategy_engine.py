@@ -2,13 +2,10 @@
 Strategy Engine Service
 CRUD operations + signal evaluation for user-defined trading strategies.
 """
-"""
-Strategy Engine Service
-CRUD operations + signal evaluation for user-defined trading strategies.
-"""
 import logging
 import uuid
 from datetime import datetime, timezone
+from typing import Any
 
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
@@ -26,6 +23,60 @@ class StrategyService:
         self.strategies_repo = StrategiesRepository(db)
         self.signals_repo = StrategySignalsRepository(db)
         self.market_repo = MarketDataRepository(db)
+        self.sandbox_portfolios = db["sandbox_portfolios"]
+
+    async def _get_trade_stats_map(self, user_id: str, strategy_ids: list[str]) -> dict[str, dict[str, Any]]:
+        if not strategy_ids:
+            return {}
+        pipeline = [
+            {"$match": {"user_id": user_id}},
+            {"$unwind": "$trades"},
+            {"$match": {"trades.action": "sell", "trades.strategy_allocations": {"$exists": True, "$ne": []}}},
+            {"$unwind": "$trades.strategy_allocations"},
+            {"$match": {"trades.strategy_allocations.strategy_id": {"$in": strategy_ids}}},
+            {"$group": {
+                "_id": "$trades.strategy_allocations.strategy_id",
+                "closed_trades": {"$sum": 1},
+                "win_count": {"$sum": {"$cond": [{"$gt": ["$trades.strategy_allocations.realized_pnl", 0]}, 1, 0]}},
+                "loss_count": {"$sum": {"$cond": [{"$lt": ["$trades.strategy_allocations.realized_pnl", 0]}, 1, 0]}},
+                "total_pnl": {"$sum": {"$ifNull": ["$trades.strategy_allocations.realized_pnl", 0]}},
+            }},
+        ]
+        rows = await self.sandbox_portfolios.aggregate(pipeline).to_list(length=None)
+        return {
+            str(row["_id"]): {
+                "closed_trades": int(row.get("closed_trades", 0) or 0),
+                "win_count": int(row.get("win_count", 0) or 0),
+                "loss_count": int(row.get("loss_count", 0) or 0),
+                "total_pnl": float(row.get("total_pnl", 0.0) or 0.0),
+            }
+            for row in rows
+            if row.get("_id")
+        }
+
+    async def _decorate_strategy(
+        self,
+        strategy: dict | None,
+        user_id: str,
+        trade_stats_map: dict[str, dict[str, Any]] | None = None,
+    ) -> dict | None:
+        if not strategy:
+            return None
+        signal_stats = await self.signals_repo.get_strategy_stats(strategy["strategy_id"])
+        trade_stats = (trade_stats_map or {}).get(strategy["strategy_id"], {})
+        base_stats = strategy.get("stats", {}) or {}
+        strategy["stats"] = {
+            **base_stats,
+            "total_signals": int(signal_stats.get("total_signals", base_stats.get("total_signals", 0)) or 0),
+            "confirmed_signals": int(signal_stats.get("confirmed", base_stats.get("confirmed_signals", 0)) or 0),
+            "skipped_signals": int(signal_stats.get("skipped", base_stats.get("skipped_signals", 0)) or 0),
+            "pending_signals": int(signal_stats.get("pending", 0) or 0),
+            "closed_trades": int(trade_stats.get("closed_trades", 0) or 0),
+            "win_count": int(trade_stats.get("win_count", 0) or 0),
+            "loss_count": int(trade_stats.get("loss_count", 0) or 0),
+            "total_pnl": round(float(trade_stats.get("total_pnl", 0.0) or 0.0), 2),
+        }
+        return strategy
 
     # ── CRUD ──────────────────────────────────────────────────
 
@@ -38,6 +89,7 @@ class StrategyService:
             "user_id": user_id,
             "name": data["name"],
             "symbol": data.get("symbol", "HBAR/USDT"),
+            "timeframe": data.get("timeframe", "1h"),
             "description": data.get("description", ""),
             "entry_rules": data.get("entry_rules", {}),
             "exit_rules": data.get("exit_rules", {"take_profit_pct": 5.0, "stop_loss_pct": 2.0}),
@@ -59,13 +111,25 @@ class StrategyService:
         await self.strategies_repo.create_strategy(doc)
         logger.info("Created strategy %s: %s", strategy_id, data["name"])
         doc.pop("_id", None)
-        return doc
+        return await self._decorate_strategy(doc, user_id)
 
     async def get_strategy(self, strategy_id: str, user_id: str) -> dict | None:
-        return await self.strategies_repo.get_by_id(strategy_id, user_id=user_id)
+        strategy = await self.strategies_repo.get_by_id(strategy_id, user_id=user_id)
+        trade_stats_map = await self._get_trade_stats_map(user_id, [strategy_id] if strategy else [])
+        return await self._decorate_strategy(strategy, user_id, trade_stats_map)
 
     async def list_strategies(self, user_id: str = "default", **kwargs) -> list[dict]:
-        return await self.strategies_repo.list_strategies(user_id=user_id, **kwargs)
+        strategies = await self.strategies_repo.list_strategies(user_id=user_id, **kwargs)
+        trade_stats_map = await self._get_trade_stats_map(
+            user_id,
+            [strategy["strategy_id"] for strategy in strategies if strategy.get("strategy_id")],
+        )
+        decorated: list[dict] = []
+        for strategy in strategies:
+            item = await self._decorate_strategy(strategy, user_id, trade_stats_map)
+            if item:
+                decorated.append(item)
+        return decorated
 
     async def update_strategy(self, strategy_id: str, user_id: str, updates: dict) -> dict | None:
         """Update a strategy. Cannot update an active strategy."""
@@ -78,7 +142,7 @@ class StrategyService:
         updates["updated_at"] = datetime.now(timezone.utc)
         updates["version"] = existing.get("version", 1) + 1
         await self.strategies_repo.update_strategy(strategy_id, updates, user_id=user_id)
-        return await self.strategies_repo.get_by_id(strategy_id, user_id=user_id)
+        return await self.get_strategy(strategy_id, user_id=user_id)
 
     async def enable_strategy(self, strategy_id: str, user_id: str) -> dict | None:
         return await self.update_strategy(strategy_id, user_id, {"status": "active"})
@@ -98,6 +162,7 @@ class StrategyService:
         clone_data = {
             "name": f"{original['name']} (copy)",
             "symbol": original.get("symbol", "HBAR/USDT"),
+            "timeframe": original.get("timeframe", "1h"),
             "description": original.get("description", ""),
             "entry_rules": original.get("entry_rules", {}),
             "exit_rules": original.get("exit_rules", {}),

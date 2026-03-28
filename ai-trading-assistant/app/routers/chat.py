@@ -151,10 +151,8 @@ async def chat_stream(
                 if event_type == "done":
                     final_response = event.get("response", "")
                     final_session_id = event.get("session_id", final_session_id)
-                    asyncio.ensure_future(
-                        _emit_followups_background(agent, request.message, final_response)
-                    )
-                    yield _to_ndjson({"type": "suggestions", "suggestions": []})
+                    suggestions = await _generate_follow_ups(agent, request.message, final_response)
+                    yield _to_ndjson({"type": "suggestions", "suggestions": suggestions})
                     yield _to_ndjson(
                         {
                             "type": "done",
@@ -171,16 +169,6 @@ async def chat_stream(
             yield _to_ndjson({"type": "error", "message": str(exc)})
 
     return StreamingResponse(generate(), media_type="application/x-ndjson")
-
-
-async def _emit_followups_background(agent: ChatAgentService, message: str, response_text: str):
-    """Generate follow-ups in background; does not block stream."""
-    try:
-        await _generate_follow_ups(agent, message, response_text)
-    except Exception:
-        pass
-
-
 async def _generate_follow_ups(agent: ChatAgentService, message: str, response_text: str) -> list[str]:
     """Return intent-aware hardcoded follow-ups — no LLM call needed."""
     msg = (message or "").lower()

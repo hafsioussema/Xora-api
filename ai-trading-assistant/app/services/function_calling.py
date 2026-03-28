@@ -32,32 +32,6 @@ class ToolSchema:
                 "required": ["symbol"],
             },
         },
-        "buy": {
-            "name": "buy",
-            "description": "Buy cryptocurrency in sandbox",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "symbol": {"type": "string", "enum": SUPPORTED_SYMBOLS},
-                    "amount": {"type": "number", "minimum": 0.01, "maximum": 100000},
-                    "limit_price": {"type": "number"},
-                },
-                "required": ["symbol", "amount"],
-            },
-        },
-        "sell": {
-            "name": "sell",
-            "description": "Sell cryptocurrency in sandbox",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "symbol": {"type": "string", "enum": SUPPORTED_SYMBOLS},
-                    "amount": {"type": "number", "minimum": 0.01, "maximum": 100000},
-                    "limit_price": {"type": "number"},
-                },
-                "required": ["symbol", "amount"],
-            },
-        },
         "portfolio": {
             "name": "portfolio",
             "description": "Show current sandbox holdings",

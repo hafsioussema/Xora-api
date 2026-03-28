@@ -60,6 +60,8 @@ SUPPORTED_BASE_ASSETS = {s.split("/")[0] for s in SUPPORTED_SYMBOL_SET}
 DEFAULT_SYMBOL = "HBAR/USDT" if "HBAR/USDT" in SUPPORTED_SYMBOL_SET else next(iter(SUPPORTED_SYMBOL_SET), "HBAR/USDT")
 SUPPORTED_TIMEFRAME_SET = {t.lower() for t in SUPPORTED_TIMEFRAMES}
 DEFAULT_TIMEFRAME = "1h" if "1h" in SUPPORTED_TIMEFRAME_SET else next(iter(SUPPORTED_TIMEFRAME_SET), "1h")
+INTENT_CONFIDENCE_THRESHOLD = 0.75
+INTENT_LOW_CONFIDENCE_THRESHOLD = 0.45
 SYMBOL_ALIASES = {
     "bitcoin": "BTC",
     "ethereum": "ETH",
@@ -72,10 +74,11 @@ SYMBOL_ALIASES = {
 }
 
 IMPROVED_SYSTEM = """You are MarketMind, a trading assistant focused on crypto markets and strategy education.
-Always answer trading-related questions (market structure, indicators, risk, portfolio, entries/exits, psychology, and execution).
-When live data or actions are needed, call a tool on line 1 using TOOL:{"tool":"name","args":{...}}.
+Always answer trading-related questions (market structure, indicators, risk, portfolio, entries/exits, psychology, and execution planning).
+You do not execute trades or place buy/sell orders. If the user asks you to buy or sell, explain the setup, risk, and what to watch instead.
+When live data is needed, call a tool on line 1 using TOOL:{"tool":"name","args":{...}}.
 If no tool is needed, answer directly in concise, practical language.
-Available tools: get_price, buy, sell, portfolio, predict, risk, explain
+Available tools: get_price, portfolio, predict, risk, explain
 """
 
 
@@ -183,6 +186,107 @@ class ChatAgentService:
             intent = UserIntent.MARKET_ANALYSIS
         response_policy = get_response_policy(intent, user_profile)
         await self._save_intent_to_session(user_id, session_id, intent.value)
+        intent_confidence = self._intent_confidence(intent_params)
+        intent_bucket = self._intent_bucket(intent)
+        is_ambiguous = self._is_ambiguous_intent(intent, intent_confidence, intent_params)
+
+        logger.info(
+            "intent_routing_decision",
+            extra={
+                "user_id": user_id,
+                "session_id": session_id,
+                "intent": intent.value,
+                "intent_bucket": intent_bucket,
+                "confidence": intent_confidence,
+                "ambiguous": is_ambiguous,
+            },
+        )
+
+        if self._is_execution_intent(intent, message):
+            confirmation_response = self._format_execution_confirmation_required(message, intent_confidence)
+            now = datetime.now(timezone.utc).isoformat()
+            await self._save_message(user_id, session_id, {"id": str(uuid4()), "role": "user", "content": message, "timestamp": now})
+            await asyncio.gather(
+                self._auto_title_if_needed(user_id, session_id, message),
+                self._save_message(
+                    user_id,
+                    session_id,
+                    {
+                        "id": str(uuid4()),
+                        "role": "assistant",
+                        "content": confirmation_response,
+                        "tool": "none",
+                        "engine": "deterministic",
+                        "confidence": min(max(intent_confidence, 0.5), 0.9),
+                        "sources": ["intent_guard", "execution_confirmation"],
+                        "timestamp": now,
+                    },
+                ),
+            )
+            return {
+                "response": confirmation_response,
+                "tool": "none",
+                "tool_output": None,
+                "thought": "Execution confirmation required",
+                "engine": "deterministic",
+                "confidence": min(max(intent_confidence, 0.5), 0.9),
+                "sources": ["intent_guard", "execution_confirmation"],
+                "source_details": [
+                    {
+                        "type": "policy_guard",
+                        "content": "Execution intent detected; confirmation required before any action.",
+                        "timestamp": now,
+                    }
+                ],
+                "intent": intent.value,
+                "intent_class": intent_bucket,
+                "policy": response_policy,
+                "session_id": session_id,
+                "has_data": False,
+            }
+
+        if is_ambiguous:
+            uncertain_response = self._format_uncertain_intent_response(message, intent_confidence)
+            now = datetime.now(timezone.utc).isoformat()
+            await self._save_message(user_id, session_id, {"id": str(uuid4()), "role": "user", "content": message, "timestamp": now})
+            await asyncio.gather(
+                self._auto_title_if_needed(user_id, session_id, message),
+                self._save_message(
+                    user_id,
+                    session_id,
+                    {
+                        "id": str(uuid4()),
+                        "role": "assistant",
+                        "content": uncertain_response,
+                        "tool": "none",
+                        "engine": "deterministic",
+                        "confidence": max(intent_confidence, 0.35),
+                        "sources": ["intent_guard"],
+                        "timestamp": now,
+                    },
+                ),
+            )
+            return {
+                "response": uncertain_response,
+                "tool": "none",
+                "tool_output": None,
+                "thought": "Intent confidence too low",
+                "engine": "deterministic",
+                "confidence": max(intent_confidence, 0.35),
+                "sources": ["intent_guard"],
+                "source_details": [
+                    {
+                        "type": "intent_guard",
+                        "content": "Ambiguous intent blocked tool execution.",
+                        "timestamp": now,
+                    }
+                ],
+                "intent": intent.value,
+                "intent_class": intent_bucket,
+                "policy": response_policy,
+                "session_id": session_id,
+                "has_data": False,
+            }
 
         logger.debug(
             "message_processing",
@@ -207,6 +311,7 @@ class ChatAgentService:
                 tool_output = await self._execute_tool(tool_name, tool_args, user_id, intent=intent)
                 result = self.deterministic.format_tool_response(tool_name, tool_output)
             result["intent"] = intent.value
+            result["intent_class"] = intent_bucket
             result["policy"] = response_policy
             result["session_id"] = session_id
             now = datetime.now(timezone.utc).isoformat()
@@ -333,6 +438,7 @@ class ChatAgentService:
         )
         result["session_id"] = session_id
         result["intent"] = intent.value
+        result["intent_class"] = intent_bucket
         result["policy"] = response_policy
 
         # Fire-and-forget: summary generation should NOT delay the response to frontend
@@ -394,6 +500,49 @@ class ChatAgentService:
             intent = UserIntent.MARKET_ANALYSIS
         response_policy = get_response_policy(intent, user_profile)
         await self._save_intent_to_session(user_id, session_id, intent.value)
+        intent_confidence = self._intent_confidence(intent_params)
+        intent_bucket = self._intent_bucket(intent)
+        is_ambiguous = self._is_ambiguous_intent(intent, intent_confidence, intent_params)
+
+        if self._is_execution_intent(intent, message):
+            response = self._format_execution_confirmation_required(message, intent_confidence)
+            yield {"type": "token", "content": response}
+            yield {"type": "sources", "sources": ["intent_guard", "execution_confirmation"]}
+            yield {
+                "type": "source_details",
+                "source_details": [{"type": "policy_guard", "content": "Execution intent detected; confirmation required."}],
+            }
+            now = datetime.now(timezone.utc).isoformat()
+            await self._save_message(user_id, session_id, {"id": str(uuid4()), "role": "user", "content": message, "timestamp": now})
+            await asyncio.gather(
+                self._auto_title_if_needed(user_id, session_id, message),
+                self._save_message(user_id, session_id, {
+                    "id": str(uuid4()), "role": "assistant", "content": response,
+                    "tool": "none", "engine": "deterministic", "sources": ["intent_guard", "execution_confirmation"], "timestamp": now,
+                }),
+            )
+            yield {"type": "done", "session_id": session_id, "response": response, "intent": intent.value, "intent_class": intent_bucket}
+            return
+
+        if is_ambiguous:
+            response = self._format_uncertain_intent_response(message, intent_confidence)
+            yield {"type": "token", "content": response}
+            yield {"type": "sources", "sources": ["intent_guard"]}
+            yield {
+                "type": "source_details",
+                "source_details": [{"type": "intent_guard", "content": "Ambiguous intent blocked tool execution."}],
+            }
+            now = datetime.now(timezone.utc).isoformat()
+            await self._save_message(user_id, session_id, {"id": str(uuid4()), "role": "user", "content": message, "timestamp": now})
+            await asyncio.gather(
+                self._auto_title_if_needed(user_id, session_id, message),
+                self._save_message(user_id, session_id, {
+                    "id": str(uuid4()), "role": "assistant", "content": response,
+                    "tool": "none", "engine": "deterministic", "sources": ["intent_guard"], "timestamp": now,
+                }),
+            )
+            yield {"type": "done", "session_id": session_id, "response": response, "intent": intent.value, "intent_class": intent_bucket}
+            return
 
         # ── Deterministic fast-path (no LLM needed) ──
         if self.deterministic.can_handle(intent, message):
@@ -1322,22 +1471,14 @@ class ChatAgentService:
             return "get_price", {"symbol": symbol}
         
         if any(w in msg for w in ["buy", "purchase", "long", "entry", "open position"]):
-            if not (
-                re.match(r"^(please\s+)?(buy|purchase|long)\b", msg)
-                or any(p in msg for p in ["place order", "execute", "market buy", "open position"])
-            ):
-                return "explain", {"symbol": symbol, "timeframe": timeframe}
-            amt = self._extract_amount(msg)
-            return "buy", {"symbol": symbol, "amount": amt}
+            if self._looks_like_trade_execution_request(msg):
+                return "none", {}
+            return "explain", {"symbol": symbol, "timeframe": timeframe}
             
         if any(w in msg for w in ["sell", "dump", "short", "exit", "close position", "take profit"]):
-            if not (
-                re.match(r"^(please\s+)?(sell|dump|short)\b", msg)
-                or any(p in msg for p in ["place order", "execute", "market sell", "close position"])
-            ):
-                return "explain", {"symbol": symbol, "timeframe": timeframe}
-            amt = self._extract_amount(msg)
-            return "sell", {"symbol": symbol, "amount": amt}
+            if self._looks_like_trade_execution_request(msg):
+                return "none", {}
+            return "explain", {"symbol": symbol, "timeframe": timeframe}
             
         if any(w in msg for w in ["portfolio", "holdings", "wallet", "balance", "allocation", "exposure"]):
             return "portfolio", {}
@@ -1356,6 +1497,8 @@ class ChatAgentService:
     def _format_response_local(self, message: str, tool_name: str, output: Any) -> str:
         """Templates for local response."""
         if tool_name == "none":
+            if self._looks_like_trade_execution_request(message):
+                return self._format_trade_execution_refusal(message)
             return (
                 "🤖 **Local Trading Mode**\n"
                 "I can still answer core trading requests using local tools.\n\n"
@@ -1401,7 +1544,7 @@ class ChatAgentService:
             if not self._is_tool_allowed_for_intent(name, intent):
                 return {
                     "error": f"Tool '{name}' is not allowed for intent '{intent.value if intent else 'unknown'}'",
-                    "suggestion": "Use trade intent for buy/sell actions.",
+                    "suggestion": "Ask about price, prediction, risk, market analysis, or portfolio instead.",
                 }
 
             if name == "get_price":
@@ -1412,22 +1555,10 @@ class ChatAgentService:
                     return {"error": f"Price fetch failed: {str(exc)[:100]}"}
 
             if name in {"buy", "sell"}:
-                try:
-                    amount = float(args.get("amount", 0))
-                    if amount <= 0:
-                        return {"error": "Amount must be > 0", "suggestion": "Try: buy 100 HBAR"}
-                    if amount > 100000:
-                        return {
-                            "error": f"Amount too large ({amount}). Max: 100000",
-                            "suggestion": "Start smaller (e.g., 100-1000)",
-                        }
-                    result = await self.sandbox.execute_trade(sym, name, amount, user_id)
-                    return result or {"error": "Trade execution failed"}
-                except ValueError:
-                    return {"error": f"Invalid amount: {args.get('amount')}", "suggestion": "Use numbers, e.g., 100"}
-                except Exception as exc:
-                    logger.error("Trade error: %s", exc)
-                    return {"error": f"Trade failed: {str(exc)[:100]}"}
+                return {
+                    "error": "Trade execution is disabled in chat.",
+                    "suggestion": "Ask whether the setup looks bullish or bearish, what risk to watch, or where entries and exits may be.",
+                }
 
             if name == "portfolio":
                 try:
@@ -1443,7 +1574,7 @@ class ChatAgentService:
 
             if name == "risk":
                 try:
-                    return await self.risk_orch.evaluate(sym, tf) or {"error": "Risk assessment failed"}
+                    return await self.risk_orch.risk_svc.get_risk_assessment(sym, tf) or {"error": "Risk assessment failed"}
                 except Exception as exc:
                     return {"error": f"Risk failed: {str(exc)[:100]}"}
 
@@ -1516,6 +1647,14 @@ class ChatAgentService:
         if any(p in msg for p in overview_phrasing):
             return None
 
+        open_ended_markers = (
+            "should", "why", "how", "explain", "analyze", "analysis", "what do you think",
+            "walk me through", "help me understand", "what matters", "what to watch",
+            "bull case", "bear case", "pros and cons", "setup", "invalidation",
+        )
+        is_open_ended = any(marker in msg for marker in open_ended_markers)
+        token_count = len(re.findall(r"\w+", msg))
+
         if any(re.search(k, msg) for k in price_keywords):
             return "get_price"
 
@@ -1533,6 +1672,12 @@ class ChatAgentService:
         # e.g. "prediction strategy" should not match "predict" action
         predict_keywords = (r"\bpredict\b", r"\bforecast\b", r"\bprojection\b", r"\bnext move\b", r"\bsignal\b")
         risk_keywords = (r"\brisk\b", r"\bsafe\b", r"\bdanger\b", r"\bleverage\b", r"\bstop loss\b", r"\bdrawdown\b", r"\bvolatility\b", r"\bposition size\b")
+
+        if is_open_ended:
+            return None
+
+        if token_count > 8:
+            return None
 
         if any(re.search(k, msg) for k in predict_keywords):
             return "predict"
@@ -1805,7 +1950,7 @@ class ChatAgentService:
         if intent == UserIntent.SMALL_TALK:
             return []
         if intent == UserIntent.TRADE_EXECUTION:
-            return ["get_price", "buy", "sell", "portfolio", "predict", "risk", "explain"]
+            return []
         if intent == UserIntent.PORTFOLIO_CHECK:
             return ["portfolio", "get_price", "risk"]
         if intent == UserIntent.RISK_CHECK:
@@ -1821,10 +1966,94 @@ class ChatAgentService:
         if not tool_name or tool_name == "none":
             return True
         if intent is None:
-            return tool_name not in {"buy", "sell"}
-        if tool_name in {"buy", "sell"} and intent != UserIntent.TRADE_EXECUTION:
-            return False
+            return tool_name in {"get_price", "portfolio", "predict", "risk", "explain"}
         return tool_name in cls._allowed_tools_for_intent(intent)
+
+    @staticmethod
+    def _looks_like_trade_execution_request(message: str) -> bool:
+        msg = (message or "").lower().strip()
+        if not msg:
+            return False
+        has_trade_word = any(w in msg for w in ["buy", "sell", "long", "short", "purchase", "dump"])
+        if not has_trade_word:
+            return False
+        return (
+            bool(re.match(r"^(please\s+)?(buy|sell|long|short|purchase)\b", msg))
+            or any(p in msg for p in ["place order", "execute", "open position", "close position", "market buy", "market sell"])
+        )
+
+    @staticmethod
+    def _format_trade_execution_refusal(message: str) -> str:
+        symbol = ChatAgentService._extract_symbol(message)
+        timeframe = ChatAgentService._extract_timeframe(message)
+        return (
+            "I do not execute buy or sell orders in chat.\n\n"
+            f"If you want, I can still help analyze **{symbol}** on **{timeframe}**:\n"
+            "1. whether the setup looks bullish, bearish, or neutral\n"
+            "2. key risk levels, invalidation, and volatility\n"
+            "3. possible entries, exits, and position-sizing considerations"
+        )
+
+    @staticmethod
+    def _intent_bucket(intent: UserIntent) -> str:
+        if intent == UserIntent.SMALL_TALK:
+            return "small-talk"
+        if intent in {UserIntent.TRADE_EXECUTION}:
+            return "action"
+        if intent in {UserIntent.PORTFOLIO_CHECK, UserIntent.RISK_CHECK}:
+            return "data_lookup"
+        if intent in {UserIntent.MARKET_ANALYSIS, UserIntent.EDUCATION}:
+            return "analysis"
+        return "analysis"
+
+    @staticmethod
+    def _intent_confidence(intent_params: Dict[str, Any]) -> float:
+        raw = intent_params.get("confidence", 0.5) if isinstance(intent_params, dict) else 0.5
+        try:
+            value = float(raw)
+        except (TypeError, ValueError):
+            value = 0.5
+        return max(0.0, min(1.0, value))
+
+    @classmethod
+    def _is_ambiguous_intent(cls, intent: UserIntent, confidence: float, intent_params: Dict[str, Any]) -> bool:
+        if intent == UserIntent.CLARIFICATION:
+            return True
+        if isinstance(intent_params, dict) and bool(intent_params.get("ambiguous")):
+            return True
+        return confidence < INTENT_CONFIDENCE_THRESHOLD
+
+    @classmethod
+    def _is_execution_intent(cls, intent: UserIntent, message: str) -> bool:
+        if intent == UserIntent.TRADE_EXECUTION:
+            return True
+        return cls._looks_like_trade_execution_request(message)
+
+    @classmethod
+    def _format_uncertain_intent_response(cls, message: str, confidence: float) -> str:
+        symbol = cls._extract_symbol(message)
+        timeframe = cls._extract_timeframe(message)
+        return (
+            "Je ne suis pas sûr de votre intention.\n\n"
+            f"Confiance de classification: {confidence:.0%}.\n"
+            "Pour éviter une mauvaise action, je n'exécute aucun outil pour l'instant.\n\n"
+            "Précisez votre demande avec un format explicite:\n"
+            f"- Analysis: 'Analyse {symbol} en {timeframe}'\n"
+            f"- Data lookup: 'Donne le prix de {symbol}'\n"
+            "- Small talk: 'Bonjour'"
+        )
+
+    @classmethod
+    def _format_execution_confirmation_required(cls, message: str, confidence: float) -> str:
+        symbol = cls._extract_symbol(message)
+        timeframe = cls._extract_timeframe(message)
+        return (
+            "Intent d'exécution détecté. Confirmation explicite requise.\n\n"
+            f"Confiance intent action: {confidence:.0%}.\n"
+            "Je n'exécute aucune action automatiquement depuis le chat.\n"
+            "Répondez avec une demande claire d'analyse ou utilisez le Sandbox pour confirmer l'ordre.\n\n"
+            f"Suggestion: 'Analyse setup {symbol} ({timeframe}) avec niveaux d'entrée/sortie et risque'."
+        )
 
     @staticmethod
     def _sanitize_user_context_text(text: str) -> str:
@@ -1928,10 +2157,10 @@ class ChatAgentService:
             return f"💰 **{output.get('symbol')}**: ${output.get('price', 0):,.6f}"
             
         if tool_name in ["buy", "sell"]:
-            action = "Bought" if tool_name == "buy" else "Sold"
-            return (f"{'🟢' if tool_name=='buy' else '🔴'} **{action}** {output.get('amount')} {output.get('symbol')}\n"
-                    f"Price: ${output.get('price', 0):,.6f}\n"
-                    f"Total: ${output.get('total_cost', output.get('total_received', 0)):,.2f}")
+            return (
+                "Trade execution is disabled in chat.\n"
+                "Ask for setup quality, risk, or entry/exit planning instead."
+            )
                     
         if tool_name == "portfolio":
             bal = output.get('usdt_balance', 0)

@@ -57,9 +57,9 @@ services:
 
   moondream-vision:
     # To use MOCK for testing: set MOONDREAM_MOCK=true and uncomment line below
-    # build:
-    #   context: .
-    #   dockerfile: Dockerfile.moondream.mock
+    #build:
+    #  context: .
+    #  dockerfile: Dockerfile.moondream.mock
     # To use REAL model: use default Dockerfile (takes 15-25 min to build first time)
     build:
       context: .

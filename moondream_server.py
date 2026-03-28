@@ -62,13 +62,33 @@ def _to_text(value: Any, key_hint: str = "") -> str:
 
 
 def _safe_caption(image: Image.Image) -> str:
-    result = state.model.caption(image, length="normal")
-    return _to_text(result, "caption")
+    try:
+        result = state.model.caption(image, length="normal")
+        return _to_text(result, "caption")
+    except RuntimeError as e:
+        if "Half" in str(e) or "float16" in str(e).lower():
+            logger.warning("Float16 not supported on CPU, converting model to float32")
+            # Force conversion to float32 if on CPU
+            if state.device == "cpu":
+                state.model = state.model.float()
+            result = state.model.caption(image, length="normal")
+            return _to_text(result, "caption")
+        raise
 
 
 def _safe_query(image: Image.Image, question: str) -> str:
-    result = state.model.query(image, question)
-    return _to_text(result, "answer")
+    try:
+        result = state.model.query(image, question)
+        return _to_text(result, "answer")
+    except RuntimeError as e:
+        if "Half" in str(e) or "float16" in str(e).lower():
+            logger.warning("Float16 not supported on CPU, converting model to float32")
+            # Force conversion to float32 if on CPU
+            if state.device == "cpu":
+                state.model = state.model.float()
+            result = state.model.query(image, question)
+            return _to_text(result, "answer")
+        raise
 
 
 def _read_image(contents: bytes) -> Image.Image:
@@ -90,14 +110,16 @@ def _load_model_blocking() -> None:
     revision = os.getenv("MOONDREAM_REVISION", "2025-04-14")
 
     device = "cuda" if torch.cuda.is_available() else "cpu"
+    # Always use float32 for CPU to avoid "addmm_impl_cpu_" errors
     dtype = torch.float16 if device == "cuda" else torch.float32
 
     try:
         logger.info(
-            "Loading real Moondream model in background: model_id=%s revision=%s device=%s",
+            "Loading real Moondream model in background: model_id=%s revision=%s device=%s dtype=%s",
             model_id,
             revision,
             device,
+            dtype,
         )
 
         state.model = AutoModelForCausalLM.from_pretrained(
@@ -107,6 +129,9 @@ def _load_model_blocking() -> None:
             torch_dtype=dtype,
         )
         state.model.to(device)
+        # Explicitly ensure float32 if on CPU
+        if device == "cpu":
+            state.model = state.model.float()
         state.model.eval()
 
         state.device = device

@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 import { MongooseModule } from '@nestjs/mongoose';
 import { ConfigModule, ConfigService } from '@nestjs/config';
+import { BullModule } from '@nestjs/bullmq';
 import { AppController } from './app.controller';
 import { AppService } from './app.service';
 import { AuthModule } from './auth/auth.module';
@@ -26,6 +27,7 @@ import { AIModule } from './ai/ai.module';
 import { RagModule } from './rag/rag.module';
 import { ChatModule } from './chat/chat.module';
 import { BudgetGuardModule } from './budget-guard/budget-guard.module';
+import { TeachableModule } from './teachable/teachable.module';
 
 @Module({
   imports: [
@@ -36,6 +38,16 @@ import { BudgetGuardModule } from './budget-guard/budget-guard.module';
       imports: [ConfigModule],
       useFactory: async (configService: ConfigService) => ({
         uri: configService.get<string>('MONGODB_URI'),
+      }),
+      inject: [ConfigService],
+    }),
+    BullModule.forRootAsync({
+      imports: [ConfigModule],
+      useFactory: async (configService: ConfigService) => ({
+        connection: {
+          host: configService.get<string>('REDIS_HOST') || 'localhost',
+          port: configService.get<string>('REDIS_PORT') ? parseInt(configService.get<string>('REDIS_PORT') as string, 10) : 6379,
+        },
       }),
       inject: [ConfigService],
     }),
@@ -58,6 +70,7 @@ import { BudgetGuardModule } from './budget-guard/budget-guard.module';
     RagModule,
     ChatModule,
     BudgetGuardModule,
+    TeachableModule,
   ],
   controllers: [AppController],
   providers: [AppService],

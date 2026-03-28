@@ -74,22 +74,25 @@ export class VisionAnalysisOrchestratorService {
         timestamp: Date.now(),
       };
     } catch (geminiError) {
-      // Log full error details for debugging
+      // Log full error details for debugging  
       this.logger.debug(
-        `[GEMINI] Error details: ${JSON.stringify({
-          message: geminiError?.message,
-          status: geminiError?.status,
-          response: geminiError?.response?.status,
-          toString: geminiError?.toString?.(),
-        })}`,
+        `[GEMINI] Error caught. Type: ${typeof geminiError}, Keys: ${Object.keys(geminiError || {}).join(', ')}`,
+      );
+      this.logger.debug(
+        `[GEMINI] Full error: ${JSON.stringify(geminiError, null, 2)}`,
       );
 
+      // Detect quota/429 errors with multiple fallback checks
+      const errorStr = `${geminiError?.message} ${geminiError?.toString?.() || ''}`.toLowerCase();
       const isQuotaError = 
-        geminiError.message?.includes('429') ||
-        geminiError.message?.includes('quota') ||
-        geminiError.message?.includes('Too Many Requests') ||
-        geminiError.status === 429 ||
-        geminiError.response?.status === 429;
+        geminiError?.message?.includes('429') ||
+        geminiError?.message?.includes('quota') ||
+        geminiError?.message?.includes('Too Many Requests') ||
+        geminiError?.status === 429 ||
+        geminiError?.response?.status === 429 ||
+        errorStr.includes('429') ||
+        errorStr.includes('quota') ||
+        errorStr.includes('too many requests');
 
       if (isQuotaError) {
         this.logger.warn(
@@ -97,7 +100,7 @@ export class VisionAnalysisOrchestratorService {
         );
       } else {
         this.logger.warn(
-          `⚠️ [GEMINI] Error: ${geminiError.message} - attempting fallback`,
+          `⚠️ [GEMINI] Error: ${geminiError?.message || geminiError?.toString?.() || 'Unknown'} - attempting fallback`,
         );
       }
     }
@@ -189,17 +192,23 @@ export class VisionAnalysisOrchestratorService {
     try {
       this.logger.debug(`📤 Sending to Moondream (${this.moondreamEndpoint})`);
 
-      // Convert base64 to buffer for multipart upload
+      // Convert base64 to buffer for upload
       const buffer = Buffer.from(imageBase64, 'base64');
 
-      // Call Moondream analyze-workflow endpoint
+      // Create FormData for multipart upload
+      const FormData = require('form-data');
+      const form = new FormData();
+      form.append('file', buffer, {
+        filename: `${sourceType}.png`,
+        contentType: mimeType,
+      });
+
+      // Call Moondream analyze-workflow endpoint with FormData
       const response = await axios.post(
         `${this.moondreamEndpoint}/analyze-workflow`,
-        buffer,
+        form,
         {
-          headers: {
-            'Content-Type': mimeType,
-          },
+          headers: form.getHeaders(),
           timeout,
         },
       );
@@ -227,6 +236,7 @@ export class VisionAnalysisOrchestratorService {
 
   /**
    * Map Moondream response format to WorkflowStructureAnalysis
+   * Handles both real Moondream and mock server response formats
    */
   private mapMoondreamResponse(
     moondreamData: any,
@@ -235,8 +245,34 @@ export class VisionAnalysisOrchestratorService {
   ): WorkflowStructureAnalysis {
     try {
       const analysis = moondreamData.analysis || {};
+      this.logger.debug(
+        `Mapping Moondream response. Analysis keys: ${Object.keys(analysis).join(', ')}`,
+      );
 
-      // Extract summary and workflow steps
+      // Handle mock server response format (with pre-structured steps array)
+      if (Array.isArray(analysis.steps)) {
+        this.logger.debug('Detected mock/structured response format (steps array)');
+        const detectedSteps = analysis.steps.map((step: any, index: number) => ({
+          id: `step_${index + 1}`,
+          order: index + 1,
+          description: step.description || 'Unknown step',
+          suggestedNodeType: step.nodeType || 'generic',
+          confidence: step.confidence || 'medium',
+          detectedServices: step.services || [],
+          ambiguities: [],
+        }));
+
+        return {
+          detectedSteps,
+          overallStructureConfidence: analysis.overallStructureConfidence || 'unclear',
+          qualityIssues: [],
+          rawDescription: `Workflow with ${detectedSteps.length} steps`,
+          sourceType,
+        };
+      }
+
+      // Handle real Moondream response format (with text fields)
+      this.logger.debug('Detected text response format');
       const summary = analysis.summary || 'Workflow analysis by Moondream';
       const stepsText = analysis.workflow_steps || '';
       const connectionsText = analysis.connections || '';
@@ -261,6 +297,7 @@ export class VisionAnalysisOrchestratorService {
       throw error;
     }
   }
+
 
   /**
    * Parse workflow steps from Moondream text response

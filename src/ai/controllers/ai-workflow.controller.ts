@@ -227,12 +227,20 @@ export class AIWorkflowController {
             );
             this.logger.log(`✅ Vision analysis complete (tier: ${tier})`);
 
-            // Step 2: Workflow Generation
+            // Step 2: Workflow Generation with fallback
             this.logger.log('🛠️ Step 2: Generating workflow...');
-            const workflow = await this.screenshotService.generateWorkflowFromAnalysis(
-                analysis,
-            );
-            this.logger.log('✅ Workflow generation complete');
+            let workflow;
+            try {
+                workflow = await this.screenshotService.generateWorkflowFromAnalysis(
+                    analysis,
+                );
+                this.logger.log('✅ Workflow generation complete');
+            } catch (workflowGenError) {
+                this.logger.warn(`⚠️ Workflow generation failed, using simplified workflow: ${workflowGenError.message}`);
+                // Fallback: Create a minimal valid n8n workflow from the analysis
+                workflow = this.createSimplifiedWorkflow(analysis);
+                this.logger.log('✅ Simplified workflow created');
+            }
 
             // Step 3: Validate workflow is serializable
             this.logger.log('🔍 Step 3: Validating workflow serialization...');
@@ -456,6 +464,40 @@ export class AIWorkflowController {
             this.logger.error(`Workflow application failed: ${error.message}`);
             throw error;
         }
+    }
+
+    /**
+     * Private: Create a simplified n8n workflow when Gemini generation fails
+     * Fallback mode for when AI quota is exhausted
+     */
+    private createSimplifiedWorkflow(analysis: WorkflowStructureAnalysis): any {
+        const nodes = analysis.detectedSteps.map((step, idx) => ({
+            id: `node_${idx}`,
+            name: `Step ${idx + 1}: ${step.description.substring(0, 50)}`,
+            type: step.suggestedNodeType || 'n8n-nodes-base.httpRequest',
+            position: [idx * 300, 100],
+            parameters: {},
+        }));
+
+        const connections = {};
+        for (let i = 0; i < nodes.length - 1; i++) {
+            connections[`node_${i}`] = {
+                main: [[{ node: `node_${i + 1}`, type: 'main', index: 0 }]],
+            };
+        }
+
+        return {
+            nodes,
+            connections,
+            active: true,
+            nodeTypes: {},
+            settings: {},
+            meta: {
+                instanceId: 'simplified',
+                description: `Simplified workflow (${analysis.detectedSteps.length} steps)`,
+                generatedWithFallback: true,
+            },
+        };
     }
 
     /**

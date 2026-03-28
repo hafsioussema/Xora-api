@@ -55,6 +55,39 @@ services:
     networks:
       - n8n_network
 
+  moondream-vision:
+    build:
+      context: .
+      dockerfile: Dockerfile.moondream
+    ports:
+      - "8001:8001"
+    environment:
+      - HF_HOME=/models
+      - PYTORCH_ENABLE_MPS_FALLBACK=1
+      - MOONDREAM_MODEL_SIZE=2b
+      - HOST=0.0.0.0
+      - PORT=8001
+    volumes:
+      - moondream_models:/models
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8001/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 120s
+    networks:
+      - n8n_network
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    # Allocate sufficient resources for model inference
+    deploy:
+      resources:
+        limits:
+          memory: 6G
+        reservations:
+          memory: 4G
+
 # ✅ FIX 3: Définir network explicitement
 networks:
   n8n_network:
@@ -62,3 +95,4 @@ networks:
 
 volumes:
   n8n_data:
+  moondream_models:

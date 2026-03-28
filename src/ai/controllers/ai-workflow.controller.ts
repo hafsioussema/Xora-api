@@ -1,9 +1,10 @@
-import { Controller, Post, Body, UseGuards, Logger, UploadedFile, UseInterceptors, BadRequestException, Request, HttpException, HttpStatus } from '@nestjs/common';
+import { Controller, Post, Body, UseGuards, Logger, UploadedFile, UseInterceptors, BadRequestException, Request, HttpException, HttpStatus, Get } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { JwtAuthGuard } from '../../auth/guards/jwt-auth.guard';
 import { RAGWorkflowGeneratorService } from '../services/rag-workflow-generator.service';
 import { GenerateWorkflowDto, GenerateWorkflowResponseDto } from '../dto/generate-workflow.dto';
 import { AIScreenshotOrchestratorService } from '../services/ai-screenshot-orchestrator.service';
+import { VisionAnalysisOrchestratorService } from '../services/vision-analysis-orchestrator.service';
 import {
   ScreenshotUploadDto,
   WorkflowStructureAnalysis,
@@ -18,6 +19,10 @@ import { WorkflowsService } from '../../workflows/workflows.service';
 
 /**
  * Controller for AI-powered workflow generation
+ * Features 3-tier vision analysis fallback:
+ * Tier 1: Gemini 2.5 Flash (premium quality)
+ * Tier 2: Moondream 2B Docker (free, unlimited)
+ * Tier 3: Basic degraded mode
  */
 @ApiTags('AI Workflows')
 @ApiBearerAuth()
@@ -28,6 +33,7 @@ export class AIWorkflowController {
     constructor(
         private ragService: RAGWorkflowGeneratorService,
         private screenshotService: AIScreenshotOrchestratorService,
+        private visionOrchestrator: VisionAnalysisOrchestratorService,
         private workflowsService: WorkflowsService,
     ) { }
 
@@ -44,8 +50,8 @@ export class AIWorkflowController {
             throw new HttpException(
                 {
                     statusCode: HttpStatus.TOO_MANY_REQUESTS,
-                    message: 'API quota exceeded. Please try again later.',
-                    detail: 'The Gemini API has reached its daily limit. This typically resets every 24 hours.',
+                    message: 'API quota exceeded. Using Moondream fallback...',
+                    detail: 'The Gemini API has reached its daily limit. Falling back to Moondream.',
                     retryAfter: '24h',
                 },
                 HttpStatus.TOO_MANY_REQUESTS,
@@ -89,6 +95,26 @@ export class AIWorkflowController {
             },
             HttpStatus.INTERNAL_SERVER_ERROR,
         );
+    }
+
+    /**
+     * Health check: Verify vision analysis services status
+     */
+    @Get('vision/health')
+    @ApiOperation({
+        summary: 'Check vision analysis services health',
+        description: 'Checks status of Gemini and Moondream vision services',
+    })
+    async checkVisionHealth() {
+        this.logger.debug('🔍 Checking vision services health...');
+
+        const moondreamStatus = await this.visionOrchestrator.checkMoondreamHealth();
+
+        return {
+            status: 'ok',
+            moondream: moondreamStatus,
+            timestamp: new Date().toISOString(),
+        };
     }
 
 /**
@@ -168,19 +194,19 @@ export class AIWorkflowController {
 
     /**
      * Analyze screenshot to extract workflow structure
-     * AGENT 1: Vision Analysis
+     * Uses 3-tier vision fallback orchestrator
      */
     @Post('screenshot/analyze')
     @UseInterceptors(FileInterceptor('file'))
     @ApiOperation({
-        summary: 'Analyze screenshot for workflow structure',
-        description: 'Uses AI vision to extract workflow steps and structure from image',
+        summary: 'Analyze screenshot for workflow structure (with fallback)',
+        description: 'Uses 3-tier vision analysis: Gemini → Moondream → Degraded mode',
     })
     async analyzeScreenshot(
         @UploadedFile() file: Express.Multer.File,
         @Body() body?: { notes?: string },
         @Request() req?: any,
-    ): Promise<WorkflowPreviewDto> {
+    ): Promise<WorkflowPreviewDto & { analysisTier: string }> {
         if (!file) {
             throw new BadRequestException('No file provided');
         }
@@ -191,17 +217,17 @@ export class AIWorkflowController {
             const buffer = file.buffer;
             const base64 = buffer.toString('base64');
 
-            // Step 1: Vision Analysis (Agent 1)
-            this.logger.log('📸 Step 1: Performing vision analysis...');
-            const analysis = await this.screenshotService.analyzeScreenshot(
+            // Step 1: Vision Analysis with fallback orchestrator
+            this.logger.log('📸 Step 1: Performing vision analysis with fallback strategy...');
+            const { analysis, tier } = await this.visionOrchestrator.analyzeImageWithFallback(
                 base64,
-                body?.notes,
                 'screenshot',
+                body?.notes,
                 file.mimetype || 'image/png',
             );
-            this.logger.log('✅ Vision analysis complete');
+            this.logger.log(`✅ Vision analysis complete (tier: ${tier})`);
 
-            // Step 2: Workflow Generation (Agent 2)
+            // Step 2: Workflow Generation
             this.logger.log('🛠️ Step 2: Generating workflow...');
             const workflow = await this.screenshotService.generateWorkflowFromAnalysis(
                 analysis,
@@ -235,6 +261,7 @@ export class AIWorkflowController {
                 analysis,
                 correctionsMade: false,
                 suggestedIntegrations,
+                analysisTier: tier,
             };
 
             // Validate response is serializable
@@ -261,19 +288,19 @@ export class AIWorkflowController {
 
     /**
      * Analyze sketch to extract workflow structure
-     * Same as screenshot but for sketch data
+     * Uses 3-tier vision fallback orchestrator
      */
     @Post('sketch/analyze')
     @UseInterceptors(FileInterceptor('file'))
     @ApiOperation({
-        summary: 'Analyze sketch for workflow structure',
-        description: 'Uses AI to extract workflow steps from user sketch/drawing',
+        summary: 'Analyze sketch for workflow structure (with fallback)',
+        description: 'Uses 3-tier vision analysis: Gemini → Moondream → Degraded mode',
     })
     async analyzeSketch(
         @UploadedFile() file: Express.Multer.File,
         @Body() body?: { notes?: string },
         @Request() req?: any,
-    ): Promise<WorkflowPreviewDto> {
+    ): Promise<WorkflowPreviewDto & { analysisTier: string }> {
         this.logger.log('🎨 Analyzing sketch drawing...');
 
         try {
@@ -283,15 +310,15 @@ export class AIWorkflowController {
 
             const sketchBase64 = file.buffer.toString('base64');
 
-            // Step 1: Vision Analysis
-            this.logger.log('🎨 Step 1: Performing sketch vision analysis...');
-            const analysis = await this.screenshotService.analyzeScreenshot(
+            // Step 1: Vision Analysis with fallback orchestrator
+            this.logger.log('🎨 Step 1: Performing sketch vision analysis with fallback...');
+            const { analysis, tier } = await this.visionOrchestrator.analyzeImageWithFallback(
                 sketchBase64,
-                body?.notes,
                 'sketch',
+                body?.notes,
                 file.mimetype || 'image/png',
             );
-            this.logger.log('✅ Sketch vision analysis complete');
+            this.logger.log(`✅ Sketch vision analysis complete (tier: ${tier})`);
 
             // Step 2: Workflow Generation
             this.logger.log('🛠️ Step 2: Generating workflow from sketch...');
@@ -326,6 +353,7 @@ export class AIWorkflowController {
                 analysis,
                 correctionsMade: false,
                 suggestedIntegrations,
+                analysisTier: tier,
             };
 
             // Validate response is serializable

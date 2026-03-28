@@ -5,6 +5,7 @@ import {
   WorkflowStructureAnalysis,
   DetectedWorkflowStep,
 } from '../dto/screenshot-analysis.dto';
+import { AIScreenshotOrchestratorService } from './ai-screenshot-orchestrator.service';
 
 /**
  * VisionAnalysisOrchestratorService
@@ -19,7 +20,10 @@ export class VisionAnalysisOrchestratorService {
   private moondreamEndpoint: string;
   private moondreamEnabled: boolean;
 
-  constructor(private configService: ConfigService) {
+  constructor(
+    private configService: ConfigService,
+    private screenshotService: AIScreenshotOrchestratorService,
+  ) {
     this.moondreamEndpoint = this.configService.get<string>(
       'MOONDREAM_ENDPOINT',
       'http://localhost:8001',
@@ -148,10 +152,12 @@ export class VisionAnalysisOrchestratorService {
     userNotes?: string,
     mimeType = 'image/png',
   ): Promise<WorkflowStructureAnalysis> {
-    // This delegates to the existing AIScreenshotOrchestratorService
-    // We'll update the controller to call this instead
-    throw new Error(
-      'Gemini analysis should be called from AIScreenshotOrchestratorService',
+    // Delegates to the existing AIScreenshotOrchestratorService
+    return await this.screenshotService.analyzeScreenshot(
+      imageBase64,
+      userNotes,
+      sourceType,
+      mimeType,
     );
   }
 

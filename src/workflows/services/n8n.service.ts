@@ -379,29 +379,35 @@ export class N8nService {
         try {
             this.logger.debug(`Deploying workflow JSON for "${workflowJson.name}"`);
 
-            // 1. Create the workflow
-            const workflowPayload = { ...workflowJson };
+            // 1. Create the workflow using ONLY fields n8n accepts
+            // n8n API is strict and rejects ANY additional properties
+            const workflowPayload: Record<string, any> = {};
             
-            // Remove MongoDB fields
-            delete (workflowPayload as any)._id;
-            delete (workflowPayload as any).__v;
-            delete (workflowPayload as any).userId;
-            delete (workflowPayload as any).n8nWorkflowId;
-            delete (workflowPayload as any).n8nActive;
-            delete (workflowPayload as any).isActive;
-            delete (workflowPayload as any).versions;
-            delete (workflowPayload as any).currentVersionId;
+            // Whitelist: only include fields that n8n API accepts
+            const allowedFields = ['name', 'nodes', 'connections', 'settings', 'active', 'staticData', 'pinData', 'meta', 'input', 'inputData'];
             
-            // Remove readonly or problematic fields not accepted by n8n create API
-            delete (workflowPayload as any).id;
-            delete (workflowPayload as any).createdAt;
-            delete (workflowPayload as any).updatedAt;
-            delete (workflowPayload as any).triggerCount;
-            delete (workflowPayload as any).active;
-            delete (workflowPayload as any).tags;
-            delete (workflowPayload as any).staticData;
-            delete (workflowPayload as any).pinData;
-            delete (workflowPayload as any).meta;
+            for (const field of allowedFields) {
+                if (field in workflowJson) {
+                    workflowPayload[field] = workflowJson[field];
+                }
+            }
+            
+            // Ensure minimum REQUIRED fields exist
+            if (!workflowPayload.name) {
+                workflowPayload.name = `Workflow-${Date.now()}`;
+            }
+            if (!workflowPayload.nodes) {
+                workflowPayload.nodes = [];
+            }
+            if (!workflowPayload.connections) {
+                workflowPayload.connections = {};
+            }
+            // CRITICAL: settings is required by n8n API
+            if (!workflowPayload.settings) {
+                workflowPayload.settings = {};
+            }
+            
+            this.logger.debug(`Final payload keys: ${Object.keys(workflowPayload).join(', ')}`);
 
             const createRes = await axios.post(
                 `${this.n8nUrl}/workflows`,

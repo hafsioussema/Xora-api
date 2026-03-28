@@ -328,12 +328,19 @@ export class AIWorkflowController {
             );
             this.logger.log(`✅ Sketch vision analysis complete (tier: ${tier})`);
 
-            // Step 2: Workflow Generation
+            // Step 2: Workflow Generation with fallback
             this.logger.log('🛠️ Step 2: Generating workflow from sketch...');
-            const workflow = await this.screenshotService.generateWorkflowFromAnalysis(
-                analysis,
-            );
-            this.logger.log('✅ Sketch workflow generation complete');
+            let workflow;
+            try {
+                workflow = await this.screenshotService.generateWorkflowFromAnalysis(
+                    analysis,
+                );
+                this.logger.log('✅ Sketch workflow generation complete');
+            } catch (workflowGenError) {
+                this.logger.warn(`⚠️ Sketch workflow generation failed, using simplified workflow: ${workflowGenError.message}`);
+                workflow = this.createSimplifiedWorkflow(analysis);
+                this.logger.log('✅ Simplified sketch workflow created');
+            }
 
             // Step 3: Validate workflow is serializable
             this.logger.log('🔍 Step 3: Validating workflow serialization...');
@@ -434,7 +441,7 @@ export class AIWorkflowController {
         @Body() dto: ApplyScreenshotWorkflowDto,
         @Request() req?: any,
     ): Promise<ApplyScreenshotResponseDto> {
-        this.logger.log(`💾 Applying workflow: ${dto.name}`);
+        this.logger.log(`💾 Applying workflow: ${dto?.name || '[missing name]'}`);
 
         try {
             const userId = req?.user?.userId;
@@ -442,22 +449,66 @@ export class AIWorkflowController {
                 throw new BadRequestException('User not authenticated');
             }
 
-            // Create the workflow with manual trigger (can be changed later in editor)
+            if (!dto?.name || !dto.name.trim()) {
+                throw new BadRequestException('Workflow name is required');
+            }
+
+            if (!dto?.analysis || !Array.isArray(dto.analysis.detectedSteps)) {
+                throw new BadRequestException('Valid analysis payload is required');
+            }
+
+            const sourceType = dto?.analysis?.sourceType || 'screenshot';
+            let workflowToPersist = dto.workflow;
+
+            // If frontend did not send preview workflow, generate from analysis here.
+            if (!workflowToPersist && dto.analysis) {
+                this.logger.log('🛠️ No preview workflow provided. Generating before save...');
+                try {
+                    workflowToPersist = await this.screenshotService.generateWorkflowFromAnalysis(
+                        dto.analysis,
+                        dto.corrections,
+                    );
+                    this.logger.log('✅ Workflow generated for persistence');
+                } catch (workflowGenError) {
+                    this.logger.warn(`⚠️ Workflow generation before persistence failed, using simplified workflow: ${workflowGenError.message}`);
+                    workflowToPersist = this.createSimplifiedWorkflow(dto.analysis);
+                }
+            }
+
+            // Create and persist workflow with manual trigger.
             const saved = await this.workflowsService.create(
                 {
-                    name: dto.name,
-                    description: `Generated from ${dto.analysis.sourceType}`,
+                    name: dto.name.trim(),
+                    description: `Generated from ${sourceType}`,
                     triggerType: 'manual',
+                    templateId: 'manual',
                     isActive: true,
+                    metadata: {
+                        sourceType,
+                        generatedBy: 'screenshot-or-sketch-ai',
+                        aiGeneratedWorkflow: workflowToPersist,
+                    },
                 },
                 userId,
             );
 
-            this.logger.log(`✅ Workflow created: ${saved.toString()}`);
+            const workflowId = (saved as any)?._id?.toString?.() || saved?.toString?.();
+            if (!workflowId) {
+                throw new HttpException(
+                    {
+                        statusCode: HttpStatus.INTERNAL_SERVER_ERROR,
+                        message: 'Workflow created but ID could not be resolved',
+                    },
+                    HttpStatus.INTERNAL_SERVER_ERROR,
+                );
+            }
+
+            this.logger.log(`✅ Workflow created and persisted: ${workflowId}`);
 
             return {
                 workflow: saved,
-                id: saved.toString(),
+                id: workflowId,
+                workflowId,
                 message: 'Workflow created successfully',
             };
         } catch (error) {

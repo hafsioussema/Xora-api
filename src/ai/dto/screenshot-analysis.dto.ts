@@ -3,6 +3,8 @@
  * For AI-powered workflow generation from images and diagrams
  */
 
+import { IsArray, IsNotEmpty, IsObject, IsOptional, IsString } from 'class-validator';
+
 // ==================== INPUT DTOs ====================
 
 export class ScreenshotUploadDto {
@@ -68,13 +70,25 @@ export interface WorkflowPreviewDto {
 }
 
 export class ApplyScreenshotWorkflowDto {
+  @IsString()
+  @IsNotEmpty()
   name: string;
+
+  @IsObject()
   analysis: WorkflowStructureAnalysis;
+
+  @IsOptional()
+  @IsArray()
   corrections?: StepCorrection[];
+
+  @IsOptional()
+  @IsObject()
+  workflow?: any;
 }
 
 export interface ApplyScreenshotResponseDto {
   workflow: any; // Full workflow object
   id: string;
+  workflowId?: string;
   message: string;
 }

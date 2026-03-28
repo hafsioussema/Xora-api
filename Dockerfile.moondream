@@ -11,12 +11,12 @@ RUN apt-get update && apt-get install -y \
     && rm -rf /var/lib/apt/lists/*
 
 # Install Python dependencies
+# Note: Pillow version removed to let pip resolve conflicts with moondream (needs >=10.4.0)
 RUN pip install --no-cache-dir \
     torch==2.1.2 \
     torchvision==0.16.2 \
     torchaudio==2.1.2 \
     transformers==4.36.2 \
-    Pillow==10.1.0 \
     fastapi==0.109.0 \
     uvicorn==0.27.0 \
     pydantic==2.5.3 \

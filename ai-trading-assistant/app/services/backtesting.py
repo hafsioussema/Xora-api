@@ -22,9 +22,11 @@ from app.services.backtest_metrics import (
     compute_annualized_return,
     compute_confidence_reliability,
     generate_walk_forward_splits,
-    simulate_prediction_trades,
     validate_backtest_metrics,
 )
+from app.services.backtest_engine import simulate_trades_event_driven
+from app.services.backtest_costs import CostModel
+from app.services.backtest_reliability import compute_reliability_score
 from app.services.indicators import (
     compute_rsi,
     compute_macd,
@@ -44,6 +46,7 @@ class BacktestingService:
         self.features_repo = FeaturesRepository(db)
         self.predictions_repo = PredictionsRepository(db)
         self.market_repo = MarketDataRepository(db)
+        self.cost_model = CostModel()
 
     # ── Main Backtest Runner ─────────────────────────────────
 
@@ -68,10 +71,14 @@ class BacktestingService:
         params = parameters or {}
         backtest_id = f"bt_{datetime.now(timezone.utc).strftime('%Y%m%d%H%M%S')}_{uuid.uuid4().hex[:6]}"
         now = datetime.now(timezone.utc)
+        strict = params.get("backtest_mode", "assisted") == "strict"
+        intrabar_seq = params.get("intrabar_sequence", "auto")
+        fallback_used: list[str] = []
 
         logger.info(
-            "📊 Starting backtest %s: %s on %s (%s)",
+            "📊 Starting backtest %s: %s on %s (%s) [mode=%s]",
             backtest_id, strategy_name, symbol, timeframe,
+            "strict" if strict else "assisted",
         )
 
         # Create pending record
@@ -87,6 +94,8 @@ class BacktestingService:
             "results": {},
             "trades": [],
             "equity_curve": [],
+            "backtest_mode": "strict" if strict else "assisted",
+            "fallback_used": [],
             "status": "running",
             "created_at": now,
         }
@@ -95,7 +104,8 @@ class BacktestingService:
         try:
             # Load data
             predictions, prices = await self._load_data(
-                symbol, timeframe, start_date, end_date
+                symbol, timeframe, start_date, end_date, strict=strict,
+                fallback_used=fallback_used,
             )
 
             if len(prices) < 10:
@@ -125,8 +135,22 @@ class BacktestingService:
             stop_loss = params.get("stop_loss_pct", 2.0)
             take_profit = params.get("take_profit_pct", 5.0)
             min_conf = params.get("min_confidence", 0.4)
-            slippage = params.get("slippage_bps", 0.0)
             fee_bps = params.get("fee_bps", 10.0)
+
+            # Dynamic costs: auto-compute spread/slippage if not explicitly set
+            if "slippage_bps" not in params or params.get("slippage_bps", 0.0) == 0.0:
+                vol_factor = self.cost_model.estimate_volatility_factor(prices)
+                dynamic_costs = self.cost_model.get_costs(symbol, timeframe, vol_factor, fee_bps)
+                slippage = dynamic_costs["slippage_bps"] + dynamic_costs["spread_bps"]
+                results_cost_info = dynamic_costs
+                logger.info(
+                    "  💰 Dynamic costs for %s/%s: spread=%.1f bps, slippage=%.1f bps, vol_factor=%.2f",
+                    symbol, timeframe, dynamic_costs["spread_bps"],
+                    dynamic_costs["slippage_bps"], vol_factor,
+                )
+            else:
+                slippage = params.get("slippage_bps", 0.0)
+                results_cost_info = None
 
             if walk_forward:
                 results = self._run_walk_forward(
@@ -140,20 +164,26 @@ class BacktestingService:
                     slippage_bps=slippage,
                     fee_bps=fee_bps,
                     timeframe=timeframe,
+                    intrabar_sequence=intrabar_seq,
                 )
                 # Auto-fallback: if walk-forward produced 0 trades, retry with simple mode
                 if results["metrics"].get("total_trades", 0) == 0:
-                    logger.warning("  ⚠️  Walk-forward produced 0 trades, falling back to simple mode")
-                    results = self._run_simple(
-                        predictions, prices,
-                        stop_loss_pct=stop_loss,
-                        take_profit_pct=take_profit,
-                        min_confidence=min_conf,
-                        initial_capital=initial_capital,
-                        slippage_bps=slippage,
-                        fee_bps=fee_bps,
-                        timeframe=timeframe,
-                    )
+                    if strict:
+                        logger.info("  🔒 Strict mode: walk-forward produced 0 trades, no fallback")
+                    else:
+                        logger.warning("  ⚠️  Walk-forward produced 0 trades, falling back to simple mode")
+                        fallback_used.append("walk_forward_to_simple")
+                        results = self._run_simple(
+                            predictions, prices,
+                            stop_loss_pct=stop_loss,
+                            take_profit_pct=take_profit,
+                            min_confidence=min_conf,
+                            initial_capital=initial_capital,
+                            slippage_bps=slippage,
+                            fee_bps=fee_bps,
+                            timeframe=timeframe,
+                            intrabar_sequence=intrabar_seq,
+                        )
             else:
                 results = self._run_simple(
                     predictions, prices,
@@ -164,34 +194,44 @@ class BacktestingService:
                     slippage_bps=slippage,
                     fee_bps=fee_bps,
                     timeframe=timeframe,
+                    intrabar_sequence=intrabar_seq,
                 )
 
             # Final fallback for sparse/neutral ML outputs: rebuild indicator predictions and rerun
             if results["metrics"].get("total_trades", 0) == 0 and strategy_name == "ml_prediction":
-                indicator_preds = self._build_indicator_predictions(prices, symbol, timeframe)
-                if len(indicator_preds) >= 10:
-                    logger.warning(
-                        "  ⚠️  0 trades with ML predictions; retrying with indicator-derived predictions (%d)",
-                        len(indicator_preds),
-                    )
-                    results = self._run_simple(
-                        indicator_preds,
-                        prices,
-                        stop_loss_pct=stop_loss,
-                        take_profit_pct=take_profit,
-                        min_confidence=min_conf,
-                        initial_capital=initial_capital,
-                        slippage_bps=slippage,
-                        fee_bps=fee_bps,
-                        timeframe=timeframe,
-                    )
-                    results["metrics"]["signal_source"] = "indicator_fallback"
+                if strict:
+                    logger.info("  🔒 Strict mode: 0 trades with ML predictions, no indicator fallback")
+                else:
+                    indicator_preds = self._build_indicator_predictions(prices, symbol, timeframe)
+                    if len(indicator_preds) >= 10:
+                        logger.warning(
+                            "  ⚠️  0 trades with ML predictions; retrying with indicator-derived predictions (%d)",
+                            len(indicator_preds),
+                        )
+                        fallback_used.append("indicator_prediction_fallback")
+                        results = self._run_simple(
+                            indicator_preds,
+                            prices,
+                            stop_loss_pct=stop_loss,
+                            take_profit_pct=take_profit,
+                            min_confidence=min_conf,
+                            initial_capital=initial_capital,
+                            slippage_bps=slippage,
+                            fee_bps=fee_bps,
+                            timeframe=timeframe,
+                            intrabar_sequence=intrabar_seq,
+                        )
+                        results["metrics"]["signal_source"] = "indicator_fallback"
 
             # Validate results for realism
             validation_warnings = validate_backtest_metrics(results["metrics"])
             if validation_warnings:
                 results["metrics"]["validation_warnings"] = validation_warnings
                 logger.warning("  ⚠️  Backtest validation warnings: %s", ", ".join(validation_warnings))
+
+            # Add cost info + reliability placeholder to results
+            if results_cost_info:
+                results["metrics"]["dynamic_costs"] = results_cost_info
 
             # Store completed result
             update = {
@@ -201,6 +241,8 @@ class BacktestingService:
                 "equity_curve": results["equity_curve"],
                 "data_points_used": len(prices),
                 "predictions_used": len(predictions),
+                "backtest_mode": "strict" if strict else "assisted",
+                "fallback_used": fallback_used,
                 "completed_at": datetime.now(timezone.utc),
             }
             await self.backtests_repo.update_full(backtest_id, update, user_id=user_id)
@@ -298,6 +340,7 @@ class BacktestingService:
         slippage_bps: float,
         fee_bps: float,
         timeframe: str,
+        intrabar_sequence: str = "auto",
     ) -> dict:
         """
         Walk-forward validation: slide a train/test window across time.
@@ -314,7 +357,8 @@ class BacktestingService:
             logger.warning("  ⚠️  Not enough data for walk-forward, falling back to simple")
             return self._run_simple(
                 predictions, prices,
-                stop_loss_pct, take_profit_pct, min_confidence, initial_capital, slippage_bps, fee_bps, timeframe
+                stop_loss_pct, take_profit_pct, min_confidence, initial_capital,
+                slippage_bps, fee_bps, timeframe, intrabar_sequence=intrabar_sequence,
             )
 
         all_trades = []
@@ -325,9 +369,10 @@ class BacktestingService:
             test_preds = predictions[split["test_start"]:split["test_end"]]
             test_prices = prices[split["test_start"]:split["test_end"]]
 
-            fold_trades = simulate_prediction_trades(
+            fold_trades = simulate_trades_event_driven(
                 test_preds, test_prices,
-                stop_loss_pct, take_profit_pct, min_confidence, slippage_bps, fee_bps
+                stop_loss_pct, take_profit_pct, min_confidence,
+                slippage_bps, fee_bps, intrabar_sequence=intrabar_sequence,
             )
 
             fold_metrics = compute_trade_metrics(fold_trades)
@@ -383,11 +428,13 @@ class BacktestingService:
         slippage_bps: float,
         fee_bps: float,
         timeframe: str,
+        intrabar_sequence: str = "auto",
     ) -> dict:
         """Simple full-period backtest (no walk-forward)."""
-        trades = simulate_prediction_trades(
+        trades = simulate_trades_event_driven(
             predictions, prices,
-            stop_loss_pct, take_profit_pct, min_confidence, slippage_bps, fee_bps
+            stop_loss_pct, take_profit_pct, min_confidence,
+            slippage_bps, fee_bps, intrabar_sequence=intrabar_sequence,
         )
 
         trade_metrics = compute_trade_metrics(trades)
@@ -432,8 +479,12 @@ class BacktestingService:
         timeframe: str,
         start_date: datetime | None,
         end_date: datetime | None,
+        strict: bool = False,
+        fallback_used: list[str] | None = None,
     ) -> tuple[list[dict], list[dict]]:
         """Load historical predictions and prices, sorted chronologically."""
+        if fallback_used is None:
+            fallback_used = []
         # Load price data
         prices = await self.market_repo.get_candles(
             symbol, timeframe, limit=5000
@@ -441,26 +492,33 @@ class BacktestingService:
 
         # ── Auto-fetch from Binance if insufficient data ─────
         if len(prices) < 50:
-            logger.info(
-                "  📡 Only %d candles in DB for %s/%s — auto-fetching 500 from Binance...",
-                len(prices), symbol, timeframe,
-            )
-            try:
-                from app.services.data_collector import DataCollectorService
-                collector = DataCollectorService(self.market_repo.db)
-                result = await collector.collect_market_data(
-                    symbol=symbol, timeframe=timeframe, limit=1000
-                )
+            if strict:
                 logger.info(
-                    "  ✅ Fetched %d candles from Binance",
-                    result.get("candles_upserted", 0),
+                    "  🔒 Strict mode: only %d candles in DB for %s/%s — no auto-fetch",
+                    len(prices), symbol, timeframe,
                 )
-                # Reload prices after fetch
-                prices = await self.market_repo.get_candles(
-                    symbol, timeframe, limit=5000
+            else:
+                logger.info(
+                    "  📡 Only %d candles in DB for %s/%s — auto-fetching 500 from Binance...",
+                    len(prices), symbol, timeframe,
                 )
-            except Exception as exc:
-                logger.warning("  ⚠️ Auto-fetch from Binance failed: %s", exc)
+                try:
+                    from app.services.data_collector import DataCollectorService
+                    collector = DataCollectorService(self.market_repo.db)
+                    result = await collector.collect_market_data(
+                        symbol=symbol, timeframe=timeframe, limit=1000
+                    )
+                    logger.info(
+                        "  ✅ Fetched %d candles from Binance",
+                        result.get("candles_upserted", 0),
+                    )
+                    fallback_used.append("auto_fetch_binance")
+                    # Reload prices after fetch
+                    prices = await self.market_repo.get_candles(
+                        symbol, timeframe, limit=5000
+                    )
+                except Exception as exc:
+                    logger.warning("  ⚠️ Auto-fetch from Binance failed: %s", exc)
 
         prices = list(reversed(prices))  # oldest first
         prices = sorted(prices, key=lambda p: p.get("timestamp") or datetime.min.replace(tzinfo=timezone.utc))
@@ -482,11 +540,18 @@ class BacktestingService:
 
         # Fallback: generate indicator-based predictions if none exist
         if len(preds) < 10 and prices:
-            logger.info(
-                "  ℹ️  Using indicator fallback for backtest (predictions=%d, prices=%d)",
-                len(preds), len(prices),
-            )
-            preds = self._build_indicator_predictions(prices, symbol, timeframe)
+            if strict:
+                logger.info(
+                    "  🔒 Strict mode: only %d predictions available, no indicator fallback",
+                    len(preds),
+                )
+            else:
+                logger.info(
+                    "  ℹ️  Using indicator fallback for backtest (predictions=%d, prices=%d)",
+                    len(preds), len(prices),
+                )
+                fallback_used.append("indicator_prediction_in_load_data")
+                preds = self._build_indicator_predictions(prices, symbol, timeframe)
 
         logger.info(
             "  📋 Loaded %d predictions, %d price bars for %s",
@@ -621,6 +686,276 @@ class BacktestingService:
 
     async def delete_all_backtests(self, user_id: str) -> int:
         return await self.backtests_repo.delete_all(user_id=user_id)
+
+    # ── OOS Report ───────────────────────────────────────────
+
+    async def run_oos_report(
+        self,
+        user_id: str,
+        symbol: str = "HBAR/USDT",
+        timeframe: str = "1h",
+        start_date: datetime | None = None,
+        end_date: datetime | None = None,
+        oos_ratio: float = 0.3,
+        parameters: dict | None = None,
+    ) -> dict:
+        """
+        Run in-sample / out-of-sample split analysis.
+
+        Splits data into IS and OOS portions, runs backtest on each,
+        and computes robustness delta.
+        """
+        params = parameters or {}
+        predictions, prices = await self._load_data(
+            symbol, timeframe, start_date, end_date,
+        )
+
+        if len(prices) < 20 or len(predictions) < 20:
+            return {"error": f"Insufficient data: {len(prices)} candles, {len(predictions)} predictions"}
+
+        # Split
+        split_idx = int(len(prices) * (1 - oos_ratio))
+        is_prices = prices[:split_idx]
+        oos_prices = prices[split_idx:]
+        is_preds = predictions[:split_idx]
+        oos_preds = predictions[split_idx:]
+
+        sl = params.get("stop_loss_pct", 2.0)
+        tp = params.get("take_profit_pct", 5.0)
+        min_conf = params.get("min_confidence", 0.4)
+        fee_bps = params.get("fee_bps", 10.0)
+        intrabar_seq = params.get("intrabar_sequence", "auto")
+
+        # Dynamic costs
+        vol_factor = self.cost_model.estimate_volatility_factor(prices)
+        dynamic_costs = self.cost_model.get_costs(symbol, timeframe, vol_factor, fee_bps)
+        slippage = dynamic_costs["slippage_bps"] + dynamic_costs["spread_bps"]
+
+        # Run IS
+        is_results = self._run_simple(
+            is_preds, is_prices,
+            stop_loss_pct=sl, take_profit_pct=tp,
+            min_confidence=min_conf,
+            initial_capital=params.get("initial_capital", 10000.0),
+            slippage_bps=slippage, fee_bps=fee_bps,
+            timeframe=timeframe, intrabar_sequence=intrabar_seq,
+        )
+
+        # Run OOS
+        oos_results = self._run_simple(
+            oos_preds, oos_prices,
+            stop_loss_pct=sl, take_profit_pct=tp,
+            min_confidence=min_conf,
+            initial_capital=params.get("initial_capital", 10000.0),
+            slippage_bps=slippage, fee_bps=fee_bps,
+            timeframe=timeframe, intrabar_sequence=intrabar_seq,
+        )
+
+        is_m = is_results["metrics"]
+        oos_m = oos_results["metrics"]
+
+        # Compute delta
+        delta = {}
+        for key in ["total_return_pct", "sharpe_ratio", "sortino_ratio",
+                    "win_rate", "profit_factor", "max_drawdown_pct"]:
+            is_val = is_m.get(key, 0.0)
+            oos_val = oos_m.get(key, 0.0)
+            delta[key] = {
+                "in_sample": round(is_val, 4),
+                "out_of_sample": round(oos_val, 4),
+                "delta": round(oos_val - is_val, 4),
+                "degradation_pct": round(
+                    abs(oos_val - is_val) / max(abs(is_val), 0.0001) * 100, 2
+                ) if is_val != 0 else 0.0,
+            }
+
+        return {
+            "symbol": symbol,
+            "timeframe": timeframe,
+            "oos_ratio": oos_ratio,
+            "is_bars": len(is_prices),
+            "oos_bars": len(oos_prices),
+            "in_sample_metrics": is_m,
+            "out_of_sample_metrics": oos_m,
+            "robustness_delta": delta,
+            "dynamic_costs": dynamic_costs,
+        }
+
+    # ── Cost Stress Test ─────────────────────────────────────
+
+    async def run_cost_stress_test(
+        self,
+        user_id: str,
+        symbol: str = "HBAR/USDT",
+        timeframe: str = "1h",
+        start_date: datetime | None = None,
+        end_date: datetime | None = None,
+        fee_multipliers: list[float] | None = None,
+        parameters: dict | None = None,
+    ) -> dict:
+        """
+        Run the same backtest with different fee levels (x1, x2, x3)
+        to measure PnL, Sharpe, and drawdown sensitivity.
+        """
+        if fee_multipliers is None:
+            fee_multipliers = [1.0, 2.0, 3.0]
+
+        params = parameters or {}
+        predictions, prices = await self._load_data(
+            symbol, timeframe, start_date, end_date,
+        )
+
+        if len(prices) < 10 or len(predictions) < 10:
+            return {"error": f"Insufficient data: {len(prices)} candles, {len(predictions)} predictions"}
+
+        base_fee = params.get("fee_bps", 10.0)
+        sl = params.get("stop_loss_pct", 2.0)
+        tp = params.get("take_profit_pct", 5.0)
+        min_conf = params.get("min_confidence", 0.4)
+        intrabar_seq = params.get("intrabar_sequence", "auto")
+
+        # Dynamic base slippage
+        vol_factor = self.cost_model.estimate_volatility_factor(prices)
+        dynamic_costs = self.cost_model.get_costs(symbol, timeframe, vol_factor, base_fee)
+        base_slippage = dynamic_costs["slippage_bps"] + dynamic_costs["spread_bps"]
+
+        runs = []
+        for mult in fee_multipliers:
+            adj_fee = base_fee * mult
+            adj_slippage = base_slippage * mult
+
+            result = self._run_simple(
+                predictions, prices,
+                stop_loss_pct=sl, take_profit_pct=tp,
+                min_confidence=min_conf,
+                initial_capital=params.get("initial_capital", 10000.0),
+                slippage_bps=adj_slippage, fee_bps=adj_fee,
+                timeframe=timeframe, intrabar_sequence=intrabar_seq,
+            )
+
+            runs.append({
+                "fee_multiplier": mult,
+                "fee_bps": round(adj_fee, 2),
+                "slippage_bps": round(adj_slippage, 2),
+                "metrics": {
+                    "total_return_pct": result["metrics"].get("total_return_pct", 0.0),
+                    "sharpe_ratio": result["metrics"].get("sharpe_ratio", 0.0),
+                    "sortino_ratio": result["metrics"].get("sortino_ratio", 0.0),
+                    "max_drawdown_pct": result["metrics"].get("max_drawdown_pct", 0.0),
+                    "win_rate": result["metrics"].get("win_rate", 0.0),
+                    "total_trades": result["metrics"].get("total_trades", 0),
+                    "profit_factor": result["metrics"].get("profit_factor", 0.0),
+                },
+            })
+
+        # Sensitivity summary
+        if len(runs) >= 2:
+            base_run = runs[0]
+            worst_run = runs[-1]
+            sensitivity = {
+                "return_delta_pct": round(
+                    worst_run["metrics"]["total_return_pct"] - base_run["metrics"]["total_return_pct"], 4
+                ),
+                "sharpe_delta": round(
+                    worst_run["metrics"]["sharpe_ratio"] - base_run["metrics"]["sharpe_ratio"], 4
+                ),
+                "drawdown_delta_pct": round(
+                    worst_run["metrics"]["max_drawdown_pct"] - base_run["metrics"]["max_drawdown_pct"], 4
+                ),
+            }
+        else:
+            sensitivity = {}
+
+        return {
+            "symbol": symbol,
+            "timeframe": timeframe,
+            "base_costs": dynamic_costs,
+            "fee_multipliers": fee_multipliers,
+            "runs": runs,
+            "sensitivity": sensitivity,
+        }
+
+    # ── Reliability Score ────────────────────────────────────
+
+    async def compute_reliability(
+        self,
+        user_id: str,
+        symbol: str = "HBAR/USDT",
+        timeframe: str = "1h",
+        start_date: datetime | None = None,
+        end_date: datetime | None = None,
+        parameters: dict | None = None,
+    ) -> dict:
+        """
+        Compute composite reliability score (0-100) for a backtest config.
+
+        Runs: base backtest, OOS report, and cost stress test,
+        then feeds results into the reliability scorer.
+        """
+        params = parameters or {}
+
+        # 1. Base backtest
+        base_result = await self.run_backtest(
+            user_id=user_id,
+            symbol=symbol,
+            timeframe=timeframe,
+            start_date=start_date,
+            end_date=end_date,
+            parameters=params,
+            walk_forward=True,
+        )
+        base_metrics = base_result.get("results", {})
+
+        # 2. OOS report
+        oos_report = await self.run_oos_report(
+            user_id=user_id,
+            symbol=symbol,
+            timeframe=timeframe,
+            start_date=start_date,
+            end_date=end_date,
+            parameters=params,
+        )
+        oos_metrics = oos_report.get("out_of_sample_metrics")
+
+        # 3. Cost stress test
+        cost_stress = await self.run_cost_stress_test(
+            user_id=user_id,
+            symbol=symbol,
+            timeframe=timeframe,
+            start_date=start_date,
+            end_date=end_date,
+            parameters=params,
+        )
+
+        # 4. Compute score
+        score = compute_reliability_score(
+            metrics=base_metrics,
+            cost_sensitivity=cost_stress,
+            oos_metrics=oos_metrics,
+        )
+
+        return {
+            "symbol": symbol,
+            "timeframe": timeframe,
+            "reliability": score,
+            "base_metrics": base_metrics,
+            "oos_report": oos_report,
+            "cost_stress": cost_stress,
+        }
+
+    # ── Dynamic Costs Query ──────────────────────────────────
+
+    def get_dynamic_costs(
+        self,
+        symbol: str,
+        timeframe: str = "1h",
+        prices: list[dict] | None = None,
+    ) -> dict:
+        """Get dynamic cost estimate for a symbol/timeframe."""
+        vol_factor = 1.0
+        if prices:
+            vol_factor = self.cost_model.estimate_volatility_factor(prices)
+        return self.cost_model.get_costs(symbol, timeframe, vol_factor)
 
 
 def _serialize_trades(trades: list[dict]) -> list[dict]:

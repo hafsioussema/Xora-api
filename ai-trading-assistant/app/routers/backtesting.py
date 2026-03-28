@@ -6,6 +6,7 @@ import logging
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from motor.motor_asyncio import AsyncIOMotorDatabase
+from pydantic import BaseModel, Field
 
 from app.dependencies import (
     enforce_user_scope,
@@ -13,12 +14,36 @@ from app.dependencies import (
     get_database,
     limiter,
 )
-from app.models.backtests import BacktestCompareRequest, BacktestRunRequest, BacktestOptimizeRequest
+from app.models.backtests import BacktestCompareRequest, BacktestRunRequest, BacktestOptimizeRequest, BacktestParameters
 from app.services.backtesting import BacktestingService
 
 router = APIRouter(prefix="/api/v1/backtest", tags=["Backtesting"])
 logger = logging.getLogger(__name__)
 
+
+# ── Request Models ───────────────────────────────────────────
+
+class OOSReportRequest(BaseModel):
+    symbol: str = Field(default="HBAR/USDT")
+    timeframe: str = Field(default="1h")
+    oos_ratio: float = Field(default=0.3, ge=0.1, le=0.5)
+    parameters: BacktestParameters = Field(default_factory=BacktestParameters)
+
+
+class CostStressRequest(BaseModel):
+    symbol: str = Field(default="HBAR/USDT")
+    timeframe: str = Field(default="1h")
+    fee_multipliers: list[float] = Field(default=[1.0, 2.0, 3.0])
+    parameters: BacktestParameters = Field(default_factory=BacktestParameters)
+
+
+class ReliabilityRequest(BaseModel):
+    symbol: str = Field(default="HBAR/USDT")
+    timeframe: str = Field(default="1h")
+    parameters: BacktestParameters = Field(default_factory=BacktestParameters)
+
+
+# ── Service Factory ──────────────────────────────────────────
 
 def _service(db: AsyncIOMotorDatabase = Depends(get_database)) -> BacktestingService:
     if db is None:
@@ -162,3 +187,83 @@ async def delete_all_backtests(
     enforce_user_scope(user_id, auth_user_id)
     count = await svc.delete_all_backtests(user_id=auth_user_id)
     return {"status": "deleted", "count": count}
+
+
+# ── P1/P2 Endpoints ─────────────────────────────────────────
+
+
+@router.post("/oos-report")
+@limiter.limit("3/minute")
+async def oos_report(
+    request: Request,
+    body: OOSReportRequest,
+    svc: BacktestingService = Depends(_service),
+    auth_user_id: str = Depends(get_authenticated_user_id),
+):
+    """Run In-Sample / Out-of-Sample split analysis with robustness delta."""
+    try:
+        return await svc.run_oos_report(
+            user_id=auth_user_id,
+            symbol=body.symbol,
+            timeframe=body.timeframe,
+            oos_ratio=body.oos_ratio,
+            parameters=body.parameters.model_dump() if body.parameters else None,
+        )
+    except Exception as exc:
+        logger.error("oos_report_failed", exc_info=True)
+        raise HTTPException(status_code=502, detail="OOS report failed") from exc
+
+
+@router.post("/cost-stress")
+@limiter.limit("3/minute")
+async def cost_stress_test(
+    request: Request,
+    body: CostStressRequest,
+    svc: BacktestingService = Depends(_service),
+    auth_user_id: str = Depends(get_authenticated_user_id),
+):
+    """Run cost stress test with multiple fee multipliers (x1, x2, x3)."""
+    try:
+        return await svc.run_cost_stress_test(
+            user_id=auth_user_id,
+            symbol=body.symbol,
+            timeframe=body.timeframe,
+            fee_multipliers=body.fee_multipliers,
+            parameters=body.parameters.model_dump() if body.parameters else None,
+        )
+    except Exception as exc:
+        logger.error("cost_stress_failed", exc_info=True)
+        raise HTTPException(status_code=502, detail="Cost stress test failed") from exc
+
+
+@router.post("/reliability")
+@limiter.limit("2/minute")
+async def reliability_score(
+    request: Request,
+    body: ReliabilityRequest,
+    svc: BacktestingService = Depends(_service),
+    auth_user_id: str = Depends(get_authenticated_user_id),
+):
+    """Compute composite reliability score (0-100) with grade A-F."""
+    try:
+        return await svc.compute_reliability(
+            user_id=auth_user_id,
+            symbol=body.symbol,
+            timeframe=body.timeframe,
+            parameters=body.parameters.model_dump() if body.parameters else None,
+        )
+    except Exception as exc:
+        logger.error("reliability_score_failed", exc_info=True)
+        raise HTTPException(status_code=502, detail="Reliability score computation failed") from exc
+
+
+@router.get("/costs/{symbol}")
+async def get_costs(
+    symbol: str,
+    timeframe: str = Query(default="1h"),
+    svc: BacktestingService = Depends(_service),
+    auth_user_id: str = Depends(get_authenticated_user_id),
+):
+    """Get dynamic cost estimate (spread, slippage, fees) for a symbol/timeframe."""
+    return svc.get_dynamic_costs(symbol=symbol.replace("-", "/"), timeframe=timeframe)
+

@@ -74,9 +74,22 @@ export class VisionAnalysisOrchestratorService {
         timestamp: Date.now(),
       };
     } catch (geminiError) {
-      const isQuotaError = geminiError.message?.includes('429') ||
+      // Log full error details for debugging
+      this.logger.debug(
+        `[GEMINI] Error details: ${JSON.stringify({
+          message: geminiError?.message,
+          status: geminiError?.status,
+          response: geminiError?.response?.status,
+          toString: geminiError?.toString?.(),
+        })}`,
+      );
+
+      const isQuotaError = 
+        geminiError.message?.includes('429') ||
         geminiError.message?.includes('quota') ||
-        geminiError.status === 429;
+        geminiError.message?.includes('Too Many Requests') ||
+        geminiError.status === 429 ||
+        geminiError.response?.status === 429;
 
       if (isQuotaError) {
         this.logger.warn(

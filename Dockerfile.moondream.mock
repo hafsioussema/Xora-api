@@ -1,0 +1,20 @@
+# Mock Moondream Server - for testing without full model download
+FROM python:3.11-slim
+
+WORKDIR /app
+
+# Install minimal dependencies
+RUN pip install --no-cache-dir fastapi uvicorn python-multipart
+
+# Copy mock server
+COPY moondream_mock_server.py .
+
+# Expose port
+EXPOSE 8001
+
+# Health check
+HEALTHCHECK --interval=10s --timeout=5s --start-period=5s --retries=3 \
+    CMD python -c "import urllib.request; urllib.request.urlopen('http://localhost:8001/health')" || exit 1
+
+# Run server
+CMD ["python", "moondream_mock_server.py"]

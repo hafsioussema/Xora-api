@@ -381,6 +381,17 @@ export class N8nService {
 
             // 1. Create the workflow
             const workflowPayload = { ...workflowJson };
+            
+            // Remove MongoDB fields
+            delete (workflowPayload as any)._id;
+            delete (workflowPayload as any).__v;
+            delete (workflowPayload as any).userId;
+            delete (workflowPayload as any).n8nWorkflowId;
+            delete (workflowPayload as any).n8nActive;
+            delete (workflowPayload as any).isActive;
+            delete (workflowPayload as any).versions;
+            delete (workflowPayload as any).currentVersionId;
+            
             // Remove readonly or problematic fields not accepted by n8n create API
             delete (workflowPayload as any).id;
             delete (workflowPayload as any).createdAt;

@@ -736,6 +736,24 @@ export class WorkflowsService {
     }
 
     /**
+     * Resolve a workflow version from either Mongo _id or version number selectors.
+     * Accepts values like: "<objectId>", "3", "v3", "version-3".
+     */
+    private resolveVersionFromSelector(versions: any[], selector: string): any | null {
+        if (!selector) return null;
+
+        const normalizedSelector = String(selector).trim();
+
+        return (
+            versions.find((v: any) => v?._id?.toString() === normalizedSelector) ||
+            versions.find((v: any) => `${v?.versionNumber}` === normalizedSelector) ||
+            versions.find((v: any) => `v${v?.versionNumber}` === normalizedSelector) ||
+            versions.find((v: any) => `version-${v?.versionNumber}` === normalizedSelector) ||
+            null
+        );
+    }
+
+    /**
      * Save a new version of the workflow
      */
     async saveVersion(
@@ -751,18 +769,36 @@ export class WorkflowsService {
             throw new HttpException('Workflow not found', HttpStatus.NOT_FOUND);
         }
 
+        // Prefer latest source-of-truth from n8n editor when available.
+        // This avoids saving stale snapshots from frontend state.
+        let effectiveSnapshot: Record<string, any> = workflowSnapshot || {};
+        if (workflow.n8nWorkflowId) {
+            try {
+                const latestFromN8n = await this.n8nService.getWorkflow(workflow.n8nWorkflowId);
+                if (latestFromN8n && typeof latestFromN8n === 'object') {
+                    effectiveSnapshot = latestFromN8n;
+                }
+            } catch (error: any) {
+                this.logger.warn(`Could not fetch latest n8n workflow for version save: ${error?.message || error}`);
+            }
+        }
+
+        if (!effectiveSnapshot || Object.keys(effectiveSnapshot).length === 0) {
+            effectiveSnapshot = workflow.n8nWorkflowJson || {};
+        }
+
         // Calculate changes from previous version
         const lastVersion = workflow.versions?.length > 0 
             ? workflow.versions[workflow.versions.length - 1] 
             : null;
         const changes = lastVersion 
-            ? this.calculateWorkflowDiff(lastVersion.workflowSnapshot, workflowSnapshot)
+            ? this.calculateWorkflowDiff(lastVersion.workflowSnapshot, effectiveSnapshot)
             : { nodesAdded: 0, nodesRemoved: 0, connectionsChanged: 0 };
 
         // Create new version
         const newVersion = {
             versionNumber: (workflow.versions?.length || 0) + 1,
-            workflowSnapshot,
+            workflowSnapshot: effectiveSnapshot,
             message,
             author: userId,
             changes,
@@ -776,7 +812,9 @@ export class WorkflowsService {
             workflow.versions = [];
         }
         workflow.versions.push(newVersion as any);
-        workflow.currentVersionId = newVersion as any;
+        const persistedVersion = workflow.versions[workflow.versions.length - 1] as any;
+        workflow.currentVersionId = persistedVersion?._id;
+        workflow.n8nWorkflowJson = effectiveSnapshot;
 
         return workflow.save();
     }
@@ -790,12 +828,27 @@ export class WorkflowsService {
             throw new HttpException('Workflow not found', HttpStatus.NOT_FOUND);
         }
 
-        return {
-            workflowId: workflow._id,
-            workflowName: workflow.name,
-            totalVersions: workflow.versions?.length || 0,
-            versions: (workflow.versions || []).map((v: any, index: number) => ({
-                id: v._id,
+        const sortedVersions = [...(workflow.versions || [])]
+            .sort((a: any, b: any) => {
+                const av = a?.versionNumber || 0;
+                const bv = b?.versionNumber || 0;
+                return bv - av;
+            });
+
+        const explicitCurrentId = workflow.currentVersionId?.toString() || null;
+        const hasExplicitCurrent = !!explicitCurrentId && sortedVersions.some((v: any) => v?._id?.toString() === explicitCurrentId);
+        const fallbackCurrentVersionNumber = !hasExplicitCurrent && sortedVersions.length > 0
+            ? sortedVersions[0]?.versionNumber
+            : null;
+
+        const versions = sortedVersions.map((v: any) => {
+            const resolvedId = v?._id?.toString() || `version-${v?.versionNumber}`;
+            const isCurrent = hasExplicitCurrent
+                ? explicitCurrentId === v?._id?.toString()
+                : v?.versionNumber === fallbackCurrentVersionNumber;
+
+            return {
+                id: resolvedId,
                 versionNumber: v.versionNumber,
                 message: v.message,
                 author: v.author,
@@ -803,8 +856,15 @@ export class WorkflowsService {
                 changes: v.changes,
                 createdAt: v.createdAt,
                 tags: v.tags || [],
-                isCurrent: workflow.currentVersionId?.toString() === v._id?.toString()
-            }))
+                isCurrent,
+            };
+        });
+
+        return {
+            workflowId: workflow._id,
+            workflowName: workflow.name,
+            totalVersions: workflow.versions?.length || 0,
+            versions,
         };
     }
 
@@ -817,7 +877,7 @@ export class WorkflowsService {
             throw new HttpException('Workflow not found', HttpStatus.NOT_FOUND);
         }
 
-        const version = (workflow.versions || []).find(v => v._id?.toString() === versionId);
+        const version = this.resolveVersionFromSelector(workflow.versions || [], versionId);
         if (!version) {
             throw new HttpException('Version not found', HttpStatus.NOT_FOUND);
         }
@@ -845,13 +905,51 @@ export class WorkflowsService {
             throw new HttpException('Workflow not found', HttpStatus.NOT_FOUND);
         }
 
-        const versionToRestore = (workflow.versions || []).find((v: any) => v._id?.toString() === versionId);
+        const versionToRestore = this.resolveVersionFromSelector(workflow.versions || [], versionId);
         if (!versionToRestore) {
             throw new HttpException('Version not found', HttpStatus.NOT_FOUND);
         }
 
+        const restoredSnapshot = JSON.parse(
+            JSON.stringify(versionToRestore.workflowSnapshot || {}),
+        );
+
+        // Capture the latest editor state as backup source BEFORE applying restore.
+        // This guarantees auto-backup reflects what is currently in n8n editor,
+        // even when MongoDB n8nWorkflowJson is stale.
+        let currentSnapshot = workflow.n8nWorkflowJson || {};
+        if (workflow.n8nWorkflowId) {
+            try {
+                const latestFromN8n = await this.n8nService.getWorkflow(workflow.n8nWorkflowId);
+                if (latestFromN8n && typeof latestFromN8n === 'object') {
+                    currentSnapshot = latestFromN8n;
+                }
+            } catch (error: any) {
+                this.logger.warn(`Could not fetch latest n8n workflow for auto-backup: ${error?.message || error}`);
+            }
+        }
+
+        currentSnapshot = JSON.parse(JSON.stringify(currentSnapshot || {}));
+
+        // Keep n8n editor state aligned with the restored snapshot.
+        if (workflow.n8nWorkflowId) {
+            try {
+                await this.n8nService.updateWorkflow(workflow.n8nWorkflowId, restoredSnapshot);
+                if (workflow.n8nActive) {
+                    await this.n8nService.activateWorkflow(workflow.n8nWorkflowId);
+                } else {
+                    await this.n8nService.deactivateWorkflow(workflow.n8nWorkflowId);
+                }
+            } catch (error: any) {
+                this.logger.error(`Failed to restore workflow in n8n: ${error?.message || error}`);
+                throw new HttpException(
+                    `Failed to restore workflow in n8n: ${error?.message || 'unknown error'}`,
+                    HttpStatus.BAD_GATEWAY,
+                );
+            }
+        }
+
         // Save current workflow as new version (backup before restore)
-        const currentSnapshot = workflow.n8nWorkflowJson || {};
         const backupVersion = {
             versionNumber: (workflow.versions?.length || 0) + 1,
             workflowSnapshot: currentSnapshot,
@@ -872,7 +970,7 @@ export class WorkflowsService {
         // Create restore version entry
         const restoreVersion = {
             versionNumber: (workflow.versions?.length || 0) + 1,
-            workflowSnapshot: versionToRestore.workflowSnapshot,
+            workflowSnapshot: restoredSnapshot,
             message: `Restored from v${versionToRestore.versionNumber}`,
             author: userId,
             changes: { nodesAdded: 0, nodesRemoved: 0, connectionsChanged: 0 },
@@ -882,10 +980,11 @@ export class WorkflowsService {
         };
 
         workflow.versions.push(restoreVersion as any);
+        const persistedRestoreVersion = workflow.versions[workflow.versions.length - 1] as any;
 
         // Update workflow JSON and current version
-        workflow.n8nWorkflowJson = versionToRestore.workflowSnapshot;
-        workflow.currentVersionId = restoreVersion as any;
+        workflow.n8nWorkflowJson = restoredSnapshot;
+        workflow.currentVersionId = persistedRestoreVersion?._id;
 
         return workflow.save();
     }
@@ -899,8 +998,8 @@ export class WorkflowsService {
             throw new HttpException('Workflow not found', HttpStatus.NOT_FOUND);
         }
 
-        const version1 = (workflow.versions || []).find(v => v._id?.toString() === versionId1);
-        const version2 = (workflow.versions || []).find(v => v._id?.toString() === versionId2);
+        const version1 = this.resolveVersionFromSelector(workflow.versions || [], versionId1);
+        const version2 = this.resolveVersionFromSelector(workflow.versions || [], versionId2);
 
         if (!version1 || !version2) {
             throw new HttpException('One or both versions not found', HttpStatus.NOT_FOUND);

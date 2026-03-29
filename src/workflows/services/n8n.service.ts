@@ -30,6 +30,41 @@ export class N8nService {
     }
 
     /**
+     * n8n validates `settings` strictly (no additional properties).
+     * Keep only known-safe keys to avoid 400 errors on create/update.
+     */
+    private sanitizeWorkflowSettings(rawSettings: any): Record<string, any> | undefined {
+        if (!rawSettings || typeof rawSettings !== 'object') {
+            return undefined;
+        }
+
+        const allowedSettingsKeys = new Set([
+            'executionOrder',
+            'saveManualExecutions',
+            'saveExecutionProgress',
+            'saveDataErrorExecution',
+            'saveDataSuccessExecution',
+            'executionTimeout',
+            'errorWorkflow',
+            'timezone',
+            'callerPolicy',
+        ]);
+
+        const sanitized: Record<string, any> = {};
+        for (const [key, value] of Object.entries(rawSettings)) {
+            if (allowedSettingsKeys.has(key) && value !== undefined) {
+                sanitized[key] = value;
+            }
+        }
+
+        if (sanitized.executionOrder && !['v0', 'v1'].includes(sanitized.executionOrder)) {
+            delete sanitized.executionOrder;
+        }
+
+        return Object.keys(sanitized).length > 0 ? sanitized : undefined;
+    }
+
+    /**
      * Returns available workflow templates from the templates.config.json file.
      * Used by the frontend to display template selection UI.
      */
@@ -413,9 +448,8 @@ export class N8nService {
             if (!workflowPayload.connections) {
                 workflowPayload.connections = {};
             }
-            if (!workflowPayload.settings) {
-                workflowPayload.settings = {};
-            }
+            const sanitizedSettings = this.sanitizeWorkflowSettings(workflowPayload.settings);
+            workflowPayload.settings = sanitizedSettings || {};
             
             this.logger.debug(`Deploying with ONLY these fields: ${Object.keys(workflowPayload).join(', ')}`);
 
@@ -671,9 +705,10 @@ export class N8nService {
                 }
             }
 
-            // Only add settings if it exists and is not empty
-            if (workflowJson.settings && typeof workflowJson.settings === 'object' && Object.keys(workflowJson.settings).length > 0) {
-                safePayload.settings = workflowJson.settings;
+            // Only add sanitized settings keys accepted by n8n
+            const sanitizedSettings = this.sanitizeWorkflowSettings(workflowJson.settings);
+            if (sanitizedSettings) {
+                safePayload.settings = sanitizedSettings;
             }
             
             this.logger.debug(`Sending payload to n8n: ${JSON.stringify(safePayload).substring(0, 500)}...`);

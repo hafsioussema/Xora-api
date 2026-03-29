@@ -1,4 +1,4 @@
-import { Module } from '@nestjs/common';
+import { Module, DynamicModule } from '@nestjs/common';
 import { MongooseModule } from '@nestjs/mongoose';
 import { ConfigModule, ConfigService } from '@nestjs/config';
 import { BullModule } from '@nestjs/bullmq';
@@ -42,20 +42,15 @@ import { TeachableModule } from './teachable/teachable.module';
       }),
       inject: [ConfigService],
     }),
-    BullModule.forRootAsync({
-      imports: [ConfigModule],
-      useFactory: async (configService: ConfigService) => ({
-        connection: {
-          host: configService.get<string>('REDIS_HOST') || 'localhost',
-          port: configService.get<string>('REDIS_PORT') ? parseInt(configService.get<string>('REDIS_PORT') as string, 10) : 6379,
-        },
-      }),
-      inject: [ConfigService],
-    }),
+    // Only load BullModule if Redis is enabled
+    ...(process.env.REDIS_ENABLED !== 'false' ? [BullModule.forRoot({
+      connection: {
+        host: process.env.REDIS_HOST || 'localhost',
+        port: process.env.REDIS_PORT ? parseInt(process.env.REDIS_PORT, 10) : 6379,
+      },
+    }), NFTModule, WorkflowsModule, TeachableModule] : []),
     AuthModule,
     UsersModule,
-    NFTModule,
-    WorkflowsModule,
     AnalysisModule,
     TemplateModule,
     CodegenModule,
@@ -72,7 +67,6 @@ import { TeachableModule } from './teachable/teachable.module';
     ChatModule,
     BudgetGuardModule,
     NewsModule,
-    TeachableModule,
   ],
   controllers: [AppController],
   providers: [AppService],

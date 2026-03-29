@@ -2,7 +2,86 @@ import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { SecurityAuditService } from '../security-audit/security-audit.service';
 import { IntegrationService } from '../integration/integration.service';
+import { ChainMigrationService } from '../migration/services/chain-migration.service';
+import { ChainDetectorService } from '../migration/services/chain-detector.service';
+import { MigrationCostService } from '../migration/services/migration-cost.service';
+import { UsersService } from '../users/users.service';
+import {
+  CHAIN_REGISTRY,
+  BlockchainEcosystem,
+} from '../migration/interfaces/migration.interface';
 import { GoogleGenerativeAI, GenerativeModel, FunctionDeclaration, Schema, SchemaType } from '@google/generative-ai';
+import {
+  ChatPendingConfirmationService,
+  PendingChatPayload,
+} from './chat-pending-confirmation.service';
+import { computeAuditToolPct, computeGenerationToolPctEstimate } from './chat-cost.utils';
+
+const CHAT_FLAT_FEE_PCT = 2;
+const BUY_PCT_PATH = '/smart-contract';
+
+function wantsMigrationIntent(message: string): boolean {
+  const t = message.toLowerCase();
+  if (
+    /\b(migrat|migration|cross[-\s]?chain|port\s+(?:this|the|ce|le|my)|chain\s*migrat)\b/i.test(t)
+  ) {
+    return true;
+  }
+  if (
+    /\b(translate|convert|adapt|porter|adapter)\b/i.test(t) &&
+    /\b(chain|blockchain|hedera|solana|evm|solidity)\b/i.test(t)
+  ) {
+    return true;
+  }
+  const chains = Object.keys(CHAIN_REGISTRY) as BlockchainEcosystem[];
+  return chains.some((c) => {
+    const re = new RegExp(
+      `\\b(to|vers|toward|sur)\\s+${c}\\b|\\b${c}\\s+(chain|network)\\b`,
+      'i',
+    );
+    return re.test(t);
+  });
+}
+
+function extractCodeFence(message: string): string | null {
+  const fence = /```(?:solidity|rust|move|cairo|typescript|javascript)?\s*([\s\S]*?)```/gi;
+  let best = '';
+  let m: RegExpExecArray | null;
+  while ((m = fence.exec(message)) !== null) {
+    const block = (m[1] || '').trim();
+    if (
+      block.length > best.length &&
+      block.length > 30 &&
+      /contract\s+\w+|interface\s+\w+|pragma\s+solidity|fn\s+\w+|\bmodule\s+\w+/i.test(block)
+    ) {
+      best = block;
+    }
+  }
+  return best || null;
+}
+
+function extractTargetEcosystem(message: string): BlockchainEcosystem | null {
+  const lower = message.toLowerCase();
+  const chains = [...(Object.keys(CHAIN_REGISTRY) as BlockchainEcosystem[])].sort(
+    (a, b) => b.length - a.length,
+  );
+  for (const c of chains) {
+    if (new RegExp(`\\b(to|vers|toward|into|sur)\\s+${c}\\b`, 'i').test(lower)) {
+      return c;
+    }
+  }
+  for (const c of chains) {
+    if (new RegExp(`(→|->)\\s*${c}\\b`, 'i').test(lower)) {
+      return c;
+    }
+  }
+  for (const c of chains) {
+    if (new RegExp(`\\b${c}\\b`, 'i').test(lower)) {
+      return c;
+    }
+  }
+  return null;
+}
 
 @Injectable()
 export class ChatService {
@@ -13,12 +92,17 @@ export class ChatService {
   constructor(
     private configService: ConfigService,
     private securityAuditService: SecurityAuditService,
-    private integrationService: IntegrationService
+    private integrationService: IntegrationService,
+    private chainMigrationService: ChainMigrationService,
+    private chainDetector: ChainDetectorService,
+    private migrationCostService: MigrationCostService,
+    private usersService: UsersService,
+    private pendingStore: ChatPendingConfirmationService,
   ) {
     const apiKey = this.configService.get<string>('GEMINI_API_KEY');
     if (apiKey) {
       this.genAI = new GoogleGenerativeAI(apiKey);
-      
+
       const generateContractDeclaration: FunctionDeclaration = {
         name: 'generateContract',
         description: 'Generate a smart contract based on user natural language requirements.',
@@ -27,8 +111,9 @@ export class ChatService {
           properties: {
             prompt: {
               type: SchemaType.STRING,
-              description: 'The natural language prompt describing the smart contract to generate (e.g. "Create an ERC20 token with a supply of 1000").'
-            }
+              description:
+                'The natural language prompt describing the smart contract to generate (e.g. "Create an ERC20 token with a supply of 1000").',
+            },
           },
           required: ['prompt'],
         },
@@ -36,122 +121,473 @@ export class ChatService {
 
       const auditContractDeclaration: FunctionDeclaration = {
         name: 'auditContract',
-        description: 'Audit a smart contract code for security vulnerabilities and gas optimizations.',
+        description:
+          'Audit smart contract source for security and gas. Prefer attached context code when present.',
         parameters: {
           type: SchemaType.OBJECT,
           properties: {
             code: {
-               type: SchemaType.STRING,
-               description: 'The raw Solidity code to audit.'
-            }
+              type: SchemaType.STRING,
+              description: 'Raw source only if no context attachment.',
+            },
           },
           required: ['code'],
         },
       };
 
+      const migrateContractDeclaration: FunctionDeclaration = {
+        name: 'migrateContract',
+        description:
+          'REQUIRED whenever the user wants to move, migrate, port, translate, convert, or adapt smart contract SOURCE CODE from one blockchain to another (any language/VM). You CAN and MUST use this tool — never reply that migration is impossible or unsupported. Target may be EVM (ethereum, polygon, bsc, hedera) or non-EVM (solana, aptos, etc.).',
+        parameters: {
+          type: SchemaType.OBJECT,
+          properties: {
+            targetChain: {
+              type: SchemaType.STRING,
+              description:
+                'Target id: ethereum, hedera, solana, aptos, sui, starknet, algorand, polygon, bsc, avalanche, tron, near, cosmos, polkadot, cardano, ton',
+            },
+            sourceChain: {
+              type: SchemaType.STRING,
+              description: 'Optional source chain; omit for auto-detect.',
+            },
+            sourceCode: {
+              type: SchemaType.STRING,
+              description: 'Full pasted source if no slash-attached context.',
+            },
+            customInstructions: {
+              type: SchemaType.STRING,
+              description: 'Optional (HTS, SPL, patterns, etc.).',
+            },
+          },
+          required: ['targetChain'],
+        },
+      };
+
       this.model = this.genAI.getGenerativeModel({
         model: 'gemini-2.5-flash',
-        tools: [{
-          functionDeclarations: [generateContractDeclaration, auditContractDeclaration],
-        }],
+        tools: [
+          {
+            functionDeclarations: [
+              generateContractDeclaration,
+              auditContractDeclaration,
+              migrateContractDeclaration,
+            ],
+          },
+        ],
       });
     } else {
       this.logger.warn('GEMINI_API_KEY not set. Chatbot will not function correctly.');
     }
   }
 
-  async processMessage(userMessage: string, history: any[] = [], contextCode?: string) {
+  async processMessage(
+    userMessage: string,
+    history: any[] = [],
+    contextCode?: string,
+    userId?: string,
+    options?: { pendingConfirmationId?: string },
+  ) {
+    if (options?.pendingConfirmationId) {
+      if (!userId) {
+        return {
+          type: 'text',
+          content: 'Sign in is required to confirm a paid action.',
+          skipFlatChatFee: true,
+        };
+      }
+      return this.executeConfirmedPending(userId, options.pendingConfirmationId);
+    }
+
     if (!this.model) {
       return { type: 'text', content: 'AI Service is not configured. Missing GEMINI_API_KEY.' };
     }
 
     try {
       this.logger.log(`🤖 Agent received message: "${userMessage.substring(0, 50)}..."`);
-      
-      // We format history for Gemini
-      const formattedHistory = history.map(msg => ({
+
+      const formattedHistory = history.map((msg) => ({
         role: msg.role === 'ai' ? 'model' : 'user',
-        parts: [{ text: msg.content }]
+        parts: [{ text: msg.content }],
       }));
 
-      // A simple system prompt prefix for the message
-      const systemContext = `[SYSTEM CONTEXT: You are a highly advanced Web3 AI Agent inside the PromptChain platform. You can generate smart contracts and audit code. Use the provided tools immediately if the user asks you to build a contract or audit code. Be concise, extremely technical, and use a cyberpunk/hacker tone (but helpful).]\n\n`;
-      
+      const systemContext = `[SYSTEM CONTEXT — PromptChain Omni-Chain Agent]
+Hard rules:
+1) If the user asks to migrate, port, translate, convert, or adapt contract code between chains/languages, you MUST call the tool \`migrateContract\` with the correct targetChain (see tool schema). Do this even if source is already Solidity and target is Ethereum (still call the tool for platform tuning).
+2) NEVER say you "cannot" migrate, port, or move contracts between blockchains — that is false; the platform runs a migration pipeline.
+3) For new contracts from scratch use \`generateContract\`. For security review use \`auditContract\`.
+4) When [CONTEXT CODE] blocks exist, pass that code via migrateContract (omit sourceCode if attach only) or auditContract.
+
+Tone: concise, technical, cyberpunk/hacker but helpful.
+
+`;
+
       let finalMessage = userMessage;
       if (contextCode) {
-        finalMessage += `\n\n[CONTEXT CODE TO AUDIT OR REFERENCE]:\n\`\`\`solidity\n${contextCode}\n\`\`\``;
+        finalMessage += `\n\n[CONTEXT CODE — use for audit/migration tools]:\n\`\`\`\n${contextCode}\n\`\`\``;
       }
-      
+
+      const codeForHeuristic = (contextCode || extractCodeFence(userMessage) || '').trim();
+      const targetHeuristic = extractTargetEcosystem(userMessage);
+
       const chat = this.model.startChat({ history: formattedHistory });
-      
+
       this.logger.log(`Invoking Gemini model...`);
       const result = await chat.sendMessage(systemContext + finalMessage);
-      const functionCalls = result.response.functionCalls();
+      let functionCalls = result.response.functionCalls();
+
+      if (
+        (!functionCalls || functionCalls.length === 0) &&
+        wantsMigrationIntent(userMessage) &&
+        codeForHeuristic &&
+        targetHeuristic
+      ) {
+        this.logger.log(
+          `🔧 Migration heuristic: model returned no tool call; synthesizing migrateContract for ${targetHeuristic}`,
+        );
+        functionCalls = [
+          {
+            name: 'migrateContract',
+            args: {
+              targetChain: targetHeuristic,
+              sourceCode: contextCode ? undefined : codeForHeuristic,
+              customInstructions: userMessage.replace(/```[\s\S]*?```/g, ' ').trim().slice(0, 2000),
+            },
+          } as any,
+        ];
+      }
 
       if (functionCalls && functionCalls.length > 0) {
         const call = functionCalls[0];
         this.logger.log(`🔧 Agent decided to use tool: ${call.name}`);
-        
-        // Let the frontend handle the rich widget rendering!
-        // We will execute the tool in the backend and return the rich JSON instead of text.
-        let actionResult = null;
 
         if (call.name === 'generateContract') {
-            const prompt = (call.args as any).prompt;
-            actionResult = await this.integrationService.analyzeAndGenerate(prompt, 2);
-            // Always wrap codeGeneration as expected by the frontend
-            let codeGen = actionResult?.codeGeneration;
-            let wrappedData = {
-              ...actionResult,
-              codeGeneration: codeGen && codeGen.code ? {
-                code: codeGen.code,
-                blueprint: codeGen.blueprint,
-                compilation: codeGen.compilation,
-                iterations: codeGen.iterations,
-                totalIterations: codeGen.totalIterations,
-                generationTime: codeGen.generationTime,
-                // Ajoutez d'autres champs utiles ici si besoin
-              } : null
-            };
+          const prompt = (call.args as any).prompt as string;
+          if (!prompt?.trim()) {
             return {
-              type: 'tool_call',
-              tool: 'generateContract',
-              content: `I'm generating the smart contract for you based on: "${prompt}". Please check the widget below.`,
-              data: wrappedData
+              type: 'text',
+              content: 'Describe what to generate (contract type, business rules).',
+              skipFlatChatFee: true,
             };
+          }
+          const toolPct = computeGenerationToolPctEstimate(prompt);
+          return this.offerPaidToolConfirm(
+            userId,
+            { tool: 'generateContract', prompt },
+            'Contract generation (estimate)',
+            toolPct,
+          );
         }
-        else if (call.name === 'auditContract') {
-            const code = contextCode || (call.args as any).code;
-            const nameMatch = code?.match(/(?:contract|interface|library)\s+(\w+)/);
-            const name = nameMatch ? nameMatch[1] : 'Unknown';
-            actionResult = await this.securityAuditService.auditContract(code, name);
-            
-            // Attach code for IDE teleportation
-            actionResult.originalCode = code;
-            actionResult.contractName = name;
-            
+
+        if (call.name === 'auditContract') {
+          const code = contextCode || (call.args as any).code;
+          if (!code?.trim()) {
             return {
-              type: 'tool_call',
-              tool: 'auditContract',
-              content: `I have thoroughly audited the provided smart contract code. Here is the detailed security report.`,
-              data: actionResult
+              type: 'text',
+              content:
+                'I need source code to audit. Paste it here or type `/` to attach a saved contract, then ask for the audit.',
+              skipFlatChatFee: true,
             };
+          }
+          const nameMatch = code?.match(/(?:contract|interface|library)\s+(\w+)/);
+          const name = nameMatch ? nameMatch[1] : 'Unknown';
+          const toolPct = computeAuditToolPct(code);
+          return this.offerPaidToolConfirm(
+            userId,
+            { tool: 'auditContract', code, contractName: name },
+            'Security audit (same pricing as the Audit page)',
+            toolPct,
+          );
+        }
+
+        if (call.name === 'migrateContract') {
+          const args = call.args as {
+            targetChain?: string;
+            sourceChain?: string;
+            sourceCode?: string;
+            customInstructions?: string;
+          };
+          const code = (contextCode || args.sourceCode || '').trim();
+          if (!code) {
+            return {
+              type: 'text',
+              content:
+                'Cross-chain migration requires contract source. Paste it or use `/` to attach a saved contract, then specify the target chain (e.g. Hedera, Solana, Polygon).',
+              skipFlatChatFee: true,
+            };
+          }
+
+          const targetKey = args.targetChain?.toLowerCase()?.trim() as BlockchainEcosystem;
+          if (!targetKey || !CHAIN_REGISTRY[targetKey]) {
+            const valid = Object.keys(CHAIN_REGISTRY).join(', ');
+            return {
+              type: 'text',
+              content: `Unknown target chain. Supported values: ${valid}`,
+              skipFlatChatFee: true,
+            };
+          }
+
+          let explicitSource = args.sourceChain?.toLowerCase()?.trim() as BlockchainEcosystem | undefined;
+          if (explicitSource && !CHAIN_REGISTRY[explicitSource]) {
+            explicitSource = undefined;
+          }
+
+          const detected = this.chainDetector.detectChain(code);
+          const sourceForCost = explicitSource || detected.detectedChain;
+
+          const costEstimation = this.migrationCostService.estimateCost(code, sourceForCost, targetKey, {
+            optimizeForTarget: true,
+            includeTests: false,
+            customInstructions: args.customInstructions,
+          });
+          const toolPct = costEstimation.estimatedCost;
+
+          return this.offerPaidToolConfirm(
+            userId,
+            {
+              tool: 'migrateContract',
+              sourceCode: code,
+              explicitSource,
+              targetChain: targetKey,
+              customInstructions: args.customInstructions,
+            },
+            'Cross-chain migration (engine)',
+            toolPct,
+            [
+              costEstimation.difficultyLabel,
+              costEstimation.breakdown.base,
+              ...costEstimation.breakdown.options,
+            ],
+          );
         }
       }
 
-      // Fallback: If no tools were called, it's a standard text response.
       const responseText = result.response.text();
       return {
         type: 'text',
-        content: responseText
+        content: responseText,
       };
-
     } catch (error) {
       this.logger.error(`Agent error: ${error.message}`);
       return {
         type: 'error',
-        content: `My neural pathways encountered an error: ${error.message}`
+        content: `My neural pathways encountered an error: ${error.message}`,
       };
     }
+  }
+
+  private async offerPaidToolConfirm(
+    userId: string | undefined,
+    payload: PendingChatPayload,
+    toolLabel: string,
+    toolPct: number,
+    breakdownLabels?: string[],
+  ) {
+    const chatFee = CHAT_FLAT_FEE_PCT;
+    const total = toolPct + chatFee;
+    if (!userId) {
+      return {
+        type: 'text',
+        content:
+          'Sign in to run generation, audit, or migration from chat (paid in PCT).',
+        skipFlatChatFee: true,
+      };
+    }
+    const balance = await this.usersService.getPctBalanceById(userId);
+    if (balance < total) {
+      return {
+        type: 'text',
+        content:
+          `**Insufficient PCT balance**\n\n` +
+          `- ${toolLabel}: **${toolPct} PCT**\n` +
+          `- Chat session: **${chatFee} PCT**\n` +
+          `- **Total required: ${total} PCT**\n` +
+          `- Your balance: **${balance} PCT**\n\n` +
+          `Buy PCT from **[Smart Contract](${BUY_PCT_PATH})** (buy coins), then try again.`,
+        skipFlatChatFee: true,
+        insufficientBalance: true,
+        requiredPct: total,
+        availablePct: balance,
+        buyPctPath: BUY_PCT_PATH,
+      };
+    }
+
+    const pendingId = this.pendingStore.create(userId, payload, {
+      chat: chatFee,
+      tool: toolPct,
+      total,
+      breakdownLabels,
+    });
+
+    let extra = '';
+    if (breakdownLabels?.length) {
+      extra = '\n\n_Detail:_ ' + breakdownLabels.filter(Boolean).join(' · ');
+    }
+
+    return {
+      type: 'cost_confirm',
+      pendingConfirmationId: pendingId,
+      tool: payload.tool,
+      content:
+        `**Omni-Chain quote — confirmation required**\n\n` +
+        `- ${toolLabel}: **${toolPct} PCT**\n` +
+        `- Chat session: **${chatFee} PCT**\n` +
+        `- **Total: ${total} PCT** (current balance **${balance} PCT** → **${balance - total} PCT** after execution)\n` +
+        extra +
+        `\n\nClick **Confirm** below or send **yes** / **confirm**.`,
+      costs: { chat: chatFee, tool: toolPct, total, balance },
+      buyPctPath: BUY_PCT_PATH,
+      skipFlatChatFee: true,
+    };
+  }
+
+  private async executeConfirmedPending(userId: string, pendingId: string) {
+    const rec = this.pendingStore.consume(userId, pendingId);
+    if (!rec) {
+      return {
+        type: 'text',
+        content:
+          'This quote has expired or is invalid. Start the request again (generation, audit, or migration) for a new quote.',
+        skipFlatChatFee: true,
+      };
+    }
+    const { costs, payload } = rec;
+    const balance = await this.usersService.getPctBalanceById(userId);
+    if (balance < costs.total) {
+      return {
+        type: 'text',
+        content:
+          `**Insufficient PCT balance**\n\n**${costs.total} PCT** required (you have **${balance} PCT**). ` +
+          `Buy PCT from **[Smart Contract](${BUY_PCT_PATH})**.`,
+        skipFlatChatFee: true,
+        insufficientBalance: true,
+        requiredPct: costs.total,
+        availablePct: balance,
+        buyPctPath: BUY_PCT_PATH,
+      };
+    }
+
+    switch (payload.tool) {
+      case 'generateContract':
+        return this.runPaidGenerate(payload.prompt, userId, costs.tool);
+      case 'auditContract':
+        return this.runPaidAudit(payload.code, payload.contractName, userId, costs.tool);
+      case 'migrateContract':
+        return this.runPaidMigrate(payload, userId, costs.tool);
+      default:
+        return { type: 'error', content: 'Unknown action.', skipFlatChatFee: true };
+    }
+  }
+
+  private async runPaidGenerate(prompt: string, userId: string, toolPct: number) {
+    const actionResult = await this.integrationService.analyzeAndGenerate(prompt, 2, userId);
+    if (!actionResult?.success || !actionResult?.codeGeneration?.code) {
+      return {
+        type: 'text',
+        content:
+          actionResult?.message ||
+          'Generation failed. No PCT was charged. Retry or clarify your prompt.',
+        skipFlatChatFee: true,
+      };
+    }
+    let pctNewBalance: number | undefined;
+    if (userId && toolPct > 0) {
+      const deduct = await this.usersService.deductPctBalanceById(userId, toolPct);
+      if (deduct.success) {
+        pctNewBalance = deduct.newBalance;
+      }
+    }
+    const codeGen = actionResult?.codeGeneration;
+    const wrappedData = {
+      ...actionResult,
+      codeGeneration:
+        codeGen && codeGen.code
+          ? {
+              code: codeGen.code,
+              blueprint: codeGen.blueprint,
+              compilation: codeGen.compilation,
+              iterations: codeGen.iterations,
+              totalIterations: codeGen.totalIterations,
+              generationTime: codeGen.generationTime,
+            }
+          : null,
+      pctToolCost: toolPct,
+      pctNewBalance,
+    };
+    return {
+      type: 'tool_call',
+      tool: 'generateContract',
+      content: `Contract generated (charged **${toolPct} PCT** tool + **${CHAT_FLAT_FEE_PCT} PCT** chat session).`,
+      data: wrappedData,
+    };
+  }
+
+  private async runPaidAudit(code: string, name: string, userId: string, toolPct: number) {
+    const actionResult = await this.securityAuditService.auditContract(code, name);
+    const ar = actionResult as unknown as Record<string, unknown>;
+    ar.originalCode = code;
+    ar.contractName = name;
+    let pctNewBalance: number | undefined;
+    if (userId && toolPct > 0) {
+      const deduct = await this.usersService.deductPctBalanceById(userId, toolPct);
+      if (deduct.success) {
+        pctNewBalance = deduct.newBalance;
+      }
+    }
+    (actionResult as any).pctToolCost = toolPct;
+    (actionResult as any).pctNewBalance = pctNewBalance;
+    return {
+      type: 'tool_call',
+      tool: 'auditContract',
+      content: `Audit complete (charged **${toolPct} PCT** tool + **${CHAT_FLAT_FEE_PCT} PCT** chat session).`,
+      data: actionResult,
+    };
+  }
+
+  private async runPaidMigrate(
+    payload: Extract<PendingChatPayload, { tool: 'migrateContract' }>,
+    userId: string,
+    toolPct: number,
+  ) {
+    try {
+      const migResult = await this.chainMigrationService.migrateContract({
+        sourceCode: payload.sourceCode,
+        sourceChain: payload.explicitSource,
+        targetChain: payload.targetChain,
+        preserveComments: true,
+        optimizeForTarget: true,
+        includeTests: false,
+        customInstructions: payload.customInstructions,
+      });
+      let pctNewBalance: number | undefined;
+      if (userId && toolPct > 0) {
+        const deduct = await this.usersService.deductPctBalanceById(userId, toolPct);
+        if (deduct.success) {
+          pctNewBalance = deduct.newBalance;
+        }
+      }
+      const detected = this.chainDetector.detectChain(payload.sourceCode);
+      const sourceForCost = payload.explicitSource || detected.detectedChain;
+      return {
+        type: 'tool_call',
+        tool: 'migrateContract',
+        content: `Migration **${sourceForCost}** → **${payload.targetChain}** complete (~${migResult.stats?.confidenceScore}% confidence). Charged **${toolPct} PCT** + **${CHAT_FLAT_FEE_PCT} PCT** chat session.`,
+        data: {
+          ...migResult,
+          pctCost: toolPct,
+          pctNewBalance,
+          resolvedSourceChain: sourceForCost,
+          targetChainId: payload.targetChain,
+        },
+      };
+    } catch (err: any) {
+      this.logger.error(`migrateContract confirmed run failed: ${err?.message}`);
+      return {
+        type: 'text',
+        content: `Migration failed: ${err?.message || 'unknown error'}. No PCT was charged for migration.`,
+        skipFlatChatFee: true,
+      };
+    }
+
   }
 }

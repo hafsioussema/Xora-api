@@ -144,6 +144,7 @@ export class ChainMigrationService {
       targetChain,
       compatibility,
       migratedCode,
+      originalSourceCode: request.sourceCode,
       testCode,
       migrationNotes,
       codeMapping,

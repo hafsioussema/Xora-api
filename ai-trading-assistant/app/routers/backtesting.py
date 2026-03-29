@@ -18,6 +18,8 @@ from app.models.backtests import BacktestCompareRequest, BacktestRunRequest, Bac
 from app.services.backtesting import BacktestingService
 from app.services.analytics_p0_reference import build_p0_reference_dataset
 from app.services.analytics_intelligence import AnalyticsIntelligenceService
+from app.services.backtest_monte_carlo import run_monte_carlo
+import dataclasses
 
 router = APIRouter(prefix="/api/v1/backtest", tags=["Backtesting"])
 logger = logging.getLogger(__name__)
@@ -43,6 +45,12 @@ class ReliabilityRequest(BaseModel):
     symbol: str = Field(default="HBAR/USDT")
     timeframe: str = Field(default="1h")
     parameters: BacktestParameters = Field(default_factory=BacktestParameters)
+
+
+class MonteCarloRequest(BaseModel):
+    backtest_id: str = Field(..., description="ID of an existing completed backtest")
+    n_simulations: int = Field(default=1000, ge=100, le=5000)
+    initial_capital: float = Field(default=10000.0, ge=1.0)
 
 
 # ── Service Factory ──────────────────────────────────────────
@@ -334,6 +342,53 @@ async def generate_weekly_report(
         lookback_days=lookback_days,
         trigger="manual",
     )
+
+
+@router.post("/monte-carlo")
+@limiter.limit("3/minute")
+async def monte_carlo_simulation(
+    request: Request,
+    body: MonteCarloRequest,
+    svc: BacktestingService = Depends(_service),
+    auth_user_id: str = Depends(get_authenticated_user_id),
+):
+    """Run Monte Carlo permutation test on an existing backtest's trade list."""
+    bt = await svc.get_backtest(body.backtest_id, user_id=auth_user_id)
+    if not bt:
+        raise HTTPException(status_code=404, detail="Backtest not found")
+
+    trades = bt.get("trades") or []
+    if not trades:
+        raise HTTPException(
+            status_code=422,
+            detail="Backtest contains no trades — cannot run Monte Carlo simulation.",
+        )
+
+    try:
+        result = run_monte_carlo(
+            trades=trades,
+            n_simulations=body.n_simulations,
+            initial_capital=body.initial_capital,
+        )
+        return {
+            "status": "ok",
+            "backtest_id": body.backtest_id,
+            "n_simulations": result.n_simulations,
+            "initial_capital": result.initial_capital,
+            "summary": {
+                "median_return_pct": result.median_return_pct,
+                "median_max_drawdown_pct": result.median_max_drawdown_pct,
+                "worst_case_return_pct": result.worst_case_return_pct,
+                "best_case_return_pct": result.best_case_return_pct,
+                "worst_case_max_drawdown_pct": result.worst_case_max_drawdown_pct,
+                "prob_profit": result.prob_profit,
+                "prob_ruin": result.prob_ruin,
+            },
+            "percentile_curves": result.percentile_curves,
+        }
+    except Exception as exc:
+        logger.error("monte_carlo_failed", exc_info=True, extra={"backtest_id": body.backtest_id})
+        raise HTTPException(status_code=502, detail="Monte Carlo simulation failed") from exc
 
 
 @router.get("/analytics/weekly-reports")

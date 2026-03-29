@@ -144,6 +144,7 @@ def build_equity_curve(
     points = [{"timestamp": first_ts, "equity": initial_capital, "drawdown_pct": 0.0}]
 
     for i, trade in enumerate(trades):
+        equity_before = equity
         pnl_amount = equity * (trade["pnl_pct"] / 100)
         equity += pnl_amount
 
@@ -166,6 +167,12 @@ def build_equity_curve(
         exit_ts = trade.get("exit_time")
         if exit_ts is not None and hasattr(exit_ts, "isoformat"):
             exit_ts = exit_ts.isoformat()
+
+        # Annotate trade with USD-denominated fields (in-place, safe)
+        trade["pnl_usd"] = round(pnl_amount, 2)
+        trade["equity_before"] = round(equity_before, 2)
+        trade["equity_after"] = round(equity, 2)
+        trade["position_size_usd"] = round(equity_before, 2)
 
         points.append({
             "timestamp": exit_ts,

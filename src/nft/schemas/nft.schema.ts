@@ -60,6 +60,12 @@ export class NFT {
     }>;
   };
 
+  @Prop({ default: false })
+  solanaMinted: boolean;
+
+  @Prop()
+  solanaTxHash?: string;
+
   @Prop({ default: 1 })
   creditsUsed: number;
 }

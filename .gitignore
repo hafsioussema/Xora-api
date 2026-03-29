@@ -21,11 +21,11 @@ __pycache__/
 ai-trading-assistant/server_log*.txt
 ai-trading-assistant/__pycache__/
 ai-trading-assistant/chroma_data/
-ai-trading-assistant/debug_output.txt
-ai-trading-assistant/test_binance_direct.py
+ai-trading-assistant/debug_output.txtai-trading-assistant/test_binance_direct.py
 # Local benchmark/model artifacts
 ai-trading-assistant/CHAT_BENCHMARK_REPORT_*.md
 ai-trading-assistant/chat_benchmark_authenticated.json
 ai-trading-assistant/models/HBAR_USDT/xgboost_v1e36accd.joblib
 ai-trading-assistant/scripts/benchmark_chat_authenticated.py
 uploads/
+package-lock.json

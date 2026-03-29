@@ -284,11 +284,21 @@ export class WorkflowsService {
         for (const local of localWorkflows) {
             if (local.n8nWorkflowId && !n8nIds.has(local.n8nWorkflowId) && local.n8nWorkflowJson) {
                 try {
-                    const result = await this.n8nService.deployWorkflow(local.n8nWorkflowJson);
-                    await this.workflowModel.updateOne({ _id: local._id }, { n8nWorkflowId: result.id, n8nActive: true });
+                    // Restore in INACTIVE mode to avoid publish-time failures when credentials are missing.
+                    // Credentials can be reattached manually in n8n editor after restore.
+                    const result = await this.n8nService.deployWorkflow(local.n8nWorkflowJson, false);
+                    await this.workflowModel.updateOne(
+                        { _id: local._id },
+                        {
+                            n8nWorkflowId: result.id,
+                            n8nActive: result.active,
+                            isActive: result.active,
+                        }
+                    );
                     stats.redeployed++;
-                } catch (e) {
-                    stats.errors.push(`Redeploy failed for ${local._id}: ${e.message}`);
+                } catch (e: any) {
+                    const details = e?.response?.data?.message || e?.message || 'Unknown error';
+                    stats.errors.push(`Redeploy failed for ${local._id}: ${details}`);
                 }
             }
         }

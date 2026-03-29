@@ -55,62 +55,6 @@ services:
     networks:
       - n8n_network
 
-  moondream-vision:
-    # To use MOCK for testing: set MOONDREAM_MOCK=true and uncomment line below
-    #build:
-    #  context: .
-    #  dockerfile: Dockerfile.moondream.mock
-    # To use REAL model: use default Dockerfile (takes 15-25 min to build first time)
-    build:
-      context: .
-      dockerfile: Dockerfile.moondream
-    ports:
-      - "8001:8001"
-    environment:
-      - HF_HOME=/models
-      - PYTORCH_ENABLE_MPS_FALLBACK=1
-      - MOONDREAM_MODEL_SIZE=2b
-      - HOST=0.0.0.0
-      - PORT=8001
-    volumes:
-      - moondream_models:/models
-    restart: unless-stopped
-    healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:8001/health"]
-      interval: 30s
-      timeout: 10s
-      retries: 3
-      start_period: 1800s
-    networks:
-      - n8n_network
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
-    # Allocate sufficient resources for model inference
-    deploy:
-      resources:
-        limits:
-          memory: 6G
-        reservations:
-          memory: 4G
-
-  moondream-vision-mock:
-    # Lightweight mock for rapid testing - no model download
-    build:
-      context: .
-      dockerfile: Dockerfile.moondream.mock
-    ports:
-      - "8002:8001"
-    restart: unless-stopped
-    healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:8001/health"]
-      interval: 10s
-      timeout: 5s
-      retries: 3
-      start_period: 10s
-    networks:
-      - n8n_network
-    profiles:
-      - testing
 
 # ✅ FIX 3: Définir network explicitement
 networks:
@@ -119,4 +63,3 @@ networks:
 
 volumes:
   n8n_data:
-  moondream_models:

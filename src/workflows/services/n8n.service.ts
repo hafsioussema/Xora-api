@@ -390,6 +390,18 @@ export class N8nService {
                     workflowPayload[field] = workflowJson[field];
                 }
             }
+
+            // Strip stale credential IDs from restored JSON.
+            // Those IDs are instance-specific and often invalid after n8n data reset.
+            if (Array.isArray(workflowPayload.nodes)) {
+                workflowPayload.nodes = workflowPayload.nodes.map((node: any) => {
+                    if (node && typeof node === 'object' && 'credentials' in node) {
+                        const { credentials, ...rest } = node;
+                        return rest;
+                    }
+                    return node;
+                });
+            }
             
             // Ensure REQUIRED fields always exist
             if (!workflowPayload.name) {

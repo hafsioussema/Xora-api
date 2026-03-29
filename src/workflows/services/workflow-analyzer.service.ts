@@ -170,20 +170,40 @@ export class WorkflowAnalyzerService {
    * Find nodes that are chained sequentially
    */
   private findSequentialNodes(nodes: any[], connections: any): any[] {
-    const sequential: any[] = [];
-    let current = nodes[0];
+    let bestChain: any[] = [];
 
-    while (current) {
-      sequential.push(current);
-      // Check if this node connects to another in our list
-      const nextNode = nodes.find((n) =>
-        connections[current.id]?.some((conn: any) => conn.node === n.id),
-      );
-      if (!nextNode) break;
-      current = nextNode;
+    for (const startNode of nodes) {
+      const chain: any[] = [];
+      const visited = new Set<string>();
+      let current: any = startNode;
+
+      while (current) {
+        const currentKey = current.id || current.name;
+        if (!currentKey || visited.has(currentKey)) {
+          break;
+        }
+
+        visited.add(currentKey);
+        chain.push(current);
+
+        const outgoingTargets = this.getOutgoingTargets(current, connections);
+        const nextNode = nodes.find((n) =>
+          outgoingTargets.includes(n.id) || outgoingTargets.includes(n.name),
+        );
+
+        if (!nextNode) {
+          break;
+        }
+
+        current = nextNode;
+      }
+
+      if (chain.length > bestChain.length) {
+        bestChain = chain;
+      }
     }
 
-    return sequential.length > 1 ? sequential : [];
+    return bestChain.length > 1 ? bestChain : [];
   }
 
   /**
@@ -202,11 +222,20 @@ export class WorkflowAnalyzerService {
     const nodesWithoutErrorHandling: any[] = [];
 
     criticalNodes.forEach((node) => {
+      const continueOnFail =
+        node?.continueOnFail === true ||
+        node?.parameters?.options?.continueOnFail === true;
+
+      if (continueOnFail) {
+        return;
+      }
+
       // Check if node has error catch node attached
-      const hasErrorHandler = connections[node.id]?.some(
-        (conn: any) =>
-          nodes.find((n) => n.id === conn.node)?.type === 'n8n-nodes-base.errorTrigger',
-      );
+      const outgoingTargets = this.getOutgoingTargets(node, connections);
+      const hasErrorHandler = outgoingTargets.some((target) => {
+        const targetNode = nodes.find((n) => n.id === target || n.name === target);
+        return targetNode?.type === 'n8n-nodes-base.errorTrigger';
+      });
 
       if (!hasErrorHandler) {
         nodesWithoutErrorHandling.push(node);
@@ -388,10 +417,12 @@ ${JSON.stringify(
 n8n Documentation context:
 ${documentation.substring(0, 2000)}
 
-Return a JSON array with enriched recommendations. Include: impactScore, effortScore, whyThisHelps, estimatedSavings for each.`;
+Return ONLY a valid JSON array. Do NOT use markdown fences.
+Include: impactScore, effortScore, whyThisHelps, estimatedSavings for each.`;
 
       const enrichedText = await this.aiOrchestrator.generateWithRAG(prompt, documentation);
-      const enrichedList = JSON.parse(enrichedText);
+      const enrichedList = this.parseAIJsonArray(enrichedText);
+      this.logger.debug(`🧠 Parsed AI enrichment payload with ${enrichedList.length} items`);
 
       return recommendations.map((rec, idx) => {
         const enriched = enrichedList[idx] || {};
@@ -428,6 +459,96 @@ Return a JSON array with enriched recommendations. Include: impactScore, effortS
         },
       }));
     }
+  }
+
+  private getOutgoingTargets(node: any, connections: any): string[] {
+    if (!connections || !node) {
+      return [];
+    }
+
+    const sourceKeyCandidates = [node.id, node.name].filter(Boolean);
+
+    for (const sourceKey of sourceKeyCandidates) {
+      const sourceConnections = connections[sourceKey];
+      if (!sourceConnections) {
+        continue;
+      }
+
+      // Legacy/simple shape: [{ node: 'nextId' }]
+      if (Array.isArray(sourceConnections)) {
+        return sourceConnections
+          .map((conn: any) => conn?.node)
+          .filter((target: any) => typeof target === 'string');
+      }
+
+      // n8n canonical shape: { main: [[{ node, type, index }], ...] }
+      if (Array.isArray(sourceConnections.main)) {
+        return sourceConnections.main
+          .flatMap((branch: any) => (Array.isArray(branch) ? branch : []))
+          .map((conn: any) => conn?.node)
+          .filter((target: any) => typeof target === 'string');
+      }
+    }
+
+    return [];
+  }
+
+  private parseAIJsonArray(raw: string): any[] {
+    if (!raw || typeof raw !== 'string') {
+      throw new Error('AI response is empty or invalid');
+    }
+
+    const trimmed = raw.trim();
+
+    const tryParse = (text: string): any[] | null => {
+      try {
+        const parsed = JSON.parse(text);
+        if (Array.isArray(parsed)) {
+          return parsed;
+        }
+        if (parsed && Array.isArray(parsed.recommendations)) {
+          return parsed.recommendations;
+        }
+        return null;
+      } catch {
+        return null;
+      }
+    };
+
+    // 1) Direct parse
+    const direct = tryParse(trimmed);
+    if (direct) {
+      return direct;
+    }
+
+    // 2) Strip markdown fences
+    const fenced = trimmed.match(/```(?:json)?\s*([\s\S]*?)\s*```/i);
+    if (fenced?.[1]) {
+      const parsed = tryParse(fenced[1].trim());
+      if (parsed) {
+        return parsed;
+      }
+    }
+
+    // 3) Extract first JSON array block
+    const arrayBlock = trimmed.match(/\[[\s\S]*\]/);
+    if (arrayBlock?.[0]) {
+      const parsed = tryParse(arrayBlock[0]);
+      if (parsed) {
+        return parsed;
+      }
+    }
+
+    // 4) Extract first JSON object block (with recommendations key)
+    const objectBlock = trimmed.match(/\{[\s\S]*\}/);
+    if (objectBlock?.[0]) {
+      const parsed = tryParse(objectBlock[0]);
+      if (parsed) {
+        return parsed;
+      }
+    }
+
+    throw new Error('Could not parse AI enrichment JSON');
   }
 
   /**
@@ -489,22 +610,39 @@ Return a JSON array with enriched recommendations. Include: impactScore, effortS
     ];
 
     const scores: any = {};
+    const categoryWeights: Record<string, number> = {};
 
     categories.forEach((cat) => {
       const catRecs = recommendations.filter((r) => r.category === cat);
       if (catRecs.length === 0) {
         scores[cat.replace('-', '')] = 10; // No issues = perfect score
+        categoryWeights[cat] = 1;
       } else {
         const avgScore =
           catRecs.reduce((sum, r) => sum + (10 - r.impactScore), 0) / catRecs.length;
         scores[cat.replace('-', '')] = Math.max(0, Math.min(10, Math.round(avgScore)));
+
+        // Categories with detected issues should influence overall score more.
+        // This avoids inflated overall scores when only one category has problems.
+        categoryWeights[cat] = Math.min(3, 1 + catRecs.length);
       }
     });
 
-    // Overall = average of all categories
-    const allScores = Object.values(scores) as number[];
-    scores.overall = Math.round(
-      allScores.reduce((a, b) => a + b, 0) / allScores.length,
+    // Overall = weighted average of categories
+    // (issue categories count more than clean categories)
+    let weightedSum = 0;
+    let totalWeight = 0;
+    categories.forEach((cat) => {
+      const key = cat.replace('-', '');
+      const weight = categoryWeights[cat] || 1;
+      weightedSum += (scores[key] || 0) * weight;
+      totalWeight += weight;
+    });
+
+    scores.overall = Math.round(weightedSum / Math.max(totalWeight, 1));
+
+    this.logger.debug(
+      `📈 Score breakdown => security:${scores.security}, performance:${scores.performance}, cost:${scores.cost}, errorhandling:${scores.errorhandling}, efficiency:${scores.efficiency}, overall:${scores.overall}`,
     );
 
     return scores;

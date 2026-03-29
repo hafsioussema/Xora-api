@@ -4,7 +4,6 @@ import { JwtAuthGuard } from '../../auth/guards/jwt-auth.guard';
 import { RAGWorkflowGeneratorService } from '../services/rag-workflow-generator.service';
 import { GenerateWorkflowDto, GenerateWorkflowResponseDto } from '../dto/generate-workflow.dto';
 import { AIScreenshotOrchestratorService } from '../services/ai-screenshot-orchestrator.service';
-import { VisionAnalysisOrchestratorService } from '../services/vision-analysis-orchestrator.service';
 import {
   ScreenshotUploadDto,
   WorkflowStructureAnalysis,
@@ -19,10 +18,7 @@ import { WorkflowsService } from '../../workflows/workflows.service';
 
 /**
  * Controller for AI-powered workflow generation
- * Features 3-tier vision analysis fallback:
- * Tier 1: Gemini 2.5 Flash (premium quality)
- * Tier 2: Moondream 2B Docker (free, unlimited)
- * Tier 3: Basic degraded mode
+ * Screenshot/Sketch flow uses single-agent Gemini vision with RAG context.
  */
 @ApiTags('AI Workflows')
 @ApiBearerAuth()
@@ -33,7 +29,6 @@ export class AIWorkflowController {
     constructor(
         private ragService: RAGWorkflowGeneratorService,
         private screenshotService: AIScreenshotOrchestratorService,
-        private visionOrchestrator: VisionAnalysisOrchestratorService,
         private workflowsService: WorkflowsService,
     ) { }
 
@@ -50,8 +45,8 @@ export class AIWorkflowController {
             throw new HttpException(
                 {
                     statusCode: HttpStatus.TOO_MANY_REQUESTS,
-                    message: 'API quota exceeded. Using Moondream fallback...',
-                    detail: 'The Gemini API has reached its daily limit. Falling back to Moondream.',
+                    message: 'API quota exceeded.',
+                    detail: 'The Gemini API has reached its daily limit. Please retry later.',
                     retryAfter: '24h',
                 },
                 HttpStatus.TOO_MANY_REQUESTS,
@@ -103,16 +98,14 @@ export class AIWorkflowController {
     @Get('vision/health')
     @ApiOperation({
         summary: 'Check vision analysis services health',
-        description: 'Checks status of Gemini and Moondream vision services',
+        description: 'Checks status of Gemini vision generation mode',
     })
     async checkVisionHealth() {
         this.logger.debug('🔍 Checking vision services health...');
 
-        const moondreamStatus = await this.visionOrchestrator.checkMoondreamHealth();
-
         return {
             status: 'ok',
-            moondream: moondreamStatus,
+            mode: 'gemini-rag-direct',
             timestamp: new Date().toISOString(),
         };
     }
@@ -199,8 +192,8 @@ export class AIWorkflowController {
     @Post('screenshot/analyze')
     @UseInterceptors(FileInterceptor('file'))
     @ApiOperation({
-        summary: 'Analyze screenshot for workflow structure (with fallback)',
-        description: 'Uses 3-tier vision analysis: Gemini → Moondream → Degraded mode',
+        summary: 'Analyze screenshot and generate workflow (direct single-agent)',
+        description: 'Single Gemini vision agent generates n8n JSON directly, enriched by RAG syntax context',
     })
     async analyzeScreenshot(
         @UploadedFile() file: Express.Multer.File,
@@ -217,30 +210,16 @@ export class AIWorkflowController {
             const buffer = file.buffer;
             const base64 = buffer.toString('base64');
 
-            // Step 1: Vision Analysis with fallback orchestrator
-            this.logger.log('📸 Step 1: Performing vision analysis with fallback strategy...');
-            const { analysis, tier } = await this.visionOrchestrator.analyzeImageWithFallback(
+            // Single-agent generation: image/sketch -> n8n JSON directly
+            this.logger.log('🧠 Step 1: Direct vision-to-workflow generation...');
+            const { workflow, analysis } = await this.screenshotService.generateWorkflowDirectFromImage(
                 base64,
-                'screenshot',
                 body?.notes,
+                'screenshot',
                 file.mimetype || 'image/png',
             );
-            this.logger.log(`✅ Vision analysis complete (tier: ${tier})`);
-
-            // Step 2: Workflow Generation with fallback
-            this.logger.log('🛠️ Step 2: Generating workflow...');
-            let workflow;
-            try {
-                workflow = await this.screenshotService.generateWorkflowFromAnalysis(
-                    analysis,
-                );
-                this.logger.log('✅ Workflow generation complete');
-            } catch (workflowGenError) {
-                this.logger.warn(`⚠️ Workflow generation failed, using simplified workflow: ${workflowGenError.message}`);
-                // Fallback: Create a minimal valid n8n workflow from the analysis
-                workflow = this.createSimplifiedWorkflow(analysis);
-                this.logger.log('✅ Simplified workflow created');
-            }
+            const tier = 'gemini-rag-direct';
+            this.logger.log(`✅ Direct generation complete (tier: ${tier})`);
 
             // Step 3: Validate workflow is serializable
             this.logger.log('🔍 Step 3: Validating workflow serialization...');
@@ -301,8 +280,8 @@ export class AIWorkflowController {
     @Post('sketch/analyze')
     @UseInterceptors(FileInterceptor('file'))
     @ApiOperation({
-        summary: 'Analyze sketch for workflow structure (with fallback)',
-        description: 'Uses 3-tier vision analysis: Gemini → Moondream → Degraded mode',
+        summary: 'Analyze sketch and generate workflow (direct single-agent)',
+        description: 'Single Gemini vision agent generates nearest valid n8n JSON for unclear sketches using RAG context',
     })
     async analyzeSketch(
         @UploadedFile() file: Express.Multer.File,
@@ -318,29 +297,16 @@ export class AIWorkflowController {
 
             const sketchBase64 = file.buffer.toString('base64');
 
-            // Step 1: Vision Analysis with fallback orchestrator
-            this.logger.log('🎨 Step 1: Performing sketch vision analysis with fallback...');
-            const { analysis, tier } = await this.visionOrchestrator.analyzeImageWithFallback(
+            // Single-agent generation: image/sketch -> n8n JSON directly
+            this.logger.log('🧠 Step 1: Direct sketch-to-workflow generation...');
+            const { workflow, analysis } = await this.screenshotService.generateWorkflowDirectFromImage(
                 sketchBase64,
-                'sketch',
                 body?.notes,
+                'sketch',
                 file.mimetype || 'image/png',
             );
-            this.logger.log(`✅ Sketch vision analysis complete (tier: ${tier})`);
-
-            // Step 2: Workflow Generation with fallback
-            this.logger.log('🛠️ Step 2: Generating workflow from sketch...');
-            let workflow;
-            try {
-                workflow = await this.screenshotService.generateWorkflowFromAnalysis(
-                    analysis,
-                );
-                this.logger.log('✅ Sketch workflow generation complete');
-            } catch (workflowGenError) {
-                this.logger.warn(`⚠️ Sketch workflow generation failed, using simplified workflow: ${workflowGenError.message}`);
-                workflow = this.createSimplifiedWorkflow(analysis);
-                this.logger.log('✅ Simplified sketch workflow created');
-            }
+            const tier = 'gemini-rag-direct';
+            this.logger.log(`✅ Direct sketch generation complete (tier: ${tier})`);
 
             // Step 3: Validate workflow is serializable
             this.logger.log('🔍 Step 3: Validating workflow serialization...');

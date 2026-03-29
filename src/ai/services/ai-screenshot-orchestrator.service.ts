@@ -8,12 +8,13 @@ import {
   StepCorrection,
   DetectedWorkflowStep,
 } from '../dto/screenshot-analysis.dto';
+import { AIWorkflowOrchestratorService } from './ai-workflow-orchestrator.service';
 
 /**
  * AIScreenshotOrchestratorService
- * Two-agent pipeline for screenshot/sketch-to-workflow generation:
- * Agent 1: Vision Analysis - Extract workflow structure from image
- * Agent 2: Workflow Generation - Create n8n workflow from structure
+ * Single-agent vision-to-workflow generation:
+ * - The model sees the image/sketch and directly returns n8n workflow JSON
+ * - Uses RAG-enriched n8n syntax guidance from AIWorkflowOrchestratorService
  */
 @Injectable()
 export class AIScreenshotOrchestratorService {
@@ -21,7 +22,10 @@ export class AIScreenshotOrchestratorService {
   private gemini: GoogleGenerativeAI;
   private groq: Groq;
 
-  constructor(private configService: ConfigService) {
+  constructor(
+    private configService: ConfigService,
+    private aiWorkflowOrchestrator: AIWorkflowOrchestratorService,
+  ) {
     const geminiKey = this.configService.get<string>('GOOGLE_GENERATIVE_AI_KEY');
     if (geminiKey) {
       this.gemini = new GoogleGenerativeAI(geminiKey);
@@ -34,8 +38,8 @@ export class AIScreenshotOrchestratorService {
   }
 
   /**
-   * AGENT 1: Analyze screenshot/sketch image
-   * Extracts workflow structure, detected steps, and ambiguities
+   * Backward-compatible analysis endpoint.
+   * Kept for UI correction flow, but generation path now uses direct vision->workflow.
    */
   async analyzeScreenshot(
     imageBase64: string,
@@ -100,8 +104,8 @@ Extract the workflow structure in JSON format with this schema:
   }
 
   /**
-   * AGENT 2: Generate n8n workflow from analysis
-   * Creates a complete, functional n8n workflow based on detected structure
+   * Backward-compatible generation from structured analysis.
+   * New preferred path is generateWorkflowDirectFromImage().
    */
   async generateWorkflowFromAnalysis(
     analysis: WorkflowStructureAnalysis,
@@ -168,6 +172,69 @@ Return ONLY the valid JSON workflow.`;
       this.logger.error(`Failed to generate workflow: ${error.message}`);
       throw error;
     }
+  }
+
+  /**
+   * Single-agent generation: model sees image/sketch and outputs n8n JSON directly.
+   * Uses RAG context for valid n8n syntax and node configuration guidance.
+   */
+  async generateWorkflowDirectFromImage(
+    imageBase64: string,
+    userNotes?: string,
+    sourceType: 'screenshot' | 'sketch' = 'screenshot',
+    mimeType = 'image/png',
+  ): Promise<{ workflow: any; analysis: WorkflowStructureAnalysis }> {
+    this.logger.log(`🧠 Generating workflow directly from ${sourceType} with single-agent vision...`);
+
+    if (!this.gemini) {
+      throw new Error('Gemini API not configured');
+    }
+
+    const ragQuery = `Generate n8n workflow JSON from ${sourceType} image. ${userNotes || ''}`.trim();
+    const ragContext = await this.aiWorkflowOrchestrator.buildCreationPromptWithRAG(
+      ragQuery,
+      {
+        topK: 5,
+      },
+    );
+
+    const systemPrompt = `${ragContext.systemPrompt}
+
+You are in VISION MODE.
+You receive an image/sketch and optional user notes.
+You MUST infer the intended workflow and return valid n8n workflow JSON.
+
+Critical behavior rules:
+1. Do NOT create one node per sentence/step from intermediate reasoning.
+2. Build a coherent executable n8n workflow with practical nodes only.
+3. If sketch is unclear, generate the closest plausible workflow and note ambiguity in explanation.
+4. Keep workflow valid for n8n editor import (proper nodes + connections + settings).
+5. Return strict JSON object with keys: "workflow" and "explanation" only.`;
+
+    const userPrompt = `Source type: ${sourceType}
+User notes: ${userNotes || 'None'}
+
+Analyze the attached image and generate the workflow directly.`;
+
+    const text = await this.callGeminiWithVision(
+      imageBase64,
+      systemPrompt,
+      userPrompt,
+      mimeType,
+    );
+
+    const parsed = this.parseVisionWorkflowResponse(text);
+    const sanitized = this.sanitizeWorkflow(parsed.workflow);
+    const analysis = this.deriveAnalysisFromWorkflow(
+      sanitized,
+      sourceType,
+      parsed.explanation,
+    );
+
+    return {
+      workflow: sanitized,
+      analysis,
+    };
   }
 
   /**
@@ -260,6 +327,94 @@ Return ONLY the valid JSON workflow.`;
       // Note: We could fallback to Groq if available, but Groq doesn't have vision yet
       throw error;
     }
+  }
+
+  private parseVisionWorkflowResponse(response: string): {
+    workflow: any;
+    explanation: string;
+  } {
+    try {
+      const cleaned = response.replace(/```json\n?|```/g, '').trim();
+      const parsed = JSON.parse(cleaned);
+
+      if (parsed?.workflow && parsed.workflow.nodes && parsed.workflow.connections !== undefined) {
+        return {
+          workflow: parsed.workflow,
+          explanation: parsed.explanation || 'Workflow generated from image/sketch.',
+        };
+      }
+
+      if (parsed?.nodes && parsed.connections !== undefined) {
+        return {
+          workflow: parsed,
+          explanation: 'Workflow generated from image/sketch.',
+        };
+      }
+
+      throw new Error('Vision response does not contain a valid workflow object');
+    } catch (error) {
+      this.logger.error(`Failed to parse direct vision workflow response: ${error.message}`);
+      throw new BadRequestException('Invalid direct vision workflow response format');
+    }
+  }
+
+  private deriveAnalysisFromWorkflow(
+    workflow: any,
+    sourceType: 'screenshot' | 'sketch',
+    explanation: string,
+  ): WorkflowStructureAnalysis {
+    const detectedSteps: DetectedWorkflowStep[] = (workflow.nodes || []).map(
+      (node: any, index: number) => ({
+        id: node.id || `step_${index + 1}`,
+        order: index + 1,
+        description: node.name || node.type || `Step ${index + 1}`,
+        suggestedNodeType: node.type || 'n8n-nodes-base.noOp',
+        confidence: sourceType === 'sketch' ? 'medium' : 'high',
+        detectedServices: this.detectServices(`${node.name || ''} ${node.type || ''}`),
+        ambiguities: [],
+      }),
+    );
+
+    return {
+      detectedSteps,
+      overallStructureConfidence:
+        sourceType === 'sketch' && detectedSteps.length <= 2 ? 'unclear' : 'clear',
+      qualityIssues: [],
+      sourceType,
+      rawDescription: explanation || 'Generated directly from image/sketch.',
+    };
+  }
+
+  private detectServices(description: string): string[] {
+    const services = new Set<string>();
+    const lower = (description || '').toLowerCase();
+
+    const serviceKeywords: { [key: string]: string[] } = {
+      Gmail: ['gmail', 'google mail', 'email'],
+      Slack: ['slack'],
+      Salesforce: ['salesforce'],
+      HubSpot: ['hubspot'],
+      Stripe: ['stripe'],
+      Twilio: ['twilio', 'sms', 'whatsapp'],
+      Discord: ['discord'],
+      Telegram: ['telegram'],
+      'Google Sheets': ['google sheets', 'sheets', 'spreadsheet'],
+      PostgreSQL: ['postgresql', 'postgres', 'sql'],
+      MongoDB: ['mongodb', 'mongo'],
+      Webhook: ['webhook'],
+      'REST API': ['api', 'http'],
+    };
+
+    for (const [service, keywords] of Object.entries(serviceKeywords)) {
+      for (const keyword of keywords) {
+        if (lower.includes(keyword)) {
+          services.add(service);
+          break;
+        }
+      }
+    }
+
+    return Array.from(services);
   }
 
   /**

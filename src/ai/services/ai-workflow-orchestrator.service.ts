@@ -21,6 +21,12 @@ export interface AIWorkflowResult {
     suggestedName?: string; // Only for creation mode
 }
 
+export interface AICreationPromptContext {
+    systemPrompt: string;
+    references: any[];
+    docs: any[];
+}
+
 /**
  * AIWorkflowOrchestratorService
  *
@@ -156,6 +162,33 @@ export class AIWorkflowOrchestratorService {
             );
             throw error;
         }
+    }
+
+    /**
+     * Build a creation-ready system prompt enriched with RAG context.
+     * Used by image/sketch generation flow so it shares the same n8n syntax guidance.
+     */
+    async buildCreationPromptWithRAG(
+        prompt: string,
+        options?: {
+            platform?: string;
+            integrations?: string[];
+            category?: string;
+            topK?: number;
+        },
+    ): Promise<AICreationPromptContext> {
+        const ragContext = await this.retrieveRAGContext(prompt, options);
+        const systemPrompt = this.buildCreationSystemPrompt(
+            ragContext.workflows,
+            ragContext.docs,
+            options,
+        );
+
+        return {
+            systemPrompt,
+            references: ragContext.workflows,
+            docs: ragContext.docs,
+        };
     }
 
     /**

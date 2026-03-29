@@ -55,6 +55,7 @@ services:
     networks:
       - n8n_network
 
+
 # ✅ FIX 3: Définir network explicitement
 networks:
   n8n_network:

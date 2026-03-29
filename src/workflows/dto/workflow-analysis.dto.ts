@@ -112,6 +112,11 @@ export interface ApplyResult {
   changedWorkflow: any; // Updated n8n workflow
   errors?: string[];
   syncedToN8n: boolean;
+  mode?: 'legacy' | 'regenerate';
+  allIssuesResolved?: boolean;
+  blockingIssues?: ScoredRecommendation[];
+  reanalysis?: WorkflowAnalysisResult;
+  attemptId?: string;
 }
 
 /**

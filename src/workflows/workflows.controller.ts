@@ -21,7 +21,6 @@ import { WorkflowsService } from './workflows.service';
 import { N8nService } from './services/n8n.service';
 import { SpeechToTextService } from './services/speech-to-text.service';
 import { WorkflowAnalyzerService } from './services/workflow-analyzer.service';
-import { RecommendationApplierService } from './services/recommendation-applier.service';
 import { CreateWorkflowDto } from './dto/create-workflow.dto';
 import { SaveWorkflowVersionDto } from './dto/save-workflow-version.dto';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
@@ -37,7 +36,6 @@ export class WorkflowsController {
         private readonly n8nService: N8nService,
         private readonly speechToTextService: SpeechToTextService,
         private readonly workflowAnalyzerService: WorkflowAnalyzerService,
-        private readonly recommendationApplierService: RecommendationApplierService,
         private readonly pctBillingService: PctBillingService,
     ) { }
 
@@ -553,76 +551,6 @@ export class WorkflowsController {
         } catch (error: any) {
             throw new HttpException(
                 error.message || 'Failed to estimate workflow analysis cost',
-                HttpStatus.BAD_REQUEST,
-            );
-        }
-    }
-
-    @Post(':id/optimizer/apply-all')
-    @ApiBearerAuth('JWT')
-    @ApiOperation({ summary: 'Apply all recommendations and sync to n8n' })
-    @ApiResponse({ status: 200, description: 'Recommendations applied successfully' })
-    @ApiParam({ name: 'id', description: 'MongoDB Workflow ID' })
-    async applyAllRecommendations(
-        @Param('id') workflowId: string,
-        @Body() body: { recommendations: any[] },
-        @Request() req,
-    ) {
-        try {
-            const workflow = await this.workflowsService.findOne(workflowId, req.user.userId);
-            if (!workflow) {
-                throw new BadRequestException('Workflow not found');
-            }
-
-            const result = await this.recommendationApplierService.applyAllRecommendations(
-                workflowId,
-                workflow.n8nWorkflowId,
-                body.recommendations,
-                req.user.userId,
-            );
-
-            return {
-                success: result.success,
-                data: result,
-            };
-        } catch (error: any) {
-            throw new HttpException(
-                error.message || 'Failed to apply recommendations',
-                HttpStatus.BAD_REQUEST,
-            );
-        }
-    }
-
-    @Post(':id/optimizer/apply-single')
-    @ApiBearerAuth('JWT')
-    @ApiOperation({ summary: 'Apply a single recommendation and sync to n8n' })
-    @ApiResponse({ status: 200, description: 'Recommendation applied successfully' })
-    @ApiParam({ name: 'id', description: 'MongoDB Workflow ID' })
-    async applySingleRecommendation(
-        @Param('id') workflowId: string,
-        @Body() body: { recommendation: any },
-        @Request() req,
-    ) {
-        try {
-            const workflow = await this.workflowsService.findOne(workflowId, req.user.userId);
-            if (!workflow) {
-                throw new BadRequestException('Workflow not found');
-            }
-
-            const result = await this.recommendationApplierService.applySingleRecommendation(
-                workflowId,
-                workflow.n8nWorkflowId,
-                body.recommendation,
-                req.user.userId,
-            );
-
-            return {
-                success: true,
-                data: result,
-            };
-        } catch (error: any) {
-            throw new HttpException(
-                error.message || 'Failed to apply recommendation',
                 HttpStatus.BAD_REQUEST,
             );
         }

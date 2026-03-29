@@ -27,6 +27,7 @@ import { AIModule } from './ai/ai.module';
 import { RagModule } from './rag/rag.module';
 import { ChatModule } from './chat/chat.module';
 import { BudgetGuardModule } from './budget-guard/budget-guard.module';
+import { NewsModule } from './news/news.module';
 import { TeachableModule } from './teachable/teachable.module';
 
 @Module({
@@ -70,6 +71,7 @@ import { TeachableModule } from './teachable/teachable.module';
     RagModule,
     ChatModule,
     BudgetGuardModule,
+    NewsModule,
     TeachableModule,
   ],
   controllers: [AppController],

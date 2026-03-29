@@ -16,6 +16,8 @@ from app.dependencies import (
 )
 from app.models.backtests import BacktestCompareRequest, BacktestRunRequest, BacktestOptimizeRequest, BacktestParameters
 from app.services.backtesting import BacktestingService
+from app.services.analytics_p0_reference import build_p0_reference_dataset
+from app.services.analytics_intelligence import AnalyticsIntelligenceService
 
 router = APIRouter(prefix="/api/v1/backtest", tags=["Backtesting"])
 logger = logging.getLogger(__name__)
@@ -266,4 +268,83 @@ async def get_costs(
 ):
     """Get dynamic cost estimate (spread, slippage, fees) for a symbol/timeframe."""
     return svc.get_dynamic_costs(symbol=symbol.replace("-", "/"), timeframe=timeframe)
+
+
+@router.get("/analytics/p0-reference")
+async def get_analytics_p0_reference(
+    auth_user_id: str = Depends(get_authenticated_user_id),
+):
+    """Return fixed dataset used to validate KPI and performance curve consistency in UI."""
+    _ = auth_user_id
+    return build_p0_reference_dataset()
+
+
+@router.get("/analytics/regimes")
+async def get_regime_comparison(
+    symbol: str | None = Query(default=None),
+    timeframe: str | None = Query(default=None),
+    limit: int = Query(default=300, ge=1, le=2000),
+    db: AsyncIOMotorDatabase = Depends(get_database),
+    auth_user_id: str = Depends(get_authenticated_user_id),
+):
+    """Comparative strategy performance segmented by market regime."""
+    if db is None:
+        raise HTTPException(status_code=503, detail="MongoDB is not connected")
+    svc = AnalyticsIntelligenceService(db)
+    return await svc.get_regime_comparison(
+        user_id=auth_user_id,
+        symbol=symbol,
+        timeframe=timeframe,
+        limit=limit,
+    )
+
+
+@router.get("/analytics/heatmaps")
+async def get_performance_heatmaps(
+    symbol: str | None = Query(default=None),
+    timeframe: str | None = Query(default=None),
+    limit: int = Query(default=300, ge=1, le=2000),
+    db: AsyncIOMotorDatabase = Depends(get_database),
+    auth_user_id: str = Depends(get_authenticated_user_id),
+):
+    """Performance heatmaps across hour/day/timeframe/asset dimensions."""
+    if db is None:
+        raise HTTPException(status_code=503, detail="MongoDB is not connected")
+    svc = AnalyticsIntelligenceService(db)
+    return await svc.get_performance_heatmaps(
+        user_id=auth_user_id,
+        symbol=symbol,
+        timeframe=timeframe,
+        limit=limit,
+    )
+
+
+@router.post("/analytics/weekly-report/generate")
+async def generate_weekly_report(
+    lookback_days: int = Query(default=7, ge=1, le=30),
+    db: AsyncIOMotorDatabase = Depends(get_database),
+    auth_user_id: str = Depends(get_authenticated_user_id),
+):
+    """Generate and persist a weekly analytics report on-demand."""
+    if db is None:
+        raise HTTPException(status_code=503, detail="MongoDB is not connected")
+    svc = AnalyticsIntelligenceService(db)
+    return await svc.generate_and_store_weekly_report(
+        user_id=auth_user_id,
+        lookback_days=lookback_days,
+        trigger="manual",
+    )
+
+
+@router.get("/analytics/weekly-reports")
+async def list_weekly_reports(
+    limit: int = Query(default=20, ge=1, le=200),
+    db: AsyncIOMotorDatabase = Depends(get_database),
+    auth_user_id: str = Depends(get_authenticated_user_id),
+):
+    """List persisted weekly analytics reports history for the authenticated user."""
+    if db is None:
+        raise HTTPException(status_code=503, detail="MongoDB is not connected")
+    svc = AnalyticsIntelligenceService(db)
+    return await svc.list_weekly_reports(user_id=auth_user_id, limit=limit)
 

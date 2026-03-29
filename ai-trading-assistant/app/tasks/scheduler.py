@@ -9,6 +9,7 @@ import asyncio
 
 import structlog
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
+from apscheduler.triggers.cron import CronTrigger
 from apscheduler.triggers.interval import IntervalTrigger
 
 from app.config import settings
@@ -25,6 +26,8 @@ from app.services.orchestrators_portfolio import PortfolioOrchestrator
 from app.services.rag_ingestion import RAGIngestionService
 from app.services.embedding import EmbeddingService
 from app.services.vector_store import VectorStoreService
+from app.services.analytics_intelligence import AnalyticsIntelligenceService
+from app.services.decision_engine import DecisionEngineService
 
 logger = structlog.get_logger(__name__)
 
@@ -145,6 +148,90 @@ async def _collect_compute_predict_explain_risk_alert():
         logger.error("scheduled_job_failed", error=str(exc), exc_info=True)
 
 
+async def _generate_weekly_analytics_reports():
+    """Generate and persist weekly analytics reports for users with completed backtests."""
+    if not _chat_idle.is_set():
+        try:
+            await asyncio.wait_for(_chat_idle.wait(), timeout=60.0)
+        except asyncio.TimeoutError:
+            logger.info("weekly_report_scheduler_deferred_chat_active")
+            return
+
+    try:
+        db = get_database()
+        if db is None:
+            logger.warning("weekly_report_scheduler_skipped_no_db")
+            return
+
+        svc = AnalyticsIntelligenceService(db)
+        user_ids = await db["backtests"].distinct("user_id", {"status": "completed"})
+        generated = 0
+
+        for user_id in user_ids:
+            if not user_id:
+                continue
+            await svc.generate_and_store_weekly_report(
+                user_id=str(user_id),
+                lookback_days=max(1, int(settings.weekly_report_lookback_days)),
+                trigger="scheduled",
+            )
+            generated += 1
+
+        logger.info("weekly_reports_generated", users=generated)
+    except Exception as exc:
+        logger.error("weekly_report_scheduler_failed", error=str(exc), exc_info=True)
+
+
+async def _auto_resolve_decisions_and_dispatch_alerts():
+    """Resolve pending decisions from SL/TP and dispatch real confidence alerts."""
+    if not _chat_idle.is_set():
+        try:
+            await asyncio.wait_for(_chat_idle.wait(), timeout=60.0)
+        except asyncio.TimeoutError:
+            logger.info("decision_automation_scheduler_deferred_chat_active")
+            return
+
+    try:
+        db = get_database()
+        if db is None:
+            logger.warning("decision_automation_scheduler_skipped_no_db")
+            return
+
+        svc = DecisionEngineService(db)
+        pending_user_ids = await db["decision_history"].distinct("user_id", {"outcome": "pending"})
+        alert_user_ids = await db["decision_alert_preferences"].distinct("user_id", {"enabled": True})
+        user_ids = {str(uid) for uid in pending_user_ids + alert_user_ids if uid}
+
+        resolved_total = 0
+        dispatched_total = 0
+        users_processed = 0
+
+        for user_id in user_ids:
+            resolution = await svc.auto_resolve_pending_outcomes(
+                user_id=user_id,
+                lookback_hours=settings.decision_outcome_auto_resolve_lookback_hours,
+                limit=settings.decision_outcome_auto_resolve_limit,
+                trigger="scheduled",
+            )
+            dispatch = await svc.dispatch_confidence_alerts(
+                user_id=user_id,
+                limit=100,
+                trigger="scheduled",
+            )
+            resolved_total += int((resolution.get("summary") or {}).get("resolved", 0) or 0)
+            dispatched_total += int((dispatch.get("summary") or {}).get("sent", 0) or 0)
+            users_processed += 1
+
+        logger.info(
+            "decision_automation_scheduler_completed",
+            users=users_processed,
+            resolved=resolved_total,
+            dispatched=dispatched_total,
+        )
+    except Exception as exc:
+        logger.error("decision_automation_scheduler_failed", error=str(exc), exc_info=True)
+
+
 def start_scheduler():
     """Register jobs and start the scheduler."""
     if not settings.scheduler_enabled:
@@ -159,6 +246,31 @@ def start_scheduler():
         replace_existing=True,
         next_run_time=datetime.now(timezone.utc),
     )
+
+    if settings.weekly_report_scheduler_enabled:
+        scheduler.add_job(
+            _generate_weekly_analytics_reports,
+            trigger=CronTrigger(
+                day_of_week=settings.weekly_report_scheduler_day_of_week,
+                hour=settings.weekly_report_scheduler_hour_utc,
+                minute=settings.weekly_report_scheduler_minute_utc,
+                timezone="UTC",
+            ),
+            id="weekly_analytics_report_job",
+            name="Weekly analytics report generation",
+            replace_existing=True,
+        )
+
+    if settings.decision_outcome_scheduler_enabled:
+        scheduler.add_job(
+            _auto_resolve_decisions_and_dispatch_alerts,
+            trigger=IntervalTrigger(minutes=settings.decision_outcome_scheduler_interval_minutes),
+            id="decision_automation_job",
+            name="Decision Automation: auto-resolve outcomes + dispatch alerts",
+            replace_existing=True,
+            next_run_time=datetime.now(timezone.utc),
+        )
+
     scheduler.start()
     logger.info("scheduler_started", interval_minutes=settings.data_collection_interval_minutes)
 

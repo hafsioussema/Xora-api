@@ -165,7 +165,7 @@ export class NFTService {
 
   async processSingleNFTGeneration(data: any): Promise<any> {
     const { prompt, modelId, supply, styles, steps, provider, apiKey, referenceImage, userId, i, creditsUsed } = data;
-    
+
     // 1) Generate image with AI
     const imageUrl = await this.generateImage(prompt, modelId, styles, i, provider, apiKey, referenceImage);
 
@@ -398,10 +398,10 @@ export class NFTService {
 
   private async generateImageFree(fullPrompt: string, index: number, referenceImage?: string): Promise<string> {
     console.log('[NFTService] Requesting free image generation via Pollinations...');
-    
+
     // Pollinations.ai API Integration based on official v1/images/generations endpoint
     const pollinationsKey = this.configService.get<string>('POLLINATIONS_API_KEY');
-    
+
     if (pollinationsKey) {
       try {
         const response = await fetch('https://gen.pollinations.ai/v1/images/generations', {
@@ -426,7 +426,7 @@ export class NFTService {
             return `data:image/jpeg;base64,${data.data[0].b64_json}`;
           }
         }
-        
+
         console.warn(`[NFTService] Pollinations API returned status: ${response.status}`);
         const errorText = await response.text().catch(() => '');
         console.error(`[NFTService] Pollinations Error details:`, errorText);

@@ -2186,7 +2186,45 @@ class ChatAgentService:
             return f"🛡️ **Risk Level: {level}** (Score: {score:.1f}/100)"
 
         if tool_name == "explain":
-            narrative = output.get('narrative', 'No explanation available.')
-            return f"📊 **Market Analysis**\n\n{narrative}"
+            return ChatAgentService._build_explain_narrative(output)
 
         return "Command completed."
+
+    @staticmethod
+    def _build_explain_narrative(output: dict) -> str:
+        """Build a human-readable narrative from ExplanationOrchestrator output."""
+        narrative = output.get('narrative')
+        if narrative:
+            return f"📊 **Market Analysis**\n\n{narrative}"
+
+        symbol = output.get('symbol', 'Unknown')
+        prediction = output.get('prediction', '')
+        confidence = output.get('confidence', 0)
+        features = output.get('feature_importances') or output.get('features') or []
+        status = output.get('status', '')
+
+        if status == 'no_prediction':
+            return f"📊 **Market Analysis** — {symbol}\n\nNo prediction data available yet. Run a prediction first."
+        if status == 'error':
+            return f"📊 **Market Analysis** — {symbol}\n\n⚠️ {output.get('message', 'Explanation service error.')}"
+
+        lines = [f"📊 **Market Analysis** — {symbol}"]
+
+        if prediction:
+            emoji = "📈" if prediction.lower() == "bullish" else "📉" if prediction.lower() == "bearish" else "➡️"
+            conf_pct = confidence * 100 if isinstance(confidence, float) and confidence <= 1 else confidence
+            lines.append(f"\n{emoji} **Direction: {prediction.upper()}** (Confidence: {conf_pct:.1f}%)")
+
+        if features and isinstance(features, list):
+            lines.append("\n**Key Drivers:**")
+            for i, feat in enumerate(features[:6]):
+                name = feat.get('feature') or feat.get('name', f'Feature {i+1}')
+                importance = feat.get('importance', feat.get('weight', 0))
+                direction = feat.get('direction', '')
+                arrow = "↑" if direction == 'positive' else "↓" if direction == 'negative' else "•"
+                lines.append(f"  {arrow} **{name}**: {abs(importance):.4f}")
+
+        if not prediction and not features:
+            lines.append("\nNo detailed explanation data available.")
+
+        return "\n".join(lines)

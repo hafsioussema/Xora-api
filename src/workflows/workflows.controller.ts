@@ -21,10 +21,11 @@ import { WorkflowsService } from './workflows.service';
 import { N8nService } from './services/n8n.service';
 import { SpeechToTextService } from './services/speech-to-text.service';
 import { WorkflowAnalyzerService } from './services/workflow-analyzer.service';
-import { RecommendationApplierService } from './services/recommendation-applier.service';
 import { CreateWorkflowDto } from './dto/create-workflow.dto';
+import { SaveWorkflowVersionDto } from './dto/save-workflow-version.dto';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { Workflow } from './schemas/workflow.schema';
+import { PctBillingService } from '../billing/pct-billing.service';
 
 @ApiTags('Workflows')
 @Controller('workflows')
@@ -35,7 +36,7 @@ export class WorkflowsController {
         private readonly n8nService: N8nService,
         private readonly speechToTextService: SpeechToTextService,
         private readonly workflowAnalyzerService: WorkflowAnalyzerService,
-        private readonly recommendationApplierService: RecommendationApplierService,
+        private readonly pctBillingService: PctBillingService,
     ) { }
 
     // ════════════════════════════════════════════════════
@@ -291,12 +292,104 @@ export class WorkflowsController {
             throw new BadRequestException('instruction is required');
         }
 
-        return this.workflowsService.editWorkflowWithAi(
+        const userId = req?.user?.userId;
+        if (!userId) {
+            throw new HttpException('User not authenticated', HttpStatus.UNAUTHORIZED);
+        }
+
+        const estimate = this.pctBillingService.estimate('workflow-ai-edit', body.instruction);
+        const affordability = await this.pctBillingService.ensureCanAfford(userId, estimate.minimumPct);
+        if (!affordability.canAfford) {
+            throw new HttpException(
+                {
+                    statusCode: HttpStatus.PAYMENT_REQUIRED,
+                    message: 'Insufficient PCT balance',
+                    detail: `At least ${estimate.minimumPct} PCT required. Current balance: ${affordability.balance} PCT.`,
+                    billing: {
+                        feature: estimate.feature,
+                        complexity: estimate.complexity,
+                        estimatedPct: estimate.estimatedPct,
+                        minPct: estimate.minimumPct,
+                        maxPct: estimate.maximumPct,
+                    },
+                },
+                HttpStatus.PAYMENT_REQUIRED,
+            );
+        }
+
+        const result = await this.workflowsService.editWorkflowWithAi(
             id,
-            req.user.userId,
+            userId,
             body.instruction,
             !!body.forceApply,
         );
+
+        const settlement = await this.pctBillingService.settleCharge(userId, estimate);
+        if (!settlement) {
+            throw new HttpException(
+                {
+                    statusCode: HttpStatus.CONFLICT,
+                    message: 'AI edit succeeded but payment settlement failed',
+                    code: 'PARTIAL_SUCCESS_PAYMENT_FAILED',
+                },
+                HttpStatus.CONFLICT,
+            );
+        }
+
+        return {
+            ...result,
+            billing: {
+                charged: true,
+                chargeId: settlement.chargeId,
+                feature: settlement.feature,
+                complexity: settlement.complexity,
+                chargedPct: settlement.chargedPct,
+                balanceBefore: settlement.balanceBefore,
+                balanceAfter: settlement.balanceAfter,
+            },
+        };
+    }
+
+    @Get(':id/ai-edit/estimate')
+    @ApiBearerAuth('JWT')
+    @ApiOperation({ summary: 'Estimate PCT cost for workflow AI edit' })
+    @ApiResponse({ status: 200, description: 'Estimated AI edit cost and affordability' })
+    @ApiParam({ name: 'id', description: 'MongoDB Workflow ID' })
+    async estimateWorkflowAiEditCost(
+        @Param('id') workflowId: string,
+        @Query('instruction') instruction: string,
+        @Request() req,
+    ) {
+        try {
+            const userId = req?.user?.userId;
+            if (!userId) {
+                throw new HttpException('User not authenticated', HttpStatus.UNAUTHORIZED);
+            }
+
+            const workflow = await this.workflowsService.findOne(workflowId, userId);
+            if (!workflow) {
+                throw new BadRequestException('Workflow not found');
+            }
+
+            const estimate = this.pctBillingService.estimate('workflow-ai-edit', instruction || '');
+            const affordability = await this.pctBillingService.ensureCanAfford(userId, estimate.minimumPct);
+
+            return {
+                success: true,
+                feature: estimate.feature,
+                complexity: estimate.complexity,
+                estimatedPct: estimate.estimatedPct,
+                minimumPct: estimate.minimumPct,
+                maximumPct: estimate.maximumPct,
+                currentBalance: affordability.balance,
+                canAffordMinimum: affordability.canAfford,
+            };
+        } catch (error: any) {
+            throw new HttpException(
+                error.message || 'Failed to estimate workflow AI edit cost',
+                HttpStatus.BAD_REQUEST,
+            );
+        }
     }
 
     @Post('voice/transcribe')
@@ -346,10 +439,29 @@ export class WorkflowsController {
         @Request() req,
     ) {
         try {
+            const userId = req?.user?.userId;
+            if (!userId) {
+                throw new HttpException('User not authenticated', HttpStatus.UNAUTHORIZED);
+            }
+
             // Fetch workflow
-            const workflow = await this.workflowsService.findOne(workflowId, req.user.userId);
+            const workflow = await this.workflowsService.findOne(workflowId, userId);
             if (!workflow) {
                 throw new BadRequestException('Workflow not found');
+            }
+
+            const estimateSignal = `${workflow?.name || ''}\n${workflow?.description || ''}`;
+            const estimate = this.pctBillingService.estimate('workflow-analysis', estimateSignal);
+            const affordability = await this.pctBillingService.ensureCanAfford(userId, estimate.minimumPct);
+            if (!affordability.canAfford) {
+                throw new HttpException(
+                    {
+                        statusCode: HttpStatus.PAYMENT_REQUIRED,
+                        message: 'Insufficient PCT balance',
+                        detail: `At least ${estimate.minimumPct} PCT required. Current balance: ${affordability.balance} PCT.`,
+                    },
+                    HttpStatus.PAYMENT_REQUIRED,
+                );
             }
 
             // Fetch n8n workflow data
@@ -366,12 +478,33 @@ export class WorkflowsController {
             const analysis = await this.workflowAnalyzerService.analyzeWorkflow(
                 n8nWorkflow,
                 documentation,
-                req.user.userId,
+                userId,
             );
+
+            const settlement = await this.pctBillingService.settleCharge(userId, estimate);
+            if (!settlement) {
+                throw new HttpException(
+                    {
+                        statusCode: HttpStatus.CONFLICT,
+                        message: 'Workflow analysis succeeded but payment settlement failed',
+                        code: 'PARTIAL_SUCCESS_PAYMENT_FAILED',
+                    },
+                    HttpStatus.CONFLICT,
+                );
+            }
 
             return {
                 success: true,
                 data: analysis,
+                billing: {
+                    charged: true,
+                    chargeId: settlement.chargeId,
+                    feature: settlement.feature,
+                    complexity: settlement.complexity,
+                    chargedPct: settlement.chargedPct,
+                    balanceBefore: settlement.balanceBefore,
+                    balanceAfter: settlement.balanceAfter,
+                },
             };
         } catch (error: any) {
             throw new HttpException(
@@ -381,61 +514,123 @@ export class WorkflowsController {
         }
     }
 
-    @Post(':id/optimizer/apply-all')
+    @Get(':id/analyze/estimate')
     @ApiBearerAuth('JWT')
-    @ApiOperation({ summary: 'Apply all recommendations and sync to n8n' })
-    @ApiResponse({ status: 200, description: 'Recommendations applied successfully' })
+    @ApiOperation({ summary: 'Estimate PCT cost for workflow analysis' })
+    @ApiResponse({ status: 200, description: 'Estimated analysis cost and affordability' })
     @ApiParam({ name: 'id', description: 'MongoDB Workflow ID' })
-    async applyAllRecommendations(
+    async estimateWorkflowAnalysisCost(
         @Param('id') workflowId: string,
-        @Body() body: { recommendations: any[] },
         @Request() req,
     ) {
         try {
-            const workflow = await this.workflowsService.findOne(workflowId, req.user.userId);
+            const userId = req?.user?.userId;
+            if (!userId) {
+                throw new HttpException('User not authenticated', HttpStatus.UNAUTHORIZED);
+            }
+
+            const workflow = await this.workflowsService.findOne(workflowId, userId);
             if (!workflow) {
                 throw new BadRequestException('Workflow not found');
             }
 
-            const result = await this.recommendationApplierService.applyAllRecommendations(
-                workflowId,
-                workflow.n8nWorkflowId,
-                body.recommendations,
-                req.user.userId,
-            );
+            const estimateSignal = `${workflow?.name || ''}\n${workflow?.description || ''}`;
+            const estimate = this.pctBillingService.estimate('workflow-analysis', estimateSignal);
+            const affordability = await this.pctBillingService.ensureCanAfford(userId, estimate.minimumPct);
 
             return {
                 success: true,
-                data: result,
+                feature: estimate.feature,
+                complexity: estimate.complexity,
+                estimatedPct: estimate.estimatedPct,
+                minimumPct: estimate.minimumPct,
+                maximumPct: estimate.maximumPct,
+                currentBalance: affordability.balance,
+                canAffordMinimum: affordability.canAfford,
             };
         } catch (error: any) {
             throw new HttpException(
-                error.message || 'Failed to apply recommendations',
+                error.message || 'Failed to estimate workflow analysis cost',
                 HttpStatus.BAD_REQUEST,
             );
         }
     }
 
-    @Post(':id/optimizer/apply-single')
+    // ════════════════════════════════════════════════════
+    //  WORKFLOW VERSIONING
+    // ════════════════════════════════════════════════════
+
+    @Post(':id/versions')
     @ApiBearerAuth('JWT')
-    @ApiOperation({ summary: 'Apply a single recommendation and sync to n8n' })
-    @ApiResponse({ status: 200, description: 'Recommendation applied successfully' })
+    @ApiOperation({ summary: 'Save a new version of the workflow' })
+    @ApiResponse({ status: 201, description: 'Version saved successfully', type: Workflow })
     @ApiParam({ name: 'id', description: 'MongoDB Workflow ID' })
-    async applySingleRecommendation(
+    async saveVersion(
         @Param('id') workflowId: string,
-        @Body() body: { recommendation: any },
+        @Body() saveVersionDto: SaveWorkflowVersionDto,
         @Request() req,
     ) {
         try {
-            const workflow = await this.workflowsService.findOne(workflowId, req.user.userId);
-            if (!workflow) {
-                throw new BadRequestException('Workflow not found');
-            }
-
-            const result = await this.recommendationApplierService.applySingleRecommendation(
+            const result = await this.workflowsService.saveVersion(
                 workflowId,
-                workflow.n8nWorkflowId,
-                body.recommendation,
+                req.user.userId,
+                saveVersionDto.workflowSnapshot,
+                saveVersionDto.message || 'Workflow snapshot',
+                saveVersionDto.type || 'minor',
+            );
+
+            return {
+                success: true,
+                message: 'Version saved successfully',
+                workflow: result,
+            };
+        } catch (error: any) {
+            throw new HttpException(
+                error.message || 'Failed to save version',
+                error.status || HttpStatus.BAD_REQUEST,
+            );
+        }
+    }
+
+    @Get(':id/versions')
+    @ApiBearerAuth('JWT')
+    @ApiOperation({ summary: 'Get version history of a workflow' })
+    @ApiResponse({ status: 200, description: 'Version history retrieved' })
+    @ApiParam({ name: 'id', description: 'MongoDB Workflow ID' })
+    async getVersionHistory(
+        @Param('id') workflowId: string,
+        @Request() req,
+    ) {
+        try {
+            const result = await this.workflowsService.getVersionHistory(workflowId, req.user.userId);
+
+            return {
+                success: true,
+                data: result,
+            };
+        } catch (error: any) {
+            throw new HttpException(
+                error.message || 'Failed to retrieve version history',
+                error.status || HttpStatus.NOT_FOUND,
+            );
+        }
+    }
+
+    @Get(':id/versions/:versionId')
+    @ApiBearerAuth('JWT')
+    @ApiOperation({ summary: 'Get a specific workflow version' })
+    @ApiResponse({ status: 200, description: 'Version retrieved' })
+    @ApiParam({ name: 'id', description: 'MongoDB Workflow ID' })
+    @ApiParam({ name: 'versionId', description: 'Version ID' })
+    async getSpecificVersion(
+        @Param('id') workflowId: string,
+        @Param('versionId') versionId: string,
+        @Request() req,
+    ) {
+        try {
+            const result = await this.workflowsService.getSpecificVersion(
+                workflowId,
+                versionId,
                 req.user.userId,
             );
 
@@ -445,8 +640,68 @@ export class WorkflowsController {
             };
         } catch (error: any) {
             throw new HttpException(
-                error.message || 'Failed to apply recommendation',
-                HttpStatus.BAD_REQUEST,
+                error.message || 'Failed to retrieve version',
+                error.status || HttpStatus.NOT_FOUND,
+            );
+        }
+    }
+
+    @Post(':id/versions/:versionId/restore')
+    @ApiBearerAuth('JWT')
+    @ApiOperation({ summary: 'Restore a workflow to a previous version (non-destructive)' })
+    @ApiResponse({ status: 200, description: 'Version restored successfully', type: Workflow })
+    @ApiParam({ name: 'id', description: 'MongoDB Workflow ID' })
+    @ApiParam({ name: 'versionId', description: 'Version ID to restore' })
+    async restoreVersion(
+        @Param('id') workflowId: string,
+        @Param('versionId') versionId: string,
+        @Request() req,
+    ) {
+        try {
+            const result = await this.workflowsService.restoreVersion(workflowId, versionId, req.user.userId);
+
+            return {
+                success: true,
+                message: 'Version restored successfully',
+                workflow: result,
+            };
+        } catch (error: any) {
+            throw new HttpException(
+                error.message || 'Failed to restore version',
+                error.status || HttpStatus.BAD_REQUEST,
+            );
+        }
+    }
+
+    @Get(':id/versions/:versionId1/:versionId2/diff')
+    @ApiBearerAuth('JWT')
+    @ApiOperation({ summary: 'Compare two versions of a workflow' })
+    @ApiResponse({ status: 200, description: 'Version comparison retrieved' })
+    @ApiParam({ name: 'id', description: 'MongoDB Workflow ID' })
+    @ApiParam({ name: 'versionId1', description: 'First version ID' })
+    @ApiParam({ name: 'versionId2', description: 'Second version ID' })
+    async compareVersions(
+        @Param('id') workflowId: string,
+        @Param('versionId1') versionId1: string,
+        @Param('versionId2') versionId2: string,
+        @Request() req,
+    ) {
+        try {
+            const result = await this.workflowsService.compareVersions(
+                workflowId,
+                versionId1,
+                versionId2,
+                req.user.userId,
+            );
+
+            return {
+                success: true,
+                data: result,
+            };
+        } catch (error: any) {
+            throw new HttpException(
+                error.message || 'Failed to compare versions',
+                error.status || HttpStatus.BAD_REQUEST,
             );
         }
     }

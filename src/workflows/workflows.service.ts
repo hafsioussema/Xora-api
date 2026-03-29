@@ -284,11 +284,21 @@ export class WorkflowsService {
         for (const local of localWorkflows) {
             if (local.n8nWorkflowId && !n8nIds.has(local.n8nWorkflowId) && local.n8nWorkflowJson) {
                 try {
-                    const result = await this.n8nService.deployWorkflow(local.n8nWorkflowJson);
-                    await this.workflowModel.updateOne({ _id: local._id }, { n8nWorkflowId: result.id, n8nActive: true });
+                    // Restore in INACTIVE mode to avoid publish-time failures when credentials are missing.
+                    // Credentials can be reattached manually in n8n editor after restore.
+                    const result = await this.n8nService.deployWorkflow(local.n8nWorkflowJson, false);
+                    await this.workflowModel.updateOne(
+                        { _id: local._id },
+                        {
+                            n8nWorkflowId: result.id,
+                            n8nActive: result.active,
+                            isActive: result.active,
+                        }
+                    );
                     stats.redeployed++;
-                } catch (e) {
-                    stats.errors.push(`Redeploy failed for ${local._id}: ${e.message}`);
+                } catch (e: any) {
+                    const details = e?.response?.data?.message || e?.message || 'Unknown error';
+                    stats.errors.push(`Redeploy failed for ${local._id}: ${details}`);
                 }
             }
         }
@@ -697,5 +707,322 @@ export class WorkflowsService {
         }
 
         return workflow;
+    }
+
+    /**
+     * Calculate diff between two workflow versions
+     */
+    private calculateWorkflowDiff(oldWorkflow: any, newWorkflow: any): { nodesAdded: number; nodesRemoved: number; connectionsChanged: number } {
+        const oldNodes = new Set((oldWorkflow.nodes || []).map((n: any) => n.id));
+        const newNodes = new Set((newWorkflow.nodes || []).map((n: any) => n.id));
+        
+        let nodesAdded = 0;
+        let nodesRemoved = 0;
+        
+        for (const nodeId of newNodes) {
+            if (!oldNodes.has(nodeId)) nodesAdded++;
+        }
+        
+        for (const nodeId of oldNodes) {
+            if (!newNodes.has(nodeId)) nodesRemoved++;
+        }
+        
+        // Simple connection diff: compare stringified connections
+        const oldConnStr = JSON.stringify(oldWorkflow.connections || {});
+        const newConnStr = JSON.stringify(newWorkflow.connections || {});
+        const connectionsChanged = oldConnStr !== newConnStr ? 1 : 0;
+        
+        return { nodesAdded, nodesRemoved, connectionsChanged };
+    }
+
+    /**
+     * Resolve a workflow version from either Mongo _id or version number selectors.
+     * Accepts values like: "<objectId>", "3", "v3", "version-3".
+     */
+    private resolveVersionFromSelector(versions: any[], selector: string): any | null {
+        if (!selector) return null;
+
+        const normalizedSelector = String(selector).trim();
+
+        return (
+            versions.find((v: any) => v?._id?.toString() === normalizedSelector) ||
+            versions.find((v: any) => `${v?.versionNumber}` === normalizedSelector) ||
+            versions.find((v: any) => `v${v?.versionNumber}` === normalizedSelector) ||
+            versions.find((v: any) => `version-${v?.versionNumber}` === normalizedSelector) ||
+            null
+        );
+    }
+
+    /**
+     * Save a new version of the workflow
+     */
+    async saveVersion(
+        id: string,
+        userId: string,
+        workflowSnapshot: Record<string, any>,
+        message: string = 'Workflow snapshot',
+        type: 'major' | 'minor' = 'minor',
+        tags: string[] = []
+    ): Promise<Workflow> {
+        const workflow = await this.workflowModel.findById(id) as any;
+        if (!workflow || workflow.userId !== userId) {
+            throw new HttpException('Workflow not found', HttpStatus.NOT_FOUND);
+        }
+
+        // Prefer latest source-of-truth from n8n editor when available.
+        // This avoids saving stale snapshots from frontend state.
+        let effectiveSnapshot: Record<string, any> = workflowSnapshot || {};
+        if (workflow.n8nWorkflowId) {
+            try {
+                const latestFromN8n = await this.n8nService.getWorkflow(workflow.n8nWorkflowId);
+                if (latestFromN8n && typeof latestFromN8n === 'object') {
+                    effectiveSnapshot = latestFromN8n;
+                }
+            } catch (error: any) {
+                this.logger.warn(`Could not fetch latest n8n workflow for version save: ${error?.message || error}`);
+            }
+        }
+
+        if (!effectiveSnapshot || Object.keys(effectiveSnapshot).length === 0) {
+            effectiveSnapshot = workflow.n8nWorkflowJson || {};
+        }
+
+        // Calculate changes from previous version
+        const lastVersion = workflow.versions?.length > 0 
+            ? workflow.versions[workflow.versions.length - 1] 
+            : null;
+        const changes = lastVersion 
+            ? this.calculateWorkflowDiff(lastVersion.workflowSnapshot, effectiveSnapshot)
+            : { nodesAdded: 0, nodesRemoved: 0, connectionsChanged: 0 };
+
+        // Create new version
+        const newVersion = {
+            versionNumber: (workflow.versions?.length || 0) + 1,
+            workflowSnapshot: effectiveSnapshot,
+            message,
+            author: userId,
+            changes,
+            type,
+            tags,
+            createdAt: new Date()
+        };
+
+        // Add version to workflow
+        if (!workflow.versions) {
+            workflow.versions = [];
+        }
+        workflow.versions.push(newVersion as any);
+        const persistedVersion = workflow.versions[workflow.versions.length - 1] as any;
+        workflow.currentVersionId = persistedVersion?._id;
+        workflow.n8nWorkflowJson = effectiveSnapshot;
+
+        return workflow.save();
+    }
+
+    /**
+     * Get all versions of a workflow
+     */
+    async getVersionHistory(id: string, userId: string): Promise<any> {
+        const workflow = await this.workflowModel.findById(id) as any;
+        if (!workflow || workflow.userId !== userId) {
+            throw new HttpException('Workflow not found', HttpStatus.NOT_FOUND);
+        }
+
+        const sortedVersions = [...(workflow.versions || [])]
+            .sort((a: any, b: any) => {
+                const av = a?.versionNumber || 0;
+                const bv = b?.versionNumber || 0;
+                return bv - av;
+            });
+
+        const explicitCurrentId = workflow.currentVersionId?.toString() || null;
+        const hasExplicitCurrent = !!explicitCurrentId && sortedVersions.some((v: any) => v?._id?.toString() === explicitCurrentId);
+        const fallbackCurrentVersionNumber = !hasExplicitCurrent && sortedVersions.length > 0
+            ? sortedVersions[0]?.versionNumber
+            : null;
+
+        const versions = sortedVersions.map((v: any) => {
+            const resolvedId = v?._id?.toString() || `version-${v?.versionNumber}`;
+            const isCurrent = hasExplicitCurrent
+                ? explicitCurrentId === v?._id?.toString()
+                : v?.versionNumber === fallbackCurrentVersionNumber;
+
+            return {
+                id: resolvedId,
+                versionNumber: v.versionNumber,
+                message: v.message,
+                author: v.author,
+                type: v.type,
+                changes: v.changes,
+                createdAt: v.createdAt,
+                tags: v.tags || [],
+                isCurrent,
+            };
+        });
+
+        return {
+            workflowId: workflow._id,
+            workflowName: workflow.name,
+            totalVersions: workflow.versions?.length || 0,
+            versions,
+        };
+    }
+
+    /**
+     * Get a specific version
+     */
+    async getSpecificVersion(id: string, versionId: string, userId: string): Promise<any> {
+        const workflow = await this.findOne(id, userId);
+        if (!workflow) {
+            throw new HttpException('Workflow not found', HttpStatus.NOT_FOUND);
+        }
+
+        const version = this.resolveVersionFromSelector(workflow.versions || [], versionId);
+        if (!version) {
+            throw new HttpException('Version not found', HttpStatus.NOT_FOUND);
+        }
+
+        return {
+            id: version._id,
+            versionNumber: version.versionNumber,
+            workflowSnapshot: version.workflowSnapshot,
+            message: version.message,
+            author: version.author,
+            type: version.type,
+            changes: version.changes,
+            createdAt: version.createdAt,
+            tags: version.tags || []
+        };
+    }
+
+    /**
+     * Restore a previous version (non-destructively)
+     * Creates a new version entry marking the restore action
+     */
+    async restoreVersion(id: string, versionId: string, userId: string): Promise<Workflow> {
+        const workflow = await this.workflowModel.findById(id) as any;
+        if (!workflow || workflow.userId !== userId) {
+            throw new HttpException('Workflow not found', HttpStatus.NOT_FOUND);
+        }
+
+        const versionToRestore = this.resolveVersionFromSelector(workflow.versions || [], versionId);
+        if (!versionToRestore) {
+            throw new HttpException('Version not found', HttpStatus.NOT_FOUND);
+        }
+
+        const restoredSnapshot = JSON.parse(
+            JSON.stringify(versionToRestore.workflowSnapshot || {}),
+        );
+
+        // Capture the latest editor state as backup source BEFORE applying restore.
+        // This guarantees auto-backup reflects what is currently in n8n editor,
+        // even when MongoDB n8nWorkflowJson is stale.
+        let currentSnapshot = workflow.n8nWorkflowJson || {};
+        if (workflow.n8nWorkflowId) {
+            try {
+                const latestFromN8n = await this.n8nService.getWorkflow(workflow.n8nWorkflowId);
+                if (latestFromN8n && typeof latestFromN8n === 'object') {
+                    currentSnapshot = latestFromN8n;
+                }
+            } catch (error: any) {
+                this.logger.warn(`Could not fetch latest n8n workflow for auto-backup: ${error?.message || error}`);
+            }
+        }
+
+        currentSnapshot = JSON.parse(JSON.stringify(currentSnapshot || {}));
+
+        // Keep n8n editor state aligned with the restored snapshot.
+        if (workflow.n8nWorkflowId) {
+            try {
+                await this.n8nService.updateWorkflow(workflow.n8nWorkflowId, restoredSnapshot);
+                if (workflow.n8nActive) {
+                    await this.n8nService.activateWorkflow(workflow.n8nWorkflowId);
+                } else {
+                    await this.n8nService.deactivateWorkflow(workflow.n8nWorkflowId);
+                }
+            } catch (error: any) {
+                this.logger.error(`Failed to restore workflow in n8n: ${error?.message || error}`);
+                throw new HttpException(
+                    `Failed to restore workflow in n8n: ${error?.message || 'unknown error'}`,
+                    HttpStatus.BAD_GATEWAY,
+                );
+            }
+        }
+
+        // Save current workflow as new version (backup before restore)
+        const backupVersion = {
+            versionNumber: (workflow.versions?.length || 0) + 1,
+            workflowSnapshot: currentSnapshot,
+            message: `Auto-backup before restoring to v${versionToRestore.versionNumber}`,
+            author: userId,
+            changes: this.calculateWorkflowDiff(
+                (workflow.versions?.[workflow.versions.length - 1]?.workflowSnapshot) || {},
+                currentSnapshot
+            ),
+            type: 'minor' as const,
+            tags: ['auto-backup'],
+            createdAt: new Date()
+        };
+
+        workflow.versions = workflow.versions || [];
+        workflow.versions.push(backupVersion as any);
+
+        // Create restore version entry
+        const restoreVersion = {
+            versionNumber: (workflow.versions?.length || 0) + 1,
+            workflowSnapshot: restoredSnapshot,
+            message: `Restored from v${versionToRestore.versionNumber}`,
+            author: userId,
+            changes: { nodesAdded: 0, nodesRemoved: 0, connectionsChanged: 0 },
+            type: 'minor' as const,
+            tags: ['restore'],
+            createdAt: new Date()
+        };
+
+        workflow.versions.push(restoreVersion as any);
+        const persistedRestoreVersion = workflow.versions[workflow.versions.length - 1] as any;
+
+        // Update workflow JSON and current version
+        workflow.n8nWorkflowJson = restoredSnapshot;
+        workflow.currentVersionId = persistedRestoreVersion?._id;
+
+        return workflow.save();
+    }
+
+    /**
+     * Compare two versions (returns diff details)
+     */
+    async compareVersions(id: string, versionId1: string, versionId2: string, userId: string): Promise<any> {
+        const workflow = await this.findOne(id, userId);
+        if (!workflow) {
+            throw new HttpException('Workflow not found', HttpStatus.NOT_FOUND);
+        }
+
+        const version1 = this.resolveVersionFromSelector(workflow.versions || [], versionId1);
+        const version2 = this.resolveVersionFromSelector(workflow.versions || [], versionId2);
+
+        if (!version1 || !version2) {
+            throw new HttpException('One or both versions not found', HttpStatus.NOT_FOUND);
+        }
+
+        const diff = this.calculateWorkflowDiff(version1.workflowSnapshot, version2.workflowSnapshot);
+
+        return {
+            version1: {
+                id: version1._id,
+                versionNumber: version1.versionNumber,
+                message: version1.message,
+                createdAt: version1.createdAt
+            },
+            version2: {
+                id: version2._id,
+                versionNumber: version2.versionNumber,
+                message: version2.message,
+                createdAt: version2.createdAt
+            },
+            changes: diff,
+            workflow1Json: version1.workflowSnapshot,
+            workflow2Json: version2.workflowSnapshot
+        };
     }
 }

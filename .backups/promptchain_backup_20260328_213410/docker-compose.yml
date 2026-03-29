@@ -1,0 +1,122 @@
+services:
+  n8n:
+    image: n8nio/n8n:latest
+    ports:
+      - "5678:5678"
+    environment:
+      - N8N_HOST=localhost
+      - N8N_PORT=5678
+      - N8N_PROTOCOL=http
+      - N8N_URL=http://localhost:5679
+      - NODE_ENV=production
+      - WEBHOOK_URL=${WEBHOOK_URL}
+      - GENERIC_TIMEZONE=Europe/Paris
+      - N8N_TRUST_PROXY=true
+      - NODE_FUNCTION_ALLOW_BUILTIN=*
+      - NODE_FUNCTION_ALLOW_EXTERNAL=*
+      # Allow embedding the editor UI without strict cookie restrictions in HTTP
+      - N8N_SECURE_COOKIE=false
+      - N8N_DISABLE_UI=false
+      # Extended data retention with pruning
+      - EXECUTIONS_DATA_MAX_AGE=87600
+      - EXECUTIONS_DATA_PRUNE_MAX_COUNT=0
+    volumes:
+      - n8n_data:/home/node/.n8n
+    restart: unless-stopped
+    dns:
+      - 8.8.8.8
+      - 8.8.4.4
+    networks:
+      - n8n_network
+
+  ngrok:
+    image: ngrok/ngrok:latest
+    command: http --domain=${NGROK_DOMAIN} n8n:5678
+    environment:
+      - NGROK_AUTHTOKEN=${NGROK_AUTHTOKEN}
+    ports:
+      - "4040:4040"
+    restart: unless-stopped
+    depends_on:
+      - n8n
+
+  nginx-n8n:
+    image: nginx:alpine
+    ports:
+      - "5679:5679"
+    volumes:
+      - ./nginx-n8n.conf:/etc/nginx/conf.d/default.conf
+    restart: unless-stopped
+    depends_on:
+      - n8n
+    # Use host network for simple access to host.docker.internal (NestJS backend on 3001)
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    networks:
+      - n8n_network
+
+  moondream-vision:
+    # To use MOCK for testing: set MOONDREAM_MOCK=true and uncomment line below
+    #build:
+    #  context: .
+    #  dockerfile: Dockerfile.moondream.mock
+    # To use REAL model: use default Dockerfile (takes 15-25 min to build first time)
+    build:
+      context: .
+      dockerfile: Dockerfile.moondream
+    ports:
+      - "8001:8001"
+    environment:
+      - HF_HOME=/models
+      - PYTORCH_ENABLE_MPS_FALLBACK=1
+      - MOONDREAM_MODEL_SIZE=2b
+      - HOST=0.0.0.0
+      - PORT=8001
+    volumes:
+      - moondream_models:/models
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8001/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 1800s
+    networks:
+      - n8n_network
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    # Allocate sufficient resources for model inference
+    deploy:
+      resources:
+        limits:
+          memory: 6G
+        reservations:
+          memory: 4G
+
+  moondream-vision-mock:
+    # Lightweight mock for rapid testing - no model download
+    build:
+      context: .
+      dockerfile: Dockerfile.moondream.mock
+    ports:
+      - "8002:8001"
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8001/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    networks:
+      - n8n_network
+    profiles:
+      - testing
+
+# ✅ FIX 3: Définir network explicitement
+networks:
+  n8n_network:
+    driver: bridge
+
+volumes:
+  n8n_data:
+  moondream_models:

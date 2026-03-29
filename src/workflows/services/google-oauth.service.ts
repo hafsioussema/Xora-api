@@ -5,8 +5,8 @@ import { Model } from 'mongoose';
 import { google } from 'googleapis';
 import { v4 as uuidv4 } from 'uuid';
 import axios from 'axios';
-import { User, UserDocument } from '../../users/schemas/user.schema';
-import { EncryptionService } from '../../common/services/encryption.service';
+import { User, UserDocument } from '@/users/schemas/user.schema';
+import { EncryptionService } from '@/common/services/encryption.service';
 
 /**
  * GoogleOAuthService

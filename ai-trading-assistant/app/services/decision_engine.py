@@ -6,6 +6,7 @@ import logging
 import uuid
 import asyncio
 import smtplib
+import math
 from email.message import EmailMessage
 from collections import defaultdict
 from datetime import datetime, timezone, timedelta
@@ -35,6 +36,9 @@ from app.repositories.decision_history_repo import DecisionHistoryRepository
 from app.services.orchestrators import PredictionOrchestrator, RiskOrchestrator
 
 logger = logging.getLogger(__name__)
+
+_RECALIBRATION_LOCKS: dict[str, asyncio.Lock] = {}
+_RECALIBRATION_LOCKS_GUARD = asyncio.Lock()
 
 
 class DecisionEngineService:
@@ -79,6 +83,53 @@ class DecisionEngineService:
             except Exception:
                 return None
         return None
+
+    async def _resolve_server_portfolio_context(self, user_id: str, symbol: str) -> dict | None:
+        if not settings.decision_recommend_use_server_portfolio_context:
+            return None
+
+        portfolio = await self.db["sandbox_portfolios"].find_one(
+            {"user_id": user_id},
+            {"_id": 0, "usdt_balance": 1, "positions": 1, "total_value": 1},
+        )
+        if not portfolio:
+            return None
+
+        def _num(value: object) -> float:
+            try:
+                return float(value or 0.0)
+            except Exception:
+                return 0.0
+
+        positions = portfolio.get("positions") or {}
+        usdt_balance = _num(portfolio.get("usdt_balance"))
+        total_value = _num(portfolio.get("total_value"))
+        if total_value <= 0:
+            positions_value = 0.0
+            for position in positions.values():
+                pos = position or {}
+                current_value = _num(pos.get("current_value"))
+                if current_value <= 0:
+                    current_value = _num(pos.get("amount")) * _num(pos.get("avg_price"))
+                positions_value += max(0.0, current_value)
+            total_value = usdt_balance + positions_value
+
+        if total_value <= 0:
+            return None
+
+        base_asset = symbol.split("/")[0].upper() if "/" in symbol else symbol.upper()
+        position = positions.get(base_asset) or {}
+        position_value = _num(position.get("current_value"))
+        if position_value <= 0:
+            position_value = _num(position.get("amount")) * _num(position.get("avg_price"))
+
+        current_exposure_pct = (position_value / total_value) * 100.0 if total_value > 0 else 0.0
+        return {
+            "portfolio_value": float(total_value),
+            "peak_portfolio_value": float(total_value),
+            "current_portfolio_value": float(total_value),
+            "current_exposure_pct": max(0.0, min(100.0, float(current_exposure_pct))),
+        }
 
     async def _get_adaptive_profile(self, user_id: str, symbol: str, timeframe: str) -> dict:
         defaults = {
@@ -128,6 +179,14 @@ class DecisionEngineService:
                 trigger="continuous",
             )
 
+    async def _get_recalibration_lock(self, key: str) -> asyncio.Lock:
+        async with _RECALIBRATION_LOCKS_GUARD:
+            lock = _RECALIBRATION_LOCKS.get(key)
+            if lock is None:
+                lock = asyncio.Lock()
+                _RECALIBRATION_LOCKS[key] = lock
+            return lock
+
     async def recalibrate_adaptive_weights(
         self,
         user_id: str,
@@ -136,136 +195,139 @@ class DecisionEngineService:
         lookback_days: int = 30,
         trigger: str = "manual",
     ) -> dict:
-        now = datetime.now(timezone.utc)
-        since = now - timedelta(days=max(1, int(lookback_days)))
+        lock_key = f"{user_id}|{symbol or '*'}|{timeframe or '*'}"
+        lock = await self._get_recalibration_lock(lock_key)
+        async with lock:
+            now = datetime.now(timezone.utc)
+            since = now - timedelta(days=max(1, int(lookback_days)))
 
-        query: dict = {
-            "user_id": user_id,
-            "created_at": {"$gte": since},
-            "outcome": {"$in": ["profit", "loss", "neutral"]},
-        }
-        if symbol:
-            query["recommendation.symbol"] = symbol
-        if timeframe:
-            query["recommendation.timeframe"] = timeframe
-
-        rows = await self.history_repo.find_many(query, sort=[("created_at", -1)], limit=1200)
-        if not rows:
-            return {
-                "status": "insufficient_data",
-                "message": "No closed outcomes found for recalibration window",
-                "sample_size_closed": 0,
+            query: dict = {
+                "user_id": user_id,
+                "created_at": {"$gte": since},
+                "outcome": {"$in": ["profit", "loss", "neutral"]},
             }
+            if symbol:
+                query["recommendation.symbol"] = symbol
+            if timeframe:
+                query["recommendation.timeframe"] = timeframe
 
-        groups: dict[tuple[str, str], list[dict]] = defaultdict(list)
-        for row in rows:
-            rec = row.get("recommendation") or {}
-            sym = str(rec.get("symbol") or "UNKNOWN/USDT")
-            tf = str(rec.get("timeframe") or "1h")
-            groups[(sym, tf)].append(row)
+            rows = await self.history_repo.find_many(query, sort=[("created_at", -1)], limit=1200)
+            if not rows:
+                return {
+                    "status": "insufficient_data",
+                    "message": "No closed outcomes found for recalibration window",
+                    "sample_size_closed": 0,
+                }
 
-        updated_profiles: list[dict] = []
-        for (sym, tf), group_rows in groups.items():
-            closed_count = len(group_rows)
-            if closed_count < self.config.recalibration_min_group_samples:
-                continue
-
-            wins = 0
-            confidence_sum = 0.0
-            action_rows: dict[str, list[dict]] = defaultdict(list)
-            for row in group_rows:
-                outcome = str(row.get("outcome") or "pending")
+            groups: dict[tuple[str, str], list[dict]] = defaultdict(list)
+            for row in rows:
                 rec = row.get("recommendation") or {}
-                conf = float(rec.get("confidence", 0.0) or 0.0)
-                action = str(rec.get("action") or "wait")
-                if outcome == "profit":
-                    wins += 1
-                confidence_sum += conf
-                action_rows[action].append(row)
+                sym = str(rec.get("symbol") or "UNKNOWN/USDT")
+                tf = str(rec.get("timeframe") or "1h")
+                groups[(sym, tf)].append(row)
 
-            global_win_rate = wins / closed_count
-            avg_conf = confidence_sum / closed_count if closed_count > 0 else 0.0
-            calibration_gap = abs(avg_conf - global_win_rate)
+            updated_profiles: list[dict] = []
+            for (sym, tf), group_rows in groups.items():
+                closed_count = len(group_rows)
+                if closed_count < self.config.recalibration_min_group_samples:
+                    continue
 
-            prediction_weight = self._clamp(
+                wins = 0
+                confidence_sum = 0.0
+                action_rows: dict[str, list[dict]] = defaultdict(list)
+                for row in group_rows:
+                    outcome = str(row.get("outcome") or "pending")
+                    rec = row.get("recommendation") or {}
+                    conf = float(rec.get("confidence", 0.0) or 0.0)
+                    action = str(rec.get("action") or "wait")
+                    if outcome == "profit":
+                        wins += 1
+                    confidence_sum += conf
+                    action_rows[action].append(row)
+
+                global_win_rate = wins / closed_count
+                avg_conf = confidence_sum / closed_count if closed_count > 0 else 0.0
+                calibration_gap = abs(avg_conf - global_win_rate)
+
+                prediction_weight = self._clamp(
                 self.config.formula_base_prediction_weight
                 - (calibration_gap * self.config.formula_prediction_gap_coeff)
                 + ((global_win_rate - self.config.formula_win_rate_center) * self.config.formula_prediction_wr_coeff),
                 self.config.formula_prediction_weight_min,
                 self.config.formula_prediction_weight_max,
             )
-            risk_weight = round(1.0 - prediction_weight, 4)
+                risk_weight = round(1.0 - prediction_weight, 4)
 
-            threshold = self._clamp(
+                threshold = self._clamp(
                 self.config.formula_threshold_base
                 + ((self.config.formula_win_rate_center - global_win_rate) * self.config.formula_threshold_wr_coeff)
                 + (calibration_gap * self.config.formula_threshold_gap_coeff),
                 self.config.formula_threshold_min,
                 self.config.formula_threshold_max,
             )
-            wait_threshold = self._clamp(
+                wait_threshold = self._clamp(
                 threshold - self.config.formula_wait_threshold_delta,
                 self.config.formula_wait_threshold_floor,
                 threshold,
             )
 
-            size_multiplier = self._clamp(
+                size_multiplier = self._clamp(
                 self.config.formula_size_base + (global_win_rate * self.config.formula_size_wr_coeff),
                 self.config.formula_size_min,
                 self.config.formula_size_max,
             )
 
-            per_action_multiplier: dict[str, float] = {
-                "buy": self.config.default_per_action_multiplier,
-                "sell": self.config.default_per_action_multiplier,
-                "wait": self.config.default_per_action_multiplier,
-            }
-            for action, action_group in action_rows.items():
-                if action not in per_action_multiplier or not action_group:
-                    continue
-                action_wins = sum(1 for row in action_group if str(row.get("outcome") or "") == "profit")
-                action_wr = action_wins / len(action_group)
-                ratio = (action_wr / global_win_rate) if global_win_rate > 0 else 1.0
-                per_action_multiplier[action] = round(
-                    self._clamp(ratio, self.config.per_action_multiplier_min, self.config.per_action_multiplier_max),
-                    4,
-                )
+                per_action_multiplier: dict[str, float] = {
+                    "buy": self.config.default_per_action_multiplier,
+                    "sell": self.config.default_per_action_multiplier,
+                    "wait": self.config.default_per_action_multiplier,
+                }
+                for action, action_group in action_rows.items():
+                    if action not in per_action_multiplier or not action_group:
+                        continue
+                    action_wins = sum(1 for row in action_group if str(row.get("outcome") or "") == "profit")
+                    action_wr = action_wins / len(action_group)
+                    ratio = (action_wr / global_win_rate) if global_win_rate > 0 else 1.0
+                    per_action_multiplier[action] = round(
+                        self._clamp(ratio, self.config.per_action_multiplier_min, self.config.per_action_multiplier_max),
+                        4,
+                    )
 
-            profile = {
-                "user_id": user_id,
-                "symbol": sym,
-                "timeframe": tf,
-                "prediction_weight": round(prediction_weight, 4),
-                "risk_weight": risk_weight,
-                "buy_sell_confidence_threshold": round(threshold, 4),
-                "wait_confidence_threshold": round(wait_threshold, 4),
-                "position_size_multiplier": round(size_multiplier, 4),
-                "per_action_multiplier": per_action_multiplier,
-                "calibration_gap": round(calibration_gap, 4),
-                "sample_size_closed": closed_count,
-                "global_win_rate_closed": round(global_win_rate, 4),
-                "trigger": trigger,
-                "lookback_days": max(1, int(lookback_days)),
-                "updated_at": now,
-            }
-            await self.db["decision_adaptive_weights"].update_one(
-                {
+                profile = {
                     "user_id": user_id,
                     "symbol": sym,
                     "timeframe": tf,
-                },
-                {"$set": profile},
-                upsert=True,
-            )
-            updated_profiles.append(profile)
+                    "prediction_weight": round(prediction_weight, 4),
+                    "risk_weight": risk_weight,
+                    "buy_sell_confidence_threshold": round(threshold, 4),
+                    "wait_confidence_threshold": round(wait_threshold, 4),
+                    "position_size_multiplier": round(size_multiplier, 4),
+                    "per_action_multiplier": per_action_multiplier,
+                    "calibration_gap": round(calibration_gap, 4),
+                    "sample_size_closed": closed_count,
+                    "global_win_rate_closed": round(global_win_rate, 4),
+                    "trigger": trigger,
+                    "lookback_days": max(1, int(lookback_days)),
+                    "updated_at": now,
+                }
+                await self.db["decision_adaptive_weights"].update_one(
+                    {
+                        "user_id": user_id,
+                        "symbol": sym,
+                        "timeframe": tf,
+                    },
+                    {"$set": profile},
+                    upsert=True,
+                )
+                updated_profiles.append(profile)
 
-        return {
-            "status": "ok",
-            "updated_profiles": len(updated_profiles),
-            "items": updated_profiles,
-            "trigger": trigger,
-            "lookback_days": max(1, int(lookback_days)),
-        }
+            return {
+                "status": "ok",
+                "updated_profiles": len(updated_profiles),
+                "items": updated_profiles,
+                "trigger": trigger,
+                "lookback_days": max(1, int(lookback_days)),
+            }
 
     async def get_adaptive_weights(self, user_id: str, symbol: str, timeframe: str) -> dict:
         profile = await self._get_adaptive_profile(user_id=user_id, symbol=symbol, timeframe=timeframe)
@@ -388,6 +450,13 @@ class DecisionEngineService:
             symbol=body.symbol,
             timeframe=body.timeframe,
         )
+
+        server_portfolio = await self._resolve_server_portfolio_context(user_id=user_id, symbol=body.symbol)
+        if server_portfolio:
+            body.portfolio_value = float(server_portfolio["portfolio_value"])
+            body.current_exposure_pct = float(server_portfolio["current_exposure_pct"])
+            body.peak_portfolio_value = float(server_portfolio["peak_portfolio_value"])
+            body.current_portfolio_value = float(server_portfolio["current_portfolio_value"])
 
         prediction_result = await self.prediction_orchestrator.predict(
             symbol=body.symbol,
@@ -794,26 +863,12 @@ class DecisionEngineService:
             },
         }
 
-        why_not_alternative: list[str] = []
-        alternatives = ["buy", "sell", "wait"]
-        for alt in alternatives:
-            if alt == action:
-                continue
-            if alt == "wait":
-                if confidence >= self.config.explainability_high_confidence_threshold:
-                    why_not_alternative.append("WAIT not chosen because confidence remained strong")
-                else:
-                    why_not_alternative.append("WAIT alternative is viable only under weaker conviction")
-                continue
-            if risk_gate.get("status") == "blocked":
-                why_not_alternative.append(f"{alt.upper()} not chosen due to blocked risk gate")
-                continue
-            if alt == "buy" and action == "sell":
-                why_not_alternative.append("BUY not chosen because directional model signal favored bearish setup")
-            elif alt == "sell" and action == "buy":
-                why_not_alternative.append("SELL not chosen because directional model signal favored bullish setup")
-            else:
-                why_not_alternative.append(f"{alt.upper()} not selected after confidence/risk ranking")
+        why_not_alternative = self._build_alternative_explanations(
+            action=action,
+            confidence=confidence,
+            risk_gate=risk_gate,
+            reasons=[str(x) for x in reasons],
+        )
 
         standard = DecisionExplainabilityStandard(
             decision_id=str(rec.get("signal_id") or decision_id),
@@ -895,6 +950,154 @@ class DecisionEngineService:
         if close is None:
             close = self._safe_float(candle.get("last")) or self._safe_float(candle.get("price"))
         return high, low, close
+
+    @staticmethod
+    def _extract_close(candle: dict | None) -> float | None:
+        if not isinstance(candle, dict):
+            return None
+        for key in ("close", "last", "price"):
+            value = candle.get(key)
+            try:
+                if value is None:
+                    continue
+                return float(value)
+            except Exception:
+                continue
+        return None
+
+    @staticmethod
+    def _pearson_corr(x: list[float], y: list[float]) -> float | None:
+        if len(x) < 3 or len(x) != len(y):
+            return None
+        n = len(x)
+        mean_x = sum(x) / n
+        mean_y = sum(y) / n
+        num = sum((a - mean_x) * (b - mean_y) for a, b in zip(x, y))
+        den_x = math.sqrt(sum((a - mean_x) ** 2 for a in x))
+        den_y = math.sqrt(sum((b - mean_y) ** 2 for b in y))
+        den = den_x * den_y
+        if den <= 0:
+            return None
+        corr = num / den
+        return max(-1.0, min(1.0, float(corr)))
+
+    async def _get_correlation_overlay(self, symbol: str, timeframe: str) -> dict:
+        ref_assets = [
+            asset.strip().upper()
+            for asset in str(settings.decision_correlation_reference_assets or "").split(",")
+            if asset.strip()
+        ]
+        ref_assets = [asset for asset in ref_assets if asset != symbol.upper()]
+        if not ref_assets:
+            return {"count": 0, "avg_abs_corr": 0.0, "max_abs_corr": 0.0, "items": []}
+
+        lookback = max(20, int(settings.decision_correlation_lookback_candles))
+        try:
+            base_rows = await self.market_repo.get_candles(symbol=symbol, timeframe=timeframe, limit=lookback)
+        except Exception:
+            logger.debug("decision_correlation_overlay_market_data_unavailable", exc_info=True)
+            return {"count": 0, "avg_abs_corr": 0.0, "max_abs_corr": 0.0, "items": []}
+        base_close = [self._extract_close(row) for row in reversed(base_rows)]
+        base_values = [float(v) for v in base_close if isinstance(v, (int, float))]
+        if len(base_values) < 20:
+            return {"count": 0, "avg_abs_corr": 0.0, "max_abs_corr": 0.0, "items": []}
+
+        items: list[dict] = []
+        for ref_symbol in ref_assets:
+            try:
+                ref_rows = await self.market_repo.get_candles(symbol=ref_symbol, timeframe=timeframe, limit=lookback)
+            except Exception:
+                continue
+            ref_close = [self._extract_close(row) for row in reversed(ref_rows)]
+            ref_values = [float(v) for v in ref_close if isinstance(v, (int, float))]
+
+            aligned = min(len(base_values), len(ref_values))
+            if aligned < 20:
+                continue
+
+            corr = self._pearson_corr(base_values[-aligned:], ref_values[-aligned:])
+            if corr is None:
+                continue
+            items.append(
+                {
+                    "symbol": ref_symbol,
+                    "correlation": round(corr, 4),
+                    "abs_correlation": round(abs(corr), 4),
+                    "samples": aligned,
+                }
+            )
+
+        if not items:
+            return {"count": 0, "avg_abs_corr": 0.0, "max_abs_corr": 0.0, "items": []}
+
+        avg_abs_corr = sum(item["abs_correlation"] for item in items) / len(items)
+        max_abs_corr = max(item["abs_correlation"] for item in items)
+        return {
+            "count": len(items),
+            "avg_abs_corr": round(avg_abs_corr, 4),
+            "max_abs_corr": round(max_abs_corr, 4),
+            "items": items,
+        }
+
+    @staticmethod
+    def _infer_prediction_direction(reasons: list[str]) -> str:
+        for reason in reasons:
+            text = str(reason)
+            if "Prediction=bullish" in text:
+                return "bullish"
+            if "Prediction=bearish" in text:
+                return "bearish"
+        return "neutral"
+
+    def _build_alternative_explanations(
+        self,
+        *,
+        action: str,
+        confidence: float,
+        risk_gate: dict,
+        reasons: list[str],
+    ) -> list[str]:
+        direction = self._infer_prediction_direction(reasons)
+        gate_status = str(risk_gate.get("status", "pass"))
+        adjusted_fields = risk_gate.get("adjusted_fields") or {}
+        forced_wait = adjusted_fields.get("forced_action") == "wait"
+
+        buy_score = confidence * (1.0 if direction == "bullish" else (0.55 if direction == "neutral" else 0.30))
+        sell_score = confidence * (1.0 if direction == "bearish" else (0.55 if direction == "neutral" else 0.30))
+        wait_score = 1.0 - confidence
+
+        if gate_status == "blocked":
+            buy_score *= 0.15
+            sell_score *= 0.15
+            wait_score = min(1.0, wait_score + 0.40)
+        elif forced_wait:
+            buy_score *= 0.35
+            sell_score *= 0.35
+            wait_score = min(1.0, wait_score + 0.25)
+
+        scores = {
+            "buy": round(buy_score, 4),
+            "sell": round(sell_score, 4),
+            "wait": round(wait_score, 4),
+        }
+        chosen_score = scores.get(action, 0.0)
+
+        lines: list[str] = []
+        for alt in ("buy", "sell", "wait"):
+            if alt == action:
+                continue
+            alt_score = scores.get(alt, 0.0)
+            delta = round(chosen_score - alt_score, 4)
+            rationale_bits: list[str] = [f"{action.upper()} score={chosen_score:.2f} vs {alt.upper()} score={alt_score:.2f} (delta={delta:.2f})"]
+            if direction in ("bullish", "bearish") and alt in ("buy", "sell"):
+                rationale_bits.append(f"direction={direction}")
+            if gate_status in ("blocked", "adjusted"):
+                rationale_bits.append(f"risk_gate={gate_status}")
+            blocked = risk_gate.get("blocked_reasons") or []
+            if blocked and gate_status == "blocked":
+                rationale_bits.append(f"blocked_reasons={'; '.join(str(x) for x in blocked[:2])}")
+            lines.append("; ".join(rationale_bits))
+        return lines
 
     async def _send_email_alert(self, recipient: str, subject: str, body: str) -> str:
         if not settings.decision_alert_email_enabled:
@@ -1213,6 +1416,9 @@ class DecisionEngineService:
         resolved = 0
         skipped = 0
         checked = len(rows)
+        skipped_reasons: dict[str, int] = defaultdict(int)
+        max_candle_age_minutes = max(1, int(settings.decision_outcome_auto_resolve_max_candle_age_minutes))
+        max_candle_age = timedelta(minutes=max_candle_age_minutes)
 
         for row in rows:
             rec = row.get("recommendation") or {}
@@ -1225,15 +1431,41 @@ class DecisionEngineService:
 
             if not symbol or action not in {"buy", "sell"}:
                 skipped += 1
+                skipped_reasons["invalid_signal_context"] += 1
                 continue
             if stop_loss is None and take_profit is None:
                 skipped += 1
+                skipped_reasons["missing_stops"] += 1
                 continue
 
             candle = await self.market_repo.get_latest(symbol=symbol, timeframe=timeframe)
+            if not candle:
+                skipped += 1
+                skipped_reasons["market_data_missing"] += 1
+                continue
+
             high, low, close = self._extract_candle_ohlc(candle)
             if close is None:
                 skipped += 1
+                skipped_reasons["market_data_incomplete"] += 1
+                continue
+
+            raw_ts = candle.get("timestamp") if isinstance(candle, dict) else None
+            candle_ts: datetime | None = None
+            if isinstance(raw_ts, (int, float)):
+                try:
+                    ts_value = float(raw_ts)
+                    if ts_value > 10_000_000_000:
+                        ts_value = ts_value / 1000.0
+                    candle_ts = datetime.fromtimestamp(ts_value, tz=timezone.utc)
+                except Exception:
+                    candle_ts = None
+            elif isinstance(raw_ts, str) or isinstance(raw_ts, datetime):
+                candle_ts = self._to_utc(raw_ts)
+
+            if candle_ts and (now - candle_ts) > max_candle_age:
+                skipped += 1
+                skipped_reasons["market_data_stale"] += 1
                 continue
 
             outcome = None
@@ -1255,6 +1487,7 @@ class DecisionEngineService:
 
             if not outcome:
                 skipped += 1
+                skipped_reasons["target_not_hit"] += 1
                 continue
 
             await self.history_repo.update_outcome(
@@ -1294,6 +1527,8 @@ class DecisionEngineService:
             "checked": checked,
             "resolved": resolved,
             "skipped": skipped,
+            "skipped_reasons": dict(skipped_reasons),
+            "max_candle_age_minutes": max_candle_age_minutes,
             "lookback_hours": int(lookback_hours),
             "created_at": datetime.now(timezone.utc),
         }
@@ -1507,6 +1742,21 @@ class DecisionEngineService:
         take_profit = stop_block.get("take_profit_price")
 
         reasons = self._build_reasons(prediction_result, risk_result, blended_confidence)
+        correlation_overlay = await self._get_correlation_overlay(symbol=body.symbol, timeframe=body.timeframe)
+        if correlation_overlay.get("count", 0) > 0:
+            avg_abs_corr = float(correlation_overlay.get("avg_abs_corr", 0.0) or 0.0)
+            max_abs_corr = float(correlation_overlay.get("max_abs_corr", 0.0) or 0.0)
+            penalty_coeff = float(settings.decision_correlation_penalty_coeff)
+            penalty_floor = float(settings.decision_correlation_penalty_floor)
+            corr_penalty = self._clamp(1.0 - (avg_abs_corr * penalty_coeff), penalty_floor, 1.0)
+            if action in ("buy", "sell"):
+                position_size_pct *= corr_penalty
+            reasons.append(
+                "Correlation overlay: "
+                f"avg_abs={avg_abs_corr:.2f}, max_abs={max_abs_corr:.2f}, size_penalty={corr_penalty:.2f}"
+            )
+            if max_abs_corr >= float(settings.decision_correlation_high_threshold):
+                reasons.append("High cross-asset co-movement detected; concentration risk controls tightened")
         reasons.append(
             "Adaptive weights: "
             f"pred={prediction_weight:.2f}, risk={risk_weight:.2f}, "

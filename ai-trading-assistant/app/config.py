@@ -353,6 +353,10 @@ class Settings(BaseSettings):
         le=86400,
         description="Sliding window size for recommend rate limiting",
     )
+    decision_recommend_use_server_portfolio_context: bool = Field(
+        default=True,
+        description="Override client-provided portfolio context with server sandbox state when available",
+    )
     decision_history_ttl_days: int = Field(
         default=180,
         ge=0,
@@ -382,6 +386,12 @@ class Settings(BaseSettings):
         ge=1,
         le=5000,
         description="Max pending decisions processed per user per auto-resolution run",
+    )
+    decision_outcome_auto_resolve_max_candle_age_minutes: int = Field(
+        default=180,
+        ge=1,
+        le=10080,
+        description="Skip auto-resolution when latest candle is older than this many minutes",
     )
 
     decision_alert_delivery_retry_max_attempts: int = Field(
@@ -414,6 +424,38 @@ class Settings(BaseSettings):
     decision_alert_email_from: str = Field(default="")
     decision_alert_email_use_starttls: bool = Field(default=True)
     decision_alert_email_use_ssl: bool = Field(default=False)
+
+    # ── Decision Event Bus ───────────────────────────────────
+    decision_event_bus_use_redis: bool = Field(
+        default=True,
+        description="Enable Redis-backed fanout for decision realtime events across instances",
+    )
+    decision_event_bus_channel: str = Field(
+        default="decision_events",
+        description="Redis pub/sub channel for decision realtime events",
+    )
+
+    # ── Prediction Orchestrator Tuning ───────────────────────
+    decision_prediction_cross_check_confidence_threshold: float = Field(default=0.60, ge=0.0, le=1.0)
+    decision_prediction_indicator_override_min_confidence: float = Field(default=0.58, ge=0.0, le=1.0)
+    decision_prediction_conflict_resolution_delta: float = Field(default=0.20, ge=0.0, le=1.0)
+    decision_prediction_ml_blend_weight: float = Field(default=0.60, ge=0.0, le=1.0)
+    decision_prediction_indicator_blend_weight: float = Field(default=0.40, ge=0.0, le=1.0)
+
+    # ── Multi-Asset Correlation Overlay ─────────────────────
+    decision_correlation_reference_assets: str = Field(
+        default="BTC/USDT,ETH/USDT,SOL/USDT",
+        description="Comma-separated reference assets used for correlation-aware sizing",
+    )
+    decision_correlation_lookback_candles: int = Field(
+        default=120,
+        ge=20,
+        le=5000,
+        description="Number of candles used to estimate rolling pairwise correlations",
+    )
+    decision_correlation_high_threshold: float = Field(default=0.75, ge=0.0, le=1.0)
+    decision_correlation_penalty_coeff: float = Field(default=0.25, ge=0.0, le=1.0)
+    decision_correlation_penalty_floor: float = Field(default=0.70, ge=0.0, le=1.0)
 
     # ── Decision Engine Real-Time Intelligence (Phase 4) ───
     decision_realtime_enabled: bool = Field(

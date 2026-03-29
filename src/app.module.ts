@@ -26,6 +26,7 @@ import { AIModule } from './ai/ai.module';
 import { RagModule } from './rag/rag.module';
 import { ChatModule } from './chat/chat.module';
 import { BudgetGuardModule } from './budget-guard/budget-guard.module';
+import { NewsModule } from './news/news.module';
 
 @Module({
   imports: [
@@ -58,6 +59,7 @@ import { BudgetGuardModule } from './budget-guard/budget-guard.module';
     RagModule,
     ChatModule,
     BudgetGuardModule,
+    NewsModule,
   ],
   controllers: [AppController],
   providers: [AppService],

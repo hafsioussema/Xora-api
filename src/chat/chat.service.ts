@@ -43,6 +43,21 @@ function wantsMigrationIntent(message: string): boolean {
   });
 }
 
+function wantsNewsIntent(message: string): boolean {
+  const t = message.toLowerCase();
+  const newsKeywords = /\b(news|actualité|actualites|nouvelles|latest|what\s+is\s+new|what's\s+new|crypto\s+news|blockchain\s+news|quoi\s+de\s+neuf|dernières\s+infos)\b/i;
+  const cryptoContext = /\b(crypto|bitcoin|ethereum|blockchain|defi|nft|market|prix|price)\b/i;
+  
+  if (newsKeywords.test(t)) {
+    return true;
+  }
+  // Match questions like "what's happening in crypto?" or "give me crypto updates"
+  if (/\b(what|give|show|display|get|fetch)\b/i.test(t) && cryptoContext.test(t)) {
+    return true;
+  }
+  return false;
+}
+
 function extractCodeFence(message: string): string | null {
   const fence = /```(?:solidity|rust|move|cairo|typescript|javascript)?\s*([\s\S]*?)```/gi;
   let best = '';
@@ -232,6 +247,12 @@ Tone: concise, technical, cyberpunk/hacker but helpful.
 
       const chat = this.model.startChat({ history: formattedHistory });
 
+      // Check for news intent before calling Gemini
+      if (wantsNewsIntent(userMessage)) {
+        this.logger.log(`📰 News intent detected, fetching crypto news...`);
+        return this.fetchAndReturnNews();
+      }
+
       this.logger.log(`Invoking Gemini model...`);
       const result = await chat.sendMessage(systemContext + finalMessage);
       let functionCalls = result.response.functionCalls();
@@ -372,6 +393,53 @@ Tone: concise, technical, cyberpunk/hacker but helpful.
       return {
         type: 'error',
         content: `My neural pathways encountered an error: ${error.message}`,
+      };
+    }
+  }
+
+  private async fetchAndReturnNews(): Promise<any> {
+    try {
+      // Import HttpService dynamically or use axios directly
+      const axios = (await import('axios')).default;
+      
+      // Fetch from our own news endpoint
+      const response = await axios.get('http://localhost:3001/api/news?limit=5');
+      const articles = response.data?.articles || [];
+      
+      if (articles.length === 0) {
+        return {
+          type: 'text',
+          content: 'No crypto news available at the moment. Try again later.',
+          skipFlatChatFee: true,
+        };
+      }
+      
+      // Format articles for structured display
+      const formattedArticles = articles.map((article: any, index: number) => ({
+        id: String(index + 1),
+        title: article.title,
+        summary: article.body?.substring(0, 150) || article.title,
+        imageUrl: article.imageurl,
+        url: article.url,
+        source: article.source_info?.name || 'Crypto News',
+        publishedAt: new Date(article.published_on * 1000).toLocaleDateString(),
+      }));
+      
+      return {
+        type: 'news',
+        content: `📰 **Latest Crypto Intelligence**\n\nHere are the top ${formattedArticles.length} stories from the blockchain ecosystem:`,
+        newsData: {
+          articles: formattedArticles,
+          total: formattedArticles.length,
+        },
+        skipFlatChatFee: true,
+      };
+    } catch (error) {
+      this.logger.error('Failed to fetch news:', error.message);
+      return {
+        type: 'text',
+        content: 'Sorry, I could not fetch the latest crypto news right now. Try again later.',
+        skipFlatChatFee: true,
       };
     }
   }

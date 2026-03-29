@@ -30,6 +30,7 @@ from app.routers import (
     data_collector,
     feature_engineering,
     ml_engine,
+    decisions,
     risk_management,
     backtesting,
     explanation,
@@ -85,6 +86,48 @@ async def lifespan(application: FastAPI):
             logger.info("chat_history indexes ensured")
         except Exception as exc:
             logger.warning("Failed to ensure chat_history indexes: %s", exc)
+        try:
+            await db.decision_history.create_index(
+                [("user_id", 1), ("created_at", -1)],
+                name="decision_history_user_created_at",
+            )
+            await db.decision_history.create_index(
+                [("user_id", 1), ("_id", -1)],
+                name="decision_history_user_id_pagination",
+            )
+            await db.decision_history.create_index(
+                [
+                    ("user_id", 1),
+                    ("recommendation.symbol", 1),
+                    ("recommendation.timeframe", 1),
+                    ("created_at", -1),
+                ],
+                name="decision_history_user_symbol_timeframe_created_at",
+            )
+            await db.decision_history.create_index(
+                [
+                    ("user_id", 1),
+                    ("recommendation.confidence", -1),
+                    ("recommendation.action", 1),
+                    ("created_at", -1),
+                ],
+                name="decision_history_user_confidence_action_created_at",
+            )
+            await db.decision_history.create_index(
+                [("user_id", 1), ("recommendation.signal_id", 1)],
+                unique=True,
+                sparse=True,
+                name="decision_history_user_signal_id",
+            )
+            if settings.decision_history_ttl_days > 0:
+                await db.decision_history.create_index(
+                    [("created_at", 1)],
+                    expireAfterSeconds=int(settings.decision_history_ttl_days) * 24 * 60 * 60,
+                    name="decision_history_ttl_created_at",
+                )
+            logger.info("decision_history indexes ensured")
+        except Exception as exc:
+            logger.warning("Failed to ensure decision_history indexes: %s", exc)
     if db is not None:
         await service_container.initialize(db)
         logger.info("Service container initialized")
@@ -196,6 +239,7 @@ async def app_exception_handler(_request: Request, exc: AppException):
 app.include_router(data_collector.router)
 app.include_router(feature_engineering.router)
 app.include_router(ml_engine.router)
+app.include_router(decisions.router)
 app.include_router(risk_management.router)
 app.include_router(backtesting.router)
 app.include_router(explanation.router)

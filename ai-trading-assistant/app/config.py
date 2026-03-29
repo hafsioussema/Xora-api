@@ -3,8 +3,92 @@ Application configuration using Pydantic Settings.
 All values are loaded from environment variables / .env file.
 """
 from pydantic_settings import BaseSettings
-from pydantic import Field
+from pydantic import BaseModel, Field, model_validator
 from pathlib import Path
+
+
+class DecisionEngineConfig(BaseModel):
+    """Typed decision engine heuristics and thresholds loaded from settings."""
+
+    default_prediction_weight: float = Field(default=0.70, ge=0.0, le=1.0)
+    default_risk_weight: float = Field(default=0.30, ge=0.0, le=1.0)
+    default_buy_sell_confidence_threshold: float = Field(default=0.55, ge=0.0, le=1.0)
+    default_wait_confidence_threshold: float = Field(default=0.50, ge=0.0, le=1.0)
+    default_position_size_multiplier: float = Field(default=1.0, ge=0.0, le=3.0)
+    default_per_action_multiplier: float = Field(default=1.0, ge=0.0, le=3.0)
+
+    recalibration_stale_hours: int = Field(default=6, ge=1, le=168)
+    recalibration_min_closed_samples: int = Field(default=8, ge=1, le=2000)
+    recalibration_min_group_samples: int = Field(default=8, ge=1, le=2000)
+
+    formula_base_prediction_weight: float = Field(default=0.75, ge=0.0, le=1.0)
+    formula_win_rate_center: float = Field(default=0.50, ge=0.0, le=1.0)
+    formula_prediction_gap_coeff: float = Field(default=0.60, ge=0.0, le=2.0)
+    formula_prediction_wr_coeff: float = Field(default=0.20, ge=0.0, le=2.0)
+    formula_prediction_weight_min: float = Field(default=0.55, ge=0.0, le=1.0)
+    formula_prediction_weight_max: float = Field(default=0.80, ge=0.0, le=1.0)
+
+    formula_threshold_base: float = Field(default=0.55, ge=0.0, le=1.0)
+    formula_threshold_wr_coeff: float = Field(default=0.12, ge=0.0, le=2.0)
+    formula_threshold_gap_coeff: float = Field(default=0.10, ge=0.0, le=2.0)
+    formula_threshold_min: float = Field(default=0.45, ge=0.0, le=1.0)
+    formula_threshold_max: float = Field(default=0.70, ge=0.0, le=1.0)
+    formula_wait_threshold_delta: float = Field(default=0.05, ge=0.0, le=1.0)
+    formula_wait_threshold_floor: float = Field(default=0.35, ge=0.0, le=1.0)
+
+    formula_size_base: float = Field(default=0.80, ge=0.0, le=3.0)
+    formula_size_wr_coeff: float = Field(default=0.40, ge=0.0, le=3.0)
+    formula_size_min: float = Field(default=0.75, ge=0.0, le=3.0)
+    formula_size_max: float = Field(default=1.20, ge=0.0, le=3.0)
+
+    per_action_multiplier_min: float = Field(default=0.75, ge=0.0, le=3.0)
+    per_action_multiplier_max: float = Field(default=1.25, ge=0.0, le=3.0)
+
+    drift_confidence_shift_threshold: float = Field(default=0.08, ge=0.0, le=1.0)
+    drift_win_rate_shift_threshold: float = Field(default=0.08, ge=0.0, le=1.0)
+    drift_ece_shift_threshold: float = Field(default=0.06, ge=0.0, le=1.0)
+    drift_min_total_days: int = Field(default=14, ge=1, le=3650)
+    drift_min_split_days: int = Field(default=7, ge=1, le=3650)
+
+    calibration_bins_min: int = Field(default=3, ge=2, le=100)
+    calibration_bins_max: int = Field(default=20, ge=2, le=100)
+
+    explainability_high_confidence_threshold: float = Field(default=0.70, ge=0.0, le=1.0)
+    explainability_low_confidence_threshold: float = Field(default=0.50, ge=0.0, le=1.0)
+
+    risk_gate_blocked_score_threshold: float = Field(default=90.0, ge=0.0, le=100.0)
+    risk_gate_near_exposure_ratio: float = Field(default=0.80, ge=0.0, le=1.0)
+    risk_gate_high_score_threshold: float = Field(default=70.0, ge=0.0, le=100.0)
+    risk_gate_size_reduction_multiplier: float = Field(default=0.50, ge=0.0, le=1.0)
+    risk_gate_low_confidence_wait_threshold: float = Field(default=0.50, ge=0.0, le=1.0)
+
+    allowed_timeframes: list[str] = Field(default_factory=lambda: ["5m", "15m", "1h", "4h", "1d"])
+
+    @model_validator(mode="after")
+    def validate_ranges(self) -> "DecisionEngineConfig":
+        if abs((self.default_prediction_weight + self.default_risk_weight) - 1.0) > 1e-6:
+            raise ValueError("Decision defaults must satisfy prediction_weight + risk_weight = 1.0")
+        if self.formula_prediction_weight_min > self.formula_prediction_weight_max:
+            raise ValueError("formula_prediction_weight_min must be <= formula_prediction_weight_max")
+        if self.formula_threshold_min > self.formula_threshold_max:
+            raise ValueError("formula_threshold_min must be <= formula_threshold_max")
+        if self.formula_size_min > self.formula_size_max:
+            raise ValueError("formula_size_min must be <= formula_size_max")
+        if self.per_action_multiplier_min > self.per_action_multiplier_max:
+            raise ValueError("per_action_multiplier_min must be <= per_action_multiplier_max")
+        if self.calibration_bins_min > self.calibration_bins_max:
+            raise ValueError("calibration_bins_min must be <= calibration_bins_max")
+        if self.drift_min_split_days > self.drift_min_total_days:
+            raise ValueError("drift_min_split_days must be <= drift_min_total_days")
+        if self.default_wait_confidence_threshold > self.default_buy_sell_confidence_threshold:
+            raise ValueError("default_wait_confidence_threshold must be <= default_buy_sell_confidence_threshold")
+        if self.explainability_low_confidence_threshold > self.explainability_high_confidence_threshold:
+            raise ValueError("explainability low threshold must be <= high threshold")
+        if self.risk_gate_high_score_threshold > self.risk_gate_blocked_score_threshold:
+            raise ValueError("risk_gate_high_score_threshold must be <= risk_gate_blocked_score_threshold")
+        if not self.allowed_timeframes:
+            raise ValueError("allowed_timeframes cannot be empty")
+        return self
 
 
 class Settings(BaseSettings):
@@ -171,6 +255,14 @@ class Settings(BaseSettings):
     # ── Scheduler ────────────────────────────────────────────
     scheduler_enabled: bool = Field(default=True)
     data_collection_interval_minutes: int = Field(default=15)
+    weekly_report_scheduler_enabled: bool = Field(default=True)
+    weekly_report_scheduler_day_of_week: str = Field(
+        default="sun",
+        description="APScheduler day_of_week value for weekly analytics report job",
+    )
+    weekly_report_scheduler_hour_utc: int = Field(default=23)
+    weekly_report_scheduler_minute_utc: int = Field(default=0)
+    weekly_report_lookback_days: int = Field(default=7)
 
     # ── ML Training & Monitoring ─────────────────────────────
     training_random_state: int | None = Field(
@@ -190,6 +282,233 @@ class Settings(BaseSettings):
         description="Absolute z-score threshold used for basic feature drift alerts",
     )
 
+    # ── Decision Engine Heuristics ──────────────────────────
+    decision_engine_default_prediction_weight: float = Field(default=0.70, ge=0.0, le=1.0)
+    decision_engine_default_risk_weight: float = Field(default=0.30, ge=0.0, le=1.0)
+    decision_engine_default_buy_sell_confidence_threshold: float = Field(default=0.55, ge=0.0, le=1.0)
+    decision_engine_default_wait_confidence_threshold: float = Field(default=0.50, ge=0.0, le=1.0)
+    decision_engine_default_position_size_multiplier: float = Field(default=1.0, ge=0.0, le=3.0)
+    decision_engine_default_per_action_multiplier: float = Field(default=1.0, ge=0.0, le=3.0)
+
+    decision_engine_recalibration_stale_hours: int = Field(default=6, ge=1, le=168)
+    decision_engine_recalibration_min_closed_samples: int = Field(default=8, ge=1, le=2000)
+    decision_engine_recalibration_min_group_samples: int = Field(default=8, ge=1, le=2000)
+
+    decision_engine_formula_base_prediction_weight: float = Field(default=0.75, ge=0.0, le=1.0)
+    decision_engine_formula_win_rate_center: float = Field(default=0.50, ge=0.0, le=1.0)
+    decision_engine_formula_prediction_gap_coeff: float = Field(default=0.60, ge=0.0, le=2.0)
+    decision_engine_formula_prediction_wr_coeff: float = Field(default=0.20, ge=0.0, le=2.0)
+    decision_engine_formula_prediction_weight_min: float = Field(default=0.55, ge=0.0, le=1.0)
+    decision_engine_formula_prediction_weight_max: float = Field(default=0.80, ge=0.0, le=1.0)
+
+    decision_engine_formula_threshold_base: float = Field(default=0.55, ge=0.0, le=1.0)
+    decision_engine_formula_threshold_wr_coeff: float = Field(default=0.12, ge=0.0, le=2.0)
+    decision_engine_formula_threshold_gap_coeff: float = Field(default=0.10, ge=0.0, le=2.0)
+    decision_engine_formula_threshold_min: float = Field(default=0.45, ge=0.0, le=1.0)
+    decision_engine_formula_threshold_max: float = Field(default=0.70, ge=0.0, le=1.0)
+    decision_engine_formula_wait_threshold_delta: float = Field(default=0.05, ge=0.0, le=1.0)
+    decision_engine_formula_wait_threshold_floor: float = Field(default=0.35, ge=0.0, le=1.0)
+
+    decision_engine_formula_size_base: float = Field(default=0.80, ge=0.0, le=3.0)
+    decision_engine_formula_size_wr_coeff: float = Field(default=0.40, ge=0.0, le=3.0)
+    decision_engine_formula_size_min: float = Field(default=0.75, ge=0.0, le=3.0)
+    decision_engine_formula_size_max: float = Field(default=1.20, ge=0.0, le=3.0)
+
+    decision_engine_per_action_multiplier_min: float = Field(default=0.75, ge=0.0, le=3.0)
+    decision_engine_per_action_multiplier_max: float = Field(default=1.25, ge=0.0, le=3.0)
+
+    decision_engine_drift_confidence_shift_threshold: float = Field(default=0.08, ge=0.0, le=1.0)
+    decision_engine_drift_win_rate_shift_threshold: float = Field(default=0.08, ge=0.0, le=1.0)
+    decision_engine_drift_ece_shift_threshold: float = Field(default=0.06, ge=0.0, le=1.0)
+    decision_engine_drift_min_total_days: int = Field(default=14, ge=1, le=3650)
+    decision_engine_drift_min_split_days: int = Field(default=7, ge=1, le=3650)
+
+    decision_engine_calibration_bins_min: int = Field(default=3, ge=2, le=100)
+    decision_engine_calibration_bins_max: int = Field(default=20, ge=2, le=100)
+
+    decision_engine_explainability_high_confidence_threshold: float = Field(default=0.70, ge=0.0, le=1.0)
+    decision_engine_explainability_low_confidence_threshold: float = Field(default=0.50, ge=0.0, le=1.0)
+
+    decision_engine_risk_gate_blocked_score_threshold: float = Field(default=90.0, ge=0.0, le=100.0)
+    decision_engine_risk_gate_near_exposure_ratio: float = Field(default=0.80, ge=0.0, le=1.0)
+    decision_engine_risk_gate_high_score_threshold: float = Field(default=70.0, ge=0.0, le=100.0)
+    decision_engine_risk_gate_size_reduction_multiplier: float = Field(default=0.50, ge=0.0, le=1.0)
+    decision_engine_risk_gate_low_confidence_wait_threshold: float = Field(default=0.50, ge=0.0, le=1.0)
+
+    decision_engine_allowed_timeframes: str = Field(
+        default="5m,15m,1h,4h,1d",
+        description="Comma-separated list of allowed decision engine timeframes",
+    )
+
+    # ── Decision Engine Production Hardening ────────────────
+    decision_recommend_rate_limit_requests: int = Field(
+        default=20,
+        ge=1,
+        le=10000,
+        description="Max recommend calls per user per sliding window",
+    )
+    decision_recommend_rate_limit_window_seconds: int = Field(
+        default=60,
+        ge=1,
+        le=86400,
+        description="Sliding window size for recommend rate limiting",
+    )
+    decision_history_ttl_days: int = Field(
+        default=180,
+        ge=0,
+        le=3650,
+        description="TTL retention for decision_history in days (0 disables TTL index)",
+    )
+
+    # ── Decision Engine Automation (Phase 3) ────────────────
+    decision_outcome_scheduler_enabled: bool = Field(
+        default=True,
+        description="Enable background auto-resolution of pending decision outcomes",
+    )
+    decision_outcome_scheduler_interval_minutes: int = Field(
+        default=5,
+        ge=1,
+        le=1440,
+        description="Scheduler interval for auto outcome resolution and alert dispatch",
+    )
+    decision_outcome_auto_resolve_lookback_hours: int = Field(
+        default=72,
+        ge=1,
+        le=720,
+        description="Lookback window for pending decisions auto-resolution",
+    )
+    decision_outcome_auto_resolve_limit: int = Field(
+        default=300,
+        ge=1,
+        le=5000,
+        description="Max pending decisions processed per user per auto-resolution run",
+    )
+
+    decision_alert_delivery_retry_max_attempts: int = Field(
+        default=3,
+        ge=1,
+        le=10,
+        description="Max retry attempts for channel delivery failures",
+    )
+    decision_alert_delivery_retry_backoff_seconds: float = Field(
+        default=1.5,
+        ge=0.0,
+        le=60.0,
+        description="Linear backoff seconds between delivery retries",
+    )
+    decision_alert_webhook_timeout_seconds: float = Field(
+        default=8.0,
+        ge=1.0,
+        le=120.0,
+        description="Webhook delivery request timeout",
+    )
+
+    decision_alert_email_enabled: bool = Field(
+        default=False,
+        description="Enable SMTP email delivery adapter for decision alerts",
+    )
+    decision_alert_email_smtp_host: str = Field(default="")
+    decision_alert_email_smtp_port: int = Field(default=587, ge=1, le=65535)
+    decision_alert_email_smtp_username: str = Field(default="")
+    decision_alert_email_smtp_password: str = Field(default="")
+    decision_alert_email_from: str = Field(default="")
+    decision_alert_email_use_starttls: bool = Field(default=True)
+    decision_alert_email_use_ssl: bool = Field(default=False)
+
+    # ── Decision Engine Real-Time Intelligence (Phase 4) ───
+    decision_realtime_enabled: bool = Field(
+        default=True,
+        description="Enable event-driven decision intelligence loop",
+    )
+    decision_realtime_timeframe: str = Field(
+        default="1h",
+        description="Primary timeframe for candle-close decision refresh triggers",
+    )
+    decision_realtime_max_users_per_symbol: int = Field(
+        default=50,
+        ge=1,
+        le=1000,
+        description="Max users processed per symbol trigger in real-time decision refresh",
+    )
+    decision_realtime_min_refresh_interval_seconds: int = Field(
+        default=30,
+        ge=1,
+        le=3600,
+        description="Minimum interval between event-driven decision refreshes per user/symbol/timeframe",
+    )
+    decision_realtime_recalibration_event_threshold: int = Field(
+        default=5,
+        ge=1,
+        le=500,
+        description="Rolling recalibration trigger after N event-driven recommendations",
+    )
+    decision_realtime_recalibration_interval_minutes: int = Field(
+        default=30,
+        ge=1,
+        le=1440,
+        description="Rolling recalibration trigger after max elapsed minutes",
+    )
+    decision_realtime_calibration_refresh_interval_minutes: int = Field(
+        default=15,
+        ge=1,
+        le=1440,
+        description="Live calibration/drift refresh cadence in minutes",
+    )
+    decision_realtime_snapshot_days: int = Field(
+        default=30,
+        ge=1,
+        le=365,
+        description="Historical window days for live calibration/drift snapshots",
+    )
+
+    def get_decision_engine_config(self) -> DecisionEngineConfig:
+        allowed_timeframes = [x.strip().lower() for x in self.decision_engine_allowed_timeframes.split(",") if x.strip()]
+        return DecisionEngineConfig(
+            default_prediction_weight=self.decision_engine_default_prediction_weight,
+            default_risk_weight=self.decision_engine_default_risk_weight,
+            default_buy_sell_confidence_threshold=self.decision_engine_default_buy_sell_confidence_threshold,
+            default_wait_confidence_threshold=self.decision_engine_default_wait_confidence_threshold,
+            default_position_size_multiplier=self.decision_engine_default_position_size_multiplier,
+            default_per_action_multiplier=self.decision_engine_default_per_action_multiplier,
+            recalibration_stale_hours=self.decision_engine_recalibration_stale_hours,
+            recalibration_min_closed_samples=self.decision_engine_recalibration_min_closed_samples,
+            recalibration_min_group_samples=self.decision_engine_recalibration_min_group_samples,
+            formula_base_prediction_weight=self.decision_engine_formula_base_prediction_weight,
+            formula_win_rate_center=self.decision_engine_formula_win_rate_center,
+            formula_prediction_gap_coeff=self.decision_engine_formula_prediction_gap_coeff,
+            formula_prediction_wr_coeff=self.decision_engine_formula_prediction_wr_coeff,
+            formula_prediction_weight_min=self.decision_engine_formula_prediction_weight_min,
+            formula_prediction_weight_max=self.decision_engine_formula_prediction_weight_max,
+            formula_threshold_base=self.decision_engine_formula_threshold_base,
+            formula_threshold_wr_coeff=self.decision_engine_formula_threshold_wr_coeff,
+            formula_threshold_gap_coeff=self.decision_engine_formula_threshold_gap_coeff,
+            formula_threshold_min=self.decision_engine_formula_threshold_min,
+            formula_threshold_max=self.decision_engine_formula_threshold_max,
+            formula_wait_threshold_delta=self.decision_engine_formula_wait_threshold_delta,
+            formula_wait_threshold_floor=self.decision_engine_formula_wait_threshold_floor,
+            formula_size_base=self.decision_engine_formula_size_base,
+            formula_size_wr_coeff=self.decision_engine_formula_size_wr_coeff,
+            formula_size_min=self.decision_engine_formula_size_min,
+            formula_size_max=self.decision_engine_formula_size_max,
+            per_action_multiplier_min=self.decision_engine_per_action_multiplier_min,
+            per_action_multiplier_max=self.decision_engine_per_action_multiplier_max,
+            drift_confidence_shift_threshold=self.decision_engine_drift_confidence_shift_threshold,
+            drift_win_rate_shift_threshold=self.decision_engine_drift_win_rate_shift_threshold,
+            drift_ece_shift_threshold=self.decision_engine_drift_ece_shift_threshold,
+            drift_min_total_days=self.decision_engine_drift_min_total_days,
+            drift_min_split_days=self.decision_engine_drift_min_split_days,
+            calibration_bins_min=self.decision_engine_calibration_bins_min,
+            calibration_bins_max=self.decision_engine_calibration_bins_max,
+            explainability_high_confidence_threshold=self.decision_engine_explainability_high_confidence_threshold,
+            explainability_low_confidence_threshold=self.decision_engine_explainability_low_confidence_threshold,
+            risk_gate_blocked_score_threshold=self.decision_engine_risk_gate_blocked_score_threshold,
+            risk_gate_near_exposure_ratio=self.decision_engine_risk_gate_near_exposure_ratio,
+            risk_gate_high_score_threshold=self.decision_engine_risk_gate_high_score_threshold,
+            risk_gate_size_reduction_multiplier=self.decision_engine_risk_gate_size_reduction_multiplier,
+            risk_gate_low_confidence_wait_threshold=self.decision_engine_risk_gate_low_confidence_wait_threshold,
+            allowed_timeframes=allowed_timeframes,
+        )
+
     model_config = {
         "env_file": [
             str(Path(__file__).parent.parent / ".env"),
@@ -204,3 +523,6 @@ class Settings(BaseSettings):
 
 # Singleton instance
 settings = Settings()
+
+# Startup guardrail: fail fast if decision engine config is inconsistent.
+settings.get_decision_engine_config()

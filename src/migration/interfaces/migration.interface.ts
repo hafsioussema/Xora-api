@@ -115,6 +115,8 @@ export interface MigrationResponse {
   targetChain: ChainInfo;
   compatibility: CompatibilityReport;
   migratedCode: string;
+  /** Echo of the input contract — used by UIs (e.g. Omni-Chain → Migration Hub handoff) */
+  originalSourceCode?: string;
   testCode?: string;
   migrationNotes: MigrationNote[];
   codeMapping: CodeMapping[];

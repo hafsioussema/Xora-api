@@ -406,7 +406,7 @@ export class WorkflowsController {
             );
 
             return {
-                success: true,
+                success: result.success,
                 data: result,
             };
         } catch (error: any) {

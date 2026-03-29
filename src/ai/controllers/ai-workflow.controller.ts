@@ -49,6 +49,7 @@ export class AIWorkflowController {
             return {
                 success: true,
                 workflow: result.workflow,
+                suggestedName: result.suggestedName,
                 references: result.references.map(ref => ({
                     title: ref.title,
                     score: ref.score,
@@ -59,10 +60,7 @@ export class AIWorkflowController {
             };
         } catch (error) {
             this.logger.error(`AI generation failed: ${error.message}`);
-            return {
-                success: false,
-                error: error.message,
-            };
+            throw error;
         }
     }
 }

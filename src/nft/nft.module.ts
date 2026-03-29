@@ -5,6 +5,8 @@ import { NFTController } from './nft.controller';
 import { NFTService } from './nft.service';
 import { NFT, NFTSchema } from './schemas/nft.schema';
 import { User, UserSchema } from '../users/schemas/user.schema';
+import { BullModule } from '@nestjs/bullmq';
+import { NFTProcessor } from './nft.processor';
 
 @Module({
   imports: [
@@ -13,9 +15,12 @@ import { User, UserSchema } from '../users/schemas/user.schema';
       { name: NFT.name, schema: NFTSchema },
       { name: User.name, schema: UserSchema },
     ]),
+    BullModule.registerQueue({
+      name: 'nft-generation',
+    }),
   ],
   controllers: [NFTController],
-  providers: [NFTService],
+  providers: [NFTService, NFTProcessor],
   exports: [NFTService],
 })
 export class NFTModule { }

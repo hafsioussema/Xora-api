@@ -4,36 +4,49 @@ import { WorkflowsService } from './workflows.service';
 import { WorkflowsController } from './workflows.controller';
 import { Workflow, WorkflowSchema } from './schemas/workflow.schema';
 import { User, UserSchema } from '../users/schemas/user.schema';
+import { EditorSession, EditorSessionSchema } from './schemas/editor-session.schema';
 
 import { ConfigModule } from '@nestjs/config';
 import { GroqProvider } from './adapters/ai/groq.provider';
 
 import { TelegramAdapter } from './adapters/platforms/telegram.adapter';
 import { N8nService } from './services/n8n.service';
+import { SpeechToTextService } from './services/speech-to-text.service';
+import { WorkflowAnalyzerService } from './services/workflow-analyzer.service';
+import { RecommendationApplierService } from './services/recommendation-applier.service';
 import { TwilioService } from './services/twilio.service';
 import { DiscordService } from './services/discord.service';
 import { GoogleOAuthService } from './services/google-oauth.service';
 import { GoogleAuthController } from './controllers/google-auth.controller';
 import { EncryptionService } from '../common/services/encryption.service';
+import { EditorSessionService } from './services/editor-session.service';
+import { EditorController } from './controllers/editor.controller';
+import { AIModule } from '../ai/ai.module';
 
 @Module({
     imports: [
         MongooseModule.forFeature([
             { name: Workflow.name, schema: WorkflowSchema },
             { name: User.name, schema: UserSchema },
+            { name: EditorSession.name, schema: EditorSessionSchema },
         ]),
         ConfigModule,
+        AIModule,
     ],
-    controllers: [WorkflowsController, GoogleAuthController],
+    controllers: [WorkflowsController, GoogleAuthController, EditorController],
     providers: [
         WorkflowsService,
         GroqProvider,
         TelegramAdapter,
         N8nService,
+        SpeechToTextService,
+        WorkflowAnalyzerService,
+        RecommendationApplierService,
         TwilioService,
         DiscordService,
         GoogleOAuthService,
         EncryptionService,
+        EditorSessionService,
     ],
     exports: [GroqProvider, TelegramAdapter, N8nService, TwilioService, DiscordService, GoogleOAuthService],
 })

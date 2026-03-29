@@ -8,7 +8,9 @@ import json
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect, Depends
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
-from app.dependencies import get_authenticated_user_id, get_database
+from app.config import settings
+from app.dependencies import get_authenticated_user_id, get_database, _validate_token_http
+from app.services.decision_event_bus import get_decision_event_bus
 from app.services.websocket_manager import get_ws_manager
 from app.services.portfolio_change_detector import PortfolioChangeDetector
 from app.services.realtime_orchestrator import get_realtime_orchestrator
@@ -24,6 +26,7 @@ router = APIRouter(
 active_price_streams: set = set()
 active_price_streams_by_symbol: dict[str, set[WebSocket]] = {}
 active_balance_streams: set = set()
+active_decision_streams_by_user: dict[str, set[WebSocket]] = {}
 
 
 # ─────────────────────────────────────────────────────────────
@@ -242,6 +245,72 @@ async def websocket_balance_stream(websocket: WebSocket, db: AsyncIOMotorDatabas
 #  Status Endpoints
 # ─────────────────────────────────────────────────────────────
 
+@router.websocket("/ws/decisions")
+async def websocket_decision_stream(websocket: WebSocket):
+    """WebSocket endpoint for user-scoped real-time decision events."""
+    await websocket.accept()
+
+    token = websocket.query_params.get("token")
+    if not token:
+        auth_header = websocket.headers.get("authorization", "")
+        if auth_header.lower().startswith("bearer "):
+            token = auth_header[7:].strip()
+    if not token:
+        token = websocket.headers.get("x-auth-token", "").strip()
+
+    if settings.auth_enabled:
+        try:
+            user_id = await _validate_token_http(token or "")
+        except Exception:
+            await websocket.send_json({"type": "error", "message": "Unauthorized"})
+            await websocket.close(code=1008)
+            return
+    else:
+        user_id = (websocket.headers.get("x-user-id") or websocket.query_params.get("user_id") or "demo-user").strip()
+
+    if user_id not in active_decision_streams_by_user:
+        active_decision_streams_by_user[user_id] = set()
+    active_decision_streams_by_user[user_id].add(websocket)
+
+    bus = get_decision_event_bus()
+
+    async def send_event(event: dict):
+        try:
+            await websocket.send_json({"type": "decision_event", **event})
+        except Exception:
+            logger.debug("decision_event_send_failed", exc_info=True)
+
+    await bus.subscribe(user_id, send_event)
+    logger.info(f"💻 Decision stream client connected: user={user_id}")
+
+    try:
+        while True:
+            try:
+                raw = await asyncio.wait_for(websocket.receive_text(), timeout=45.0)
+                message = json.loads(raw)
+                action = message.get("action")
+                if action == "ping":
+                    await websocket.send_json({"type": "pong", "timestamp": asyncio.get_event_loop().time()})
+                elif action == "stop":
+                    break
+            except asyncio.TimeoutError:
+                await websocket.send_json({"type": "heartbeat"})
+    except WebSocketDisconnect:
+        logger.info(f"🔌 Decision stream client disconnected: user={user_id}")
+    except Exception as exc:
+        logger.error(f"❌ Decision stream error: {exc}", exc_info=True)
+    finally:
+        await bus.unsubscribe(user_id, send_event)
+        clients = active_decision_streams_by_user.get(user_id)
+        if clients and websocket in clients:
+            clients.remove(websocket)
+        if clients is not None and len(clients) == 0:
+            active_decision_streams_by_user.pop(user_id, None)
+        try:
+            await websocket.close()
+        except Exception:
+            pass
+
 @router.get("/status")
 async def get_streaming_status(
     db: AsyncIOMotorDatabase = Depends(get_database),
@@ -256,6 +325,7 @@ async def get_streaming_status(
             'status': 'running',
             'price_streams': len(active_price_streams),
             'balance_streams': len(active_balance_streams),
+            'decision_streams': sum(len(clients) for clients in active_decision_streams_by_user.values()),
             'monitored_symbols': list(ws_manager.watchers.keys()),
             'latest_prices': ws_manager.get_all_prices(),
             'realtime_orchestrator': await rt_orch.get_status()

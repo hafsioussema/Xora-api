@@ -5,9 +5,12 @@ Phase 3: Event-driven pipeline triggering with < 100ms updates.
 import logging
 import asyncio
 from typing import Optional, Dict
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
+from app.config import settings
+from app.models.decisions import DecisionRecommendRequest
+from app.services.decision_engine import DecisionEngineService
 from app.services.websocket_manager import BinanceWebSocketManager, get_ws_manager
 from app.services.portfolio_change_detector import PortfolioChangeDetector
 from app.services.data_collector import DataCollectorService
@@ -40,10 +43,146 @@ class RealTimeOrchestrator:
         self.pipeline_running = False
         self.last_pipeline_run: Optional[datetime] = None
         self.min_pipeline_interval = 30  # seconds (prevent hammering)
+        self.realtime_enabled = bool(settings.decision_realtime_enabled)
+        self.realtime_timeframe = str(settings.decision_realtime_timeframe or "1h")
+        self.last_candle_bucket_by_symbol: Dict[str, int] = {}
+        self.last_recommendation_refresh_by_key: Dict[str, datetime] = {}
+        self.realtime_event_counter_by_key: Dict[str, int] = {}
+        self.last_recalibration_by_key: Dict[str, datetime] = {}
+        self.last_calibration_refresh_by_key: Dict[str, datetime] = {}
         self.price_thresholds = {
             'HBAR/USDT': 5.0,  # Alert on > 5% price move
         }
         self.enabled = True
+
+    @staticmethod
+    def _parse_timeframe_seconds(timeframe: str) -> int:
+        value = (timeframe or "1h").strip().lower()
+        if value.endswith("m"):
+            return max(60, int(value[:-1]) * 60)
+        if value.endswith("h"):
+            return max(60, int(value[:-1]) * 3600)
+        if value.endswith("d"):
+            return max(60, int(value[:-1]) * 86400)
+        return 3600
+
+    def _is_candle_close_trigger(self, symbol: str, timeframe: str) -> bool:
+        tf_seconds = self._parse_timeframe_seconds(timeframe)
+        now_ts = int(datetime.now(timezone.utc).timestamp())
+        bucket = now_ts // tf_seconds
+        key = f"{symbol}|{timeframe}"
+        previous = self.last_candle_bucket_by_symbol.get(key)
+        self.last_candle_bucket_by_symbol[key] = bucket
+        if previous is None:
+            return False
+        return bucket > previous
+
+    async def _build_portfolio_context(self, user_id: str, symbol: str) -> dict:
+        portfolio_doc = await self.db["sandbox_portfolios"].find_one({"user_id": user_id}, {"_id": 0})
+        if not portfolio_doc:
+            return {
+                "portfolio_value": 10000.0,
+                "current_exposure_pct": 0.0,
+                "peak_portfolio_value": 10000.0,
+                "current_portfolio_value": 10000.0,
+            }
+
+        usdt_balance = float(portfolio_doc.get("usdt_balance", 0.0) or 0.0)
+        positions = portfolio_doc.get("positions") or {}
+        total_positions_value = 0.0
+        for position in positions.values():
+            qty = float((position or {}).get("amount", 0.0) or 0.0)
+            avg = float((position or {}).get("avg_price", 0.0) or 0.0)
+            total_positions_value += max(0.0, qty * avg)
+        portfolio_value = max(100.0, usdt_balance + total_positions_value)
+
+        base_asset = symbol.split("/")[0].upper() if "/" in symbol else symbol.upper()
+        target_position = positions.get(base_asset) or {}
+        target_value = float(target_position.get("amount", 0.0) or 0.0) * float(target_position.get("avg_price", 0.0) or 0.0)
+        current_exposure_pct = (target_value / portfolio_value) * 100.0 if portfolio_value > 0 else 0.0
+
+        return {
+            "portfolio_value": portfolio_value,
+            "current_exposure_pct": max(0.0, min(current_exposure_pct, 100.0)),
+            "peak_portfolio_value": portfolio_value,
+            "current_portfolio_value": portfolio_value,
+        }
+
+    async def _run_event_driven_decisions(self, symbol: str, timeframe: str, trigger_type: str) -> None:
+        if not self.realtime_enabled:
+            return
+
+        user_ids = await self.db["decision_alert_preferences"].distinct("user_id", {"enabled": True})
+        max_users = max(1, int(settings.decision_realtime_max_users_per_symbol))
+        users = [str(uid) for uid in user_ids if uid][:max_users]
+        if not users:
+            return
+
+        now = datetime.now(timezone.utc)
+        min_refresh = timedelta(seconds=max(1, int(settings.decision_realtime_min_refresh_interval_seconds)))
+        recalibration_interval = timedelta(minutes=max(1, int(settings.decision_realtime_recalibration_interval_minutes)))
+        calibration_refresh_interval = timedelta(minutes=max(1, int(settings.decision_realtime_calibration_refresh_interval_minutes)))
+        recalibration_threshold = max(1, int(settings.decision_realtime_recalibration_event_threshold))
+        snapshot_days = max(1, int(settings.decision_realtime_snapshot_days))
+
+        svc = DecisionEngineService(self.db)
+        for user_id in users:
+            key = f"{user_id}|{symbol}|{timeframe}"
+            last_refresh = self.last_recommendation_refresh_by_key.get(key)
+            if last_refresh and (now - last_refresh) < min_refresh:
+                continue
+
+            ctx = await self._build_portfolio_context(user_id=user_id, symbol=symbol)
+            await svc.recommend(
+                user_id=user_id,
+                body=DecisionRecommendRequest(
+                    symbol=symbol,
+                    timeframe=timeframe,
+                    portfolio_value=ctx["portfolio_value"],
+                    current_exposure_pct=ctx["current_exposure_pct"],
+                    peak_portfolio_value=ctx["peak_portfolio_value"],
+                    current_portfolio_value=ctx["current_portfolio_value"],
+                ),
+            )
+            self.last_recommendation_refresh_by_key[key] = now
+
+            self.realtime_event_counter_by_key[key] = self.realtime_event_counter_by_key.get(key, 0) + 1
+            last_recal = self.last_recalibration_by_key.get(key)
+            if self.realtime_event_counter_by_key[key] >= recalibration_threshold or (
+                last_recal is None or (now - last_recal) >= recalibration_interval
+            ):
+                recalibration = await svc.recalibrate_adaptive_weights(
+                    user_id=user_id,
+                    symbol=symbol,
+                    timeframe=timeframe,
+                    lookback_days=snapshot_days,
+                    trigger="event_driven",
+                )
+                self.realtime_event_counter_by_key[key] = 0
+                self.last_recalibration_by_key[key] = now
+                if recalibration.get("status") == "ok":
+                    await svc._publish_realtime_event(
+                        user_id=user_id,
+                        event_type="decision_recalibration",
+                        payload={
+                            "symbol": symbol,
+                            "timeframe": timeframe,
+                            "trigger": trigger_type,
+                            "recalibration": recalibration,
+                        },
+                    )
+
+            last_cal_refresh = self.last_calibration_refresh_by_key.get(key)
+            if last_cal_refresh is None or (now - last_cal_refresh) >= calibration_refresh_interval:
+                await svc.refresh_live_calibration_snapshot(
+                    user_id=user_id,
+                    symbol=symbol,
+                    timeframe=timeframe,
+                    days=snapshot_days,
+                    bins=10,
+                    trigger="event_driven",
+                )
+                self.last_calibration_refresh_by_key[key] = now
 
     async def initialize(self) -> bool:
         """Initialize WebSocket manager and set up listeners."""
@@ -93,6 +232,15 @@ class RealTimeOrchestrator:
         """
         try:
             if not self.enabled or self.pipeline_running:
+                return
+
+            if self.realtime_enabled and self._is_candle_close_trigger(symbol, self.realtime_timeframe):
+                logger.info(f"🕯️ Candle-close trigger detected for {symbol} @ {self.realtime_timeframe}")
+                await self._trigger_pipeline(
+                    trigger_type='candle_close',
+                    symbol=symbol,
+                    data={'price': price_data.get('last'), 'timeframe': self.realtime_timeframe}
+                )
                 return
 
             last_price = price_data.get('last', 0)
@@ -201,6 +349,13 @@ class RealTimeOrchestrator:
 
                 logger.info("[6/6] Checking alerts...")
                 alert_result = await alert_orch.check_and_broadcast(symbol, "1h")
+
+                if self.realtime_enabled:
+                    await self._run_event_driven_decisions(
+                        symbol=symbol,
+                        timeframe=self.realtime_timeframe,
+                        trigger_type=trigger_type,
+                    )
 
                 self.last_pipeline_run = now
                 logger.info(f"✅ REAL-TIME PIPELINE COMPLETE (triggered by {trigger_type})")

@@ -22,6 +22,8 @@ import { EditorSessionService } from './services/editor-session.service';
 import { EditorController } from './controllers/editor.controller';
 import { AIModule } from '../ai/ai.module';
 import { CommonModule } from '../common/common.module';
+import { UsersModule } from '../users/users.module';
+import { PctBillingService } from '../billing/pct-billing.service';
 
 @Module({
     imports: [
@@ -32,6 +34,7 @@ import { CommonModule } from '../common/common.module';
         ]),
         ConfigModule,
         CommonModule,
+        UsersModule,
         forwardRef(() => AIModule),
     ],
     controllers: [WorkflowsController, GoogleAuthController, EditorController],
@@ -47,6 +50,7 @@ import { CommonModule } from '../common/common.module';
         DiscordService,
         GoogleOAuthService,
         EditorSessionService,
+        PctBillingService,
     ],
     exports: [WorkflowsService, GroqProvider, TelegramAdapter, N8nService, TwilioService, DiscordService, GoogleOAuthService],
 })

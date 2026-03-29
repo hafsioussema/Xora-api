@@ -26,6 +26,7 @@ import { CreateWorkflowDto } from './dto/create-workflow.dto';
 import { SaveWorkflowVersionDto } from './dto/save-workflow-version.dto';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { Workflow } from './schemas/workflow.schema';
+import { PctBillingService } from '../billing/pct-billing.service';
 
 @ApiTags('Workflows')
 @Controller('workflows')
@@ -37,6 +38,7 @@ export class WorkflowsController {
         private readonly speechToTextService: SpeechToTextService,
         private readonly workflowAnalyzerService: WorkflowAnalyzerService,
         private readonly recommendationApplierService: RecommendationApplierService,
+        private readonly pctBillingService: PctBillingService,
     ) { }
 
     // ════════════════════════════════════════════════════
@@ -292,12 +294,104 @@ export class WorkflowsController {
             throw new BadRequestException('instruction is required');
         }
 
-        return this.workflowsService.editWorkflowWithAi(
+        const userId = req?.user?.userId;
+        if (!userId) {
+            throw new HttpException('User not authenticated', HttpStatus.UNAUTHORIZED);
+        }
+
+        const estimate = this.pctBillingService.estimate('workflow-ai-edit', body.instruction);
+        const affordability = await this.pctBillingService.ensureCanAfford(userId, estimate.minimumPct);
+        if (!affordability.canAfford) {
+            throw new HttpException(
+                {
+                    statusCode: HttpStatus.PAYMENT_REQUIRED,
+                    message: 'Insufficient PCT balance',
+                    detail: `At least ${estimate.minimumPct} PCT required. Current balance: ${affordability.balance} PCT.`,
+                    billing: {
+                        feature: estimate.feature,
+                        complexity: estimate.complexity,
+                        estimatedPct: estimate.estimatedPct,
+                        minPct: estimate.minimumPct,
+                        maxPct: estimate.maximumPct,
+                    },
+                },
+                HttpStatus.PAYMENT_REQUIRED,
+            );
+        }
+
+        const result = await this.workflowsService.editWorkflowWithAi(
             id,
-            req.user.userId,
+            userId,
             body.instruction,
             !!body.forceApply,
         );
+
+        const settlement = await this.pctBillingService.settleCharge(userId, estimate);
+        if (!settlement) {
+            throw new HttpException(
+                {
+                    statusCode: HttpStatus.CONFLICT,
+                    message: 'AI edit succeeded but payment settlement failed',
+                    code: 'PARTIAL_SUCCESS_PAYMENT_FAILED',
+                },
+                HttpStatus.CONFLICT,
+            );
+        }
+
+        return {
+            ...result,
+            billing: {
+                charged: true,
+                chargeId: settlement.chargeId,
+                feature: settlement.feature,
+                complexity: settlement.complexity,
+                chargedPct: settlement.chargedPct,
+                balanceBefore: settlement.balanceBefore,
+                balanceAfter: settlement.balanceAfter,
+            },
+        };
+    }
+
+    @Get(':id/ai-edit/estimate')
+    @ApiBearerAuth('JWT')
+    @ApiOperation({ summary: 'Estimate PCT cost for workflow AI edit' })
+    @ApiResponse({ status: 200, description: 'Estimated AI edit cost and affordability' })
+    @ApiParam({ name: 'id', description: 'MongoDB Workflow ID' })
+    async estimateWorkflowAiEditCost(
+        @Param('id') workflowId: string,
+        @Query('instruction') instruction: string,
+        @Request() req,
+    ) {
+        try {
+            const userId = req?.user?.userId;
+            if (!userId) {
+                throw new HttpException('User not authenticated', HttpStatus.UNAUTHORIZED);
+            }
+
+            const workflow = await this.workflowsService.findOne(workflowId, userId);
+            if (!workflow) {
+                throw new BadRequestException('Workflow not found');
+            }
+
+            const estimate = this.pctBillingService.estimate('workflow-ai-edit', instruction || '');
+            const affordability = await this.pctBillingService.ensureCanAfford(userId, estimate.minimumPct);
+
+            return {
+                success: true,
+                feature: estimate.feature,
+                complexity: estimate.complexity,
+                estimatedPct: estimate.estimatedPct,
+                minimumPct: estimate.minimumPct,
+                maximumPct: estimate.maximumPct,
+                currentBalance: affordability.balance,
+                canAffordMinimum: affordability.canAfford,
+            };
+        } catch (error: any) {
+            throw new HttpException(
+                error.message || 'Failed to estimate workflow AI edit cost',
+                HttpStatus.BAD_REQUEST,
+            );
+        }
     }
 
     @Post('voice/transcribe')
@@ -347,10 +441,29 @@ export class WorkflowsController {
         @Request() req,
     ) {
         try {
+            const userId = req?.user?.userId;
+            if (!userId) {
+                throw new HttpException('User not authenticated', HttpStatus.UNAUTHORIZED);
+            }
+
             // Fetch workflow
-            const workflow = await this.workflowsService.findOne(workflowId, req.user.userId);
+            const workflow = await this.workflowsService.findOne(workflowId, userId);
             if (!workflow) {
                 throw new BadRequestException('Workflow not found');
+            }
+
+            const estimateSignal = `${workflow?.name || ''}\n${workflow?.description || ''}`;
+            const estimate = this.pctBillingService.estimate('workflow-analysis', estimateSignal);
+            const affordability = await this.pctBillingService.ensureCanAfford(userId, estimate.minimumPct);
+            if (!affordability.canAfford) {
+                throw new HttpException(
+                    {
+                        statusCode: HttpStatus.PAYMENT_REQUIRED,
+                        message: 'Insufficient PCT balance',
+                        detail: `At least ${estimate.minimumPct} PCT required. Current balance: ${affordability.balance} PCT.`,
+                    },
+                    HttpStatus.PAYMENT_REQUIRED,
+                );
             }
 
             // Fetch n8n workflow data
@@ -367,16 +480,79 @@ export class WorkflowsController {
             const analysis = await this.workflowAnalyzerService.analyzeWorkflow(
                 n8nWorkflow,
                 documentation,
-                req.user.userId,
+                userId,
             );
+
+            const settlement = await this.pctBillingService.settleCharge(userId, estimate);
+            if (!settlement) {
+                throw new HttpException(
+                    {
+                        statusCode: HttpStatus.CONFLICT,
+                        message: 'Workflow analysis succeeded but payment settlement failed',
+                        code: 'PARTIAL_SUCCESS_PAYMENT_FAILED',
+                    },
+                    HttpStatus.CONFLICT,
+                );
+            }
 
             return {
                 success: true,
                 data: analysis,
+                billing: {
+                    charged: true,
+                    chargeId: settlement.chargeId,
+                    feature: settlement.feature,
+                    complexity: settlement.complexity,
+                    chargedPct: settlement.chargedPct,
+                    balanceBefore: settlement.balanceBefore,
+                    balanceAfter: settlement.balanceAfter,
+                },
             };
         } catch (error: any) {
             throw new HttpException(
                 error.message || 'Failed to analyze workflow',
+                HttpStatus.BAD_REQUEST,
+            );
+        }
+    }
+
+    @Get(':id/analyze/estimate')
+    @ApiBearerAuth('JWT')
+    @ApiOperation({ summary: 'Estimate PCT cost for workflow analysis' })
+    @ApiResponse({ status: 200, description: 'Estimated analysis cost and affordability' })
+    @ApiParam({ name: 'id', description: 'MongoDB Workflow ID' })
+    async estimateWorkflowAnalysisCost(
+        @Param('id') workflowId: string,
+        @Request() req,
+    ) {
+        try {
+            const userId = req?.user?.userId;
+            if (!userId) {
+                throw new HttpException('User not authenticated', HttpStatus.UNAUTHORIZED);
+            }
+
+            const workflow = await this.workflowsService.findOne(workflowId, userId);
+            if (!workflow) {
+                throw new BadRequestException('Workflow not found');
+            }
+
+            const estimateSignal = `${workflow?.name || ''}\n${workflow?.description || ''}`;
+            const estimate = this.pctBillingService.estimate('workflow-analysis', estimateSignal);
+            const affordability = await this.pctBillingService.ensureCanAfford(userId, estimate.minimumPct);
+
+            return {
+                success: true,
+                feature: estimate.feature,
+                complexity: estimate.complexity,
+                estimatedPct: estimate.estimatedPct,
+                minimumPct: estimate.minimumPct,
+                maximumPct: estimate.maximumPct,
+                currentBalance: affordability.balance,
+                canAffordMinimum: affordability.canAfford,
+            };
+        } catch (error: any) {
+            throw new HttpException(
+                error.message || 'Failed to estimate workflow analysis cost',
                 HttpStatus.BAD_REQUEST,
             );
         }

@@ -15,6 +15,9 @@ import {
 } from '../dto/screenshot-analysis.dto';
 import { ApiTags, ApiOperation, ApiResponse, ApiBearerAuth } from '@nestjs/swagger';
 import { WorkflowsService } from '../../workflows/workflows.service';
+import { PctBillingService } from '../../billing/pct-billing.service';
+
+type WorkflowBillableFeature = 'workflow-generation' | 'screenshot-analysis' | 'sketch-analysis';
 
 /**
  * Controller for AI-powered workflow generation
@@ -30,6 +33,7 @@ export class AIWorkflowController {
         private ragService: RAGWorkflowGeneratorService,
         private screenshotService: AIScreenshotOrchestratorService,
         private workflowsService: WorkflowsService,
+        private readonly pctBillingService: PctBillingService,
     ) { }
 
     
@@ -37,6 +41,10 @@ export class AIWorkflowController {
      * Handle API errors with proper HTTP status codes
      */
     private handleApiError(error: any): never {
+        if (error instanceof HttpException) {
+            throw error;
+        }
+
         const errorMessage = error?.message || error?.toString() || 'Unknown error';
         
         // Check for Gemini API quota error
@@ -110,6 +118,36 @@ export class AIWorkflowController {
         };
     }
 
+    @Post('pricing/estimate')
+    @UseGuards(JwtAuthGuard)
+    @ApiOperation({
+        summary: 'Estimate PCT cost for workflow AI actions',
+        description: 'Returns estimated PCT charge and current balance for workflow-related AI actions.',
+    })
+    async estimateWorkflowPricing(
+        @Body() body: { feature: WorkflowBillableFeature; signal?: string },
+        @Request() req?: any,
+    ) {
+        const userId = req?.user?.userId;
+        if (!userId) {
+            throw new HttpException('User not authenticated', HttpStatus.UNAUTHORIZED);
+        }
+
+        const estimate = this.pctBillingService.estimate(body.feature, body.signal || '');
+        const affordability = await this.pctBillingService.ensureCanAfford(userId, estimate.minimumPct);
+
+        return {
+            success: true,
+            feature: estimate.feature,
+            complexity: estimate.complexity,
+            estimatedPct: estimate.estimatedPct,
+            minimumPct: estimate.minimumPct,
+            maximumPct: estimate.maximumPct,
+            currentBalance: affordability.balance,
+            canAffordMinimum: affordability.canAfford,
+        };
+    }
+
 /**
      * Generate a new n8n workflow using RAG (Retrieval-Augmented Generation)
      */
@@ -128,16 +166,55 @@ export class AIWorkflowController {
     @ApiResponse({ status: 500, description: 'Generation failed' })
     async generateWorkflow(
         @Body() dto: GenerateWorkflowDto,
-    ): Promise<GenerateWorkflowResponseDto> {
+        @Request() req?: any,
+    ): Promise<GenerateWorkflowResponseDto & { billing?: any }> {
         this.logger.log(`🤖 AI workflow generation request: "${dto.prompt.substring(0, 80)}..."`);
 
         try {
+            const userId = req?.user?.userId;
+            if (!userId) {
+                throw new HttpException('User not authenticated', HttpStatus.UNAUTHORIZED);
+            }
+
+            const estimate = this.pctBillingService.estimate('workflow-generation', dto.prompt || '');
+            const affordability = await this.pctBillingService.ensureCanAfford(userId, estimate.minimumPct);
+
+            if (!affordability.canAfford) {
+                throw new HttpException(
+                    {
+                        statusCode: HttpStatus.PAYMENT_REQUIRED,
+                        message: 'Insufficient PCT balance',
+                        detail: `At least ${estimate.minimumPct} PCT required. Current balance: ${affordability.balance} PCT.`,
+                        billing: {
+                            feature: estimate.feature,
+                            complexity: estimate.complexity,
+                            estimatedPct: estimate.estimatedPct,
+                            minPct: estimate.minimumPct,
+                            maxPct: estimate.maximumPct,
+                        },
+                    },
+                    HttpStatus.PAYMENT_REQUIRED,
+                );
+            }
+
             const result = await this.ragService.generateWorkflow(dto.prompt, {
                 platform: dto.platform,
                 integrations: dto.integrations,
                 category: dto.category,
                 topK: dto.topK,
             });
+
+            const settlement = await this.pctBillingService.settleCharge(userId, estimate);
+            if (!settlement) {
+                throw new HttpException(
+                    {
+                        statusCode: HttpStatus.CONFLICT,
+                        message: 'Workflow generated but payment settlement failed',
+                        code: 'PARTIAL_SUCCESS_PAYMENT_FAILED',
+                    },
+                    HttpStatus.CONFLICT,
+                );
+            }
 
             return {
                 success: true,
@@ -150,6 +227,15 @@ export class AIWorkflowController {
                     category: ref.category,
                 })),
                 explanation: result.explanation,
+                billing: {
+                    charged: true,
+                    chargeId: settlement.chargeId,
+                    feature: settlement.feature,
+                    complexity: settlement.complexity,
+                    chargedPct: settlement.chargedPct,
+                    balanceBefore: settlement.balanceBefore,
+                    balanceAfter: settlement.balanceAfter,
+                },
             };
         } catch (error) {
             this.handleApiError(error);
@@ -190,6 +276,7 @@ export class AIWorkflowController {
      * Uses 3-tier vision fallback orchestrator
      */
     @Post('screenshot/analyze')
+    @UseGuards(JwtAuthGuard)
     @UseInterceptors(FileInterceptor('file'))
     @ApiOperation({
         summary: 'Analyze screenshot and generate workflow (direct single-agent)',
@@ -199,7 +286,7 @@ export class AIWorkflowController {
         @UploadedFile() file: Express.Multer.File,
         @Body() body?: { notes?: string },
         @Request() req?: any,
-    ): Promise<WorkflowPreviewDto & { analysisTier: string }> {
+    ): Promise<WorkflowPreviewDto & { analysisTier: string; billing?: any }> {
         if (!file) {
             throw new BadRequestException('No file provided');
         }
@@ -207,8 +294,27 @@ export class AIWorkflowController {
         this.logger.log(`🔍 Analyzing screenshot: ${file.filename}`);
 
         try {
+            const userId = req?.user?.userId;
+            if (!userId) {
+                throw new HttpException('User not authenticated', HttpStatus.UNAUTHORIZED);
+            }
+
             const buffer = file.buffer;
             const base64 = buffer.toString('base64');
+
+            const estimateSignal = `${body?.notes || ''}\n${file.originalname || ''}\n${file.size || 0}`;
+            const estimate = this.pctBillingService.estimate('screenshot-analysis', estimateSignal);
+            const affordability = await this.pctBillingService.ensureCanAfford(userId, estimate.minimumPct);
+            if (!affordability.canAfford) {
+                throw new HttpException(
+                    {
+                        statusCode: HttpStatus.PAYMENT_REQUIRED,
+                        message: 'Insufficient PCT balance',
+                        detail: `At least ${estimate.minimumPct} PCT required. Current balance: ${affordability.balance} PCT.`,
+                    },
+                    HttpStatus.PAYMENT_REQUIRED,
+                );
+            }
 
             // Single-agent generation: image/sketch -> n8n JSON directly
             this.logger.log('🧠 Step 1: Direct vision-to-workflow generation...');
@@ -249,6 +355,7 @@ export class AIWorkflowController {
                 correctionsMade: false,
                 suggestedIntegrations,
                 analysisTier: tier,
+                billing: undefined,
             };
 
             // Validate response is serializable
@@ -267,6 +374,28 @@ export class AIWorkflowController {
                 );
             }
 
+            const settlement = await this.pctBillingService.settleCharge(userId, estimate);
+            if (!settlement) {
+                throw new HttpException(
+                    {
+                        statusCode: HttpStatus.CONFLICT,
+                        message: 'Analysis succeeded but payment settlement failed',
+                        code: 'PARTIAL_SUCCESS_PAYMENT_FAILED',
+                    },
+                    HttpStatus.CONFLICT,
+                );
+            }
+
+            response.billing = {
+                charged: true,
+                chargeId: settlement.chargeId,
+                feature: settlement.feature,
+                complexity: settlement.complexity,
+                chargedPct: settlement.chargedPct,
+                balanceBefore: settlement.balanceBefore,
+                balanceAfter: settlement.balanceAfter,
+            };
+
             return response;
         } catch (error) {
             this.handleApiError(error);
@@ -278,6 +407,7 @@ export class AIWorkflowController {
      * Uses 3-tier vision fallback orchestrator
      */
     @Post('sketch/analyze')
+    @UseGuards(JwtAuthGuard)
     @UseInterceptors(FileInterceptor('file'))
     @ApiOperation({
         summary: 'Analyze sketch and generate workflow (direct single-agent)',
@@ -287,12 +417,31 @@ export class AIWorkflowController {
         @UploadedFile() file: Express.Multer.File,
         @Body() body?: { notes?: string },
         @Request() req?: any,
-    ): Promise<WorkflowPreviewDto & { analysisTier: string }> {
+    ): Promise<WorkflowPreviewDto & { analysisTier: string; billing?: any }> {
         this.logger.log('🎨 Analyzing sketch drawing...');
 
         try {
             if (!file) {
                 throw new BadRequestException('No sketch file provided');
+            }
+
+            const userId = req?.user?.userId;
+            if (!userId) {
+                throw new HttpException('User not authenticated', HttpStatus.UNAUTHORIZED);
+            }
+
+            const estimateSignal = `${body?.notes || ''}\n${file.originalname || ''}\n${file.size || 0}`;
+            const estimate = this.pctBillingService.estimate('sketch-analysis', estimateSignal);
+            const affordability = await this.pctBillingService.ensureCanAfford(userId, estimate.minimumPct);
+            if (!affordability.canAfford) {
+                throw new HttpException(
+                    {
+                        statusCode: HttpStatus.PAYMENT_REQUIRED,
+                        message: 'Insufficient PCT balance',
+                        detail: `At least ${estimate.minimumPct} PCT required. Current balance: ${affordability.balance} PCT.`,
+                    },
+                    HttpStatus.PAYMENT_REQUIRED,
+                );
             }
 
             const sketchBase64 = file.buffer.toString('base64');
@@ -335,6 +484,7 @@ export class AIWorkflowController {
                 correctionsMade: false,
                 suggestedIntegrations,
                 analysisTier: tier,
+                billing: undefined,
             };
 
             // Validate response is serializable
@@ -352,6 +502,28 @@ export class AIWorkflowController {
                     HttpStatus.INTERNAL_SERVER_ERROR,
                 );
             }
+
+            const settlement = await this.pctBillingService.settleCharge(userId, estimate);
+            if (!settlement) {
+                throw new HttpException(
+                    {
+                        statusCode: HttpStatus.CONFLICT,
+                        message: 'Analysis succeeded but payment settlement failed',
+                        code: 'PARTIAL_SUCCESS_PAYMENT_FAILED',
+                    },
+                    HttpStatus.CONFLICT,
+                );
+            }
+
+            response.billing = {
+                charged: true,
+                chargeId: settlement.chargeId,
+                feature: settlement.feature,
+                complexity: settlement.complexity,
+                chargedPct: settlement.chargedPct,
+                balanceBefore: settlement.balanceBefore,
+                balanceAfter: settlement.balanceAfter,
+            };
 
             return response;
         } catch (error) {

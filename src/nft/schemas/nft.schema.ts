@@ -66,6 +66,12 @@ export class NFT {
   @Prop()
   solanaTxHash?: string;
 
+  @Prop({ default: false })
+  web3Minted: boolean;
+
+  @Prop()
+  web3TxHash?: string;
+
   @Prop({ default: 1 })
   creditsUsed: number;
 }

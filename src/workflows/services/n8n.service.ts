@@ -30,12 +30,49 @@ export class N8nService {
     }
 
     /**
+     * n8n validates `settings` strictly (no additional properties).
+     * Keep only known-safe keys to avoid 400 errors on create/update.
+     */
+    private sanitizeWorkflowSettings(rawSettings: any): Record<string, any> | undefined {
+        if (!rawSettings || typeof rawSettings !== 'object') {
+            return undefined;
+        }
+
+        const allowedSettingsKeys = new Set([
+            'executionOrder',
+            'saveManualExecutions',
+            'saveExecutionProgress',
+            'saveDataErrorExecution',
+            'saveDataSuccessExecution',
+            'executionTimeout',
+            'errorWorkflow',
+            'timezone',
+            'callerPolicy',
+        ]);
+
+        const sanitized: Record<string, any> = {};
+        for (const [key, value] of Object.entries(rawSettings)) {
+            if (allowedSettingsKeys.has(key) && value !== undefined) {
+                sanitized[key] = value;
+            }
+        }
+
+        if (sanitized.executionOrder && !['v0', 'v1'].includes(sanitized.executionOrder)) {
+            delete sanitized.executionOrder;
+        }
+
+        return Object.keys(sanitized).length > 0 ? sanitized : undefined;
+    }
+
+    /**
      * Returns available workflow templates from the templates.config.json file.
      * Used by the frontend to display template selection UI.
      */
     async getAvailableTemplates(): Promise<any> {
         try {
-            const configPath = join(__dirname, '../../n8n_templates/metadata', 'templates.config.json');
+            // __dirname points to dist/src/workflows/services/
+            // We need to go up to dist/n8n_templates/metadata/
+            const configPath = join(__dirname, '../../../n8n_templates/metadata', 'templates.config.json');
             this.logger.debug(`Loading templates config from: ${configPath}`);
             const content = await readFile(configPath, 'utf-8');
             return JSON.parse(content);
@@ -71,7 +108,7 @@ export class N8nService {
                 this.logger.warn(`Template ID '${templateId}' not found in config, trying fallback filename: ${templateFile}`);
             }
 
-            const filePath = join(__dirname, '../../n8n_templates', templateFile);
+            const filePath = join(__dirname, '../../../n8n_templates', templateFile);
             this.logger.debug(`Loading template from: ${filePath}`);
             const content = await readFile(filePath, 'utf-8');
             return JSON.parse(content);
@@ -377,18 +414,44 @@ export class N8nService {
         try {
             this.logger.debug(`Deploying workflow JSON for "${workflowJson.name}"`);
 
-            // 1. Create the workflow
-            const workflowPayload = { ...workflowJson };
-            // Remove readonly or problematic fields not accepted by n8n create API
-            delete (workflowPayload as any).id;
-            delete (workflowPayload as any).createdAt;
-            delete (workflowPayload as any).updatedAt;
-            delete (workflowPayload as any).triggerCount;
-            delete (workflowPayload as any).active;
-            delete (workflowPayload as any).tags;
-            delete (workflowPayload as any).staticData;
-            delete (workflowPayload as any).pinData;
-            delete (workflowPayload as any).meta;
+            // STRICT WHITELIST: n8n API only accepts these exact fields
+            // Any other fields will cause: "request/body must NOT have additional properties"
+            const workflowPayload: Record<string, any> = {};
+            
+            const ALLOWED_FIELDS = ['name', 'nodes', 'connections', 'settings', 'staticData'];
+            
+            for (const field of ALLOWED_FIELDS) {
+                if (field in workflowJson && workflowJson[field] !== undefined) {
+                    workflowPayload[field] = workflowJson[field];
+                }
+            }
+
+            // Strip stale credential IDs from restored JSON.
+            // Those IDs are instance-specific and often invalid after n8n data reset.
+            if (Array.isArray(workflowPayload.nodes)) {
+                workflowPayload.nodes = workflowPayload.nodes.map((node: any) => {
+                    if (node && typeof node === 'object' && 'credentials' in node) {
+                        const { credentials, ...rest } = node;
+                        return rest;
+                    }
+                    return node;
+                });
+            }
+            
+            // Ensure REQUIRED fields always exist
+            if (!workflowPayload.name) {
+                workflowPayload.name = `Workflow-${Date.now()}`;
+            }
+            if (!workflowPayload.nodes) {
+                workflowPayload.nodes = [];
+            }
+            if (!workflowPayload.connections) {
+                workflowPayload.connections = {};
+            }
+            const sanitizedSettings = this.sanitizeWorkflowSettings(workflowPayload.settings);
+            workflowPayload.settings = sanitizedSettings || {};
+            
+            this.logger.debug(`Deploying with ONLY these fields: ${Object.keys(workflowPayload).join(', ')}`);
 
             const createRes = await axios.post(
                 `${this.n8nUrl}/workflows`,
@@ -642,9 +705,10 @@ export class N8nService {
                 }
             }
 
-            // Only add settings if it exists and is not empty
-            if (workflowJson.settings && typeof workflowJson.settings === 'object' && Object.keys(workflowJson.settings).length > 0) {
-                safePayload.settings = workflowJson.settings;
+            // Only add sanitized settings keys accepted by n8n
+            const sanitizedSettings = this.sanitizeWorkflowSettings(workflowJson.settings);
+            if (sanitizedSettings) {
+                safePayload.settings = sanitizedSettings;
             }
             
             this.logger.debug(`Sending payload to n8n: ${JSON.stringify(safePayload).substring(0, 500)}...`);

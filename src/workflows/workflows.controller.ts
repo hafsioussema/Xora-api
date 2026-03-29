@@ -23,6 +23,7 @@ import { SpeechToTextService } from './services/speech-to-text.service';
 import { WorkflowAnalyzerService } from './services/workflow-analyzer.service';
 import { RecommendationApplierService } from './services/recommendation-applier.service';
 import { CreateWorkflowDto } from './dto/create-workflow.dto';
+import { SaveWorkflowVersionDto } from './dto/save-workflow-version.dto';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { Workflow } from './schemas/workflow.schema';
 
@@ -405,7 +406,7 @@ export class WorkflowsController {
             );
 
             return {
-                success: true,
+                success: result.success,
                 data: result,
             };
         } catch (error: any) {
@@ -447,6 +448,156 @@ export class WorkflowsController {
             throw new HttpException(
                 error.message || 'Failed to apply recommendation',
                 HttpStatus.BAD_REQUEST,
+            );
+        }
+    }
+
+    // ════════════════════════════════════════════════════
+    //  WORKFLOW VERSIONING
+    // ════════════════════════════════════════════════════
+
+    @Post(':id/versions')
+    @ApiBearerAuth('JWT')
+    @ApiOperation({ summary: 'Save a new version of the workflow' })
+    @ApiResponse({ status: 201, description: 'Version saved successfully', type: Workflow })
+    @ApiParam({ name: 'id', description: 'MongoDB Workflow ID' })
+    async saveVersion(
+        @Param('id') workflowId: string,
+        @Body() saveVersionDto: SaveWorkflowVersionDto,
+        @Request() req,
+    ) {
+        try {
+            const result = await this.workflowsService.saveVersion(
+                workflowId,
+                req.user.userId,
+                saveVersionDto.workflowSnapshot,
+                saveVersionDto.message || 'Workflow snapshot',
+                saveVersionDto.type || 'minor',
+            );
+
+            return {
+                success: true,
+                message: 'Version saved successfully',
+                workflow: result,
+            };
+        } catch (error: any) {
+            throw new HttpException(
+                error.message || 'Failed to save version',
+                error.status || HttpStatus.BAD_REQUEST,
+            );
+        }
+    }
+
+    @Get(':id/versions')
+    @ApiBearerAuth('JWT')
+    @ApiOperation({ summary: 'Get version history of a workflow' })
+    @ApiResponse({ status: 200, description: 'Version history retrieved' })
+    @ApiParam({ name: 'id', description: 'MongoDB Workflow ID' })
+    async getVersionHistory(
+        @Param('id') workflowId: string,
+        @Request() req,
+    ) {
+        try {
+            const result = await this.workflowsService.getVersionHistory(workflowId, req.user.userId);
+
+            return {
+                success: true,
+                data: result,
+            };
+        } catch (error: any) {
+            throw new HttpException(
+                error.message || 'Failed to retrieve version history',
+                error.status || HttpStatus.NOT_FOUND,
+            );
+        }
+    }
+
+    @Get(':id/versions/:versionId')
+    @ApiBearerAuth('JWT')
+    @ApiOperation({ summary: 'Get a specific workflow version' })
+    @ApiResponse({ status: 200, description: 'Version retrieved' })
+    @ApiParam({ name: 'id', description: 'MongoDB Workflow ID' })
+    @ApiParam({ name: 'versionId', description: 'Version ID' })
+    async getSpecificVersion(
+        @Param('id') workflowId: string,
+        @Param('versionId') versionId: string,
+        @Request() req,
+    ) {
+        try {
+            const result = await this.workflowsService.getSpecificVersion(
+                workflowId,
+                versionId,
+                req.user.userId,
+            );
+
+            return {
+                success: true,
+                data: result,
+            };
+        } catch (error: any) {
+            throw new HttpException(
+                error.message || 'Failed to retrieve version',
+                error.status || HttpStatus.NOT_FOUND,
+            );
+        }
+    }
+
+    @Post(':id/versions/:versionId/restore')
+    @ApiBearerAuth('JWT')
+    @ApiOperation({ summary: 'Restore a workflow to a previous version (non-destructive)' })
+    @ApiResponse({ status: 200, description: 'Version restored successfully', type: Workflow })
+    @ApiParam({ name: 'id', description: 'MongoDB Workflow ID' })
+    @ApiParam({ name: 'versionId', description: 'Version ID to restore' })
+    async restoreVersion(
+        @Param('id') workflowId: string,
+        @Param('versionId') versionId: string,
+        @Request() req,
+    ) {
+        try {
+            const result = await this.workflowsService.restoreVersion(workflowId, versionId, req.user.userId);
+
+            return {
+                success: true,
+                message: 'Version restored successfully',
+                workflow: result,
+            };
+        } catch (error: any) {
+            throw new HttpException(
+                error.message || 'Failed to restore version',
+                error.status || HttpStatus.BAD_REQUEST,
+            );
+        }
+    }
+
+    @Get(':id/versions/:versionId1/:versionId2/diff')
+    @ApiBearerAuth('JWT')
+    @ApiOperation({ summary: 'Compare two versions of a workflow' })
+    @ApiResponse({ status: 200, description: 'Version comparison retrieved' })
+    @ApiParam({ name: 'id', description: 'MongoDB Workflow ID' })
+    @ApiParam({ name: 'versionId1', description: 'First version ID' })
+    @ApiParam({ name: 'versionId2', description: 'Second version ID' })
+    async compareVersions(
+        @Param('id') workflowId: string,
+        @Param('versionId1') versionId1: string,
+        @Param('versionId2') versionId2: string,
+        @Request() req,
+    ) {
+        try {
+            const result = await this.workflowsService.compareVersions(
+                workflowId,
+                versionId1,
+                versionId2,
+                req.user.userId,
+            );
+
+            return {
+                success: true,
+                data: result,
+            };
+        } catch (error: any) {
+            throw new HttpException(
+                error.message || 'Failed to compare versions',
+                error.status || HttpStatus.BAD_REQUEST,
             );
         }
     }

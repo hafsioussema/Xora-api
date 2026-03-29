@@ -73,6 +73,5 @@ ScrapedWorkflowSchema.index({
         integrations: 5,
         category: 3,
         description: 1
-    },
-    name: 'WorkflowTextIndex'
+    }
 });

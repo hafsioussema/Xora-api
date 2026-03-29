@@ -13,7 +13,6 @@ import { TelegramAdapter } from './adapters/platforms/telegram.adapter';
 import { N8nService } from './services/n8n.service';
 import { SpeechToTextService } from './services/speech-to-text.service';
 import { WorkflowAnalyzerService } from './services/workflow-analyzer.service';
-import { RecommendationApplierService } from './services/recommendation-applier.service';
 import { TwilioService } from './services/twilio.service';
 import { DiscordService } from './services/discord.service';
 import { GoogleOAuthService } from './services/google-oauth.service';
@@ -22,6 +21,8 @@ import { EditorSessionService } from './services/editor-session.service';
 import { EditorController } from './controllers/editor.controller';
 import { AIModule } from '../ai/ai.module';
 import { CommonModule } from '../common/common.module';
+import { UsersModule } from '../users/users.module';
+import { PctBillingService } from '../billing/pct-billing.service';
 
 @Module({
     imports: [
@@ -32,6 +33,7 @@ import { CommonModule } from '../common/common.module';
         ]),
         ConfigModule,
         CommonModule,
+        UsersModule,
         forwardRef(() => AIModule),
     ],
     controllers: [WorkflowsController, GoogleAuthController, EditorController],
@@ -42,11 +44,11 @@ import { CommonModule } from '../common/common.module';
         N8nService,
         SpeechToTextService,
         WorkflowAnalyzerService,
-        RecommendationApplierService,
         TwilioService,
         DiscordService,
         GoogleOAuthService,
         EditorSessionService,
+        PctBillingService,
     ],
     exports: [WorkflowsService, GroqProvider, TelegramAdapter, N8nService, TwilioService, DiscordService, GoogleOAuthService],
 })

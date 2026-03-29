@@ -1,0 +1,344 @@
+"""
+WebSocket/Streaming Router - Exposes real-time data streams to clients.
+Phase 3: WebSocket endpoints for live prices, balance notifications, and alerts.
+"""
+import logging
+import asyncio
+import json
+from fastapi import APIRouter, WebSocket, WebSocketDisconnect, Depends
+from motor.motor_asyncio import AsyncIOMotorDatabase
+
+from app.dependencies import get_database
+from app.services.websocket_manager import get_ws_manager
+from app.services.portfolio_change_detector import PortfolioChangeDetector
+from app.services.realtime_orchestrator import get_realtime_orchestrator
+
+logger = logging.getLogger(__name__)
+
+router = APIRouter(
+    prefix="/api/v1/stream",
+    tags=["streaming", "websocket"],
+)
+
+# Track active WebSocket connections
+active_price_streams: set = set()
+active_balance_streams: set = set()
+
+
+# ─────────────────────────────────────────────────────────────
+#  Price Streaming Endpoint
+# ─────────────────────────────────────────────────────────────
+
+@router.websocket("/ws/price/{symbol:path}")
+async def websocket_price_stream(websocket: WebSocket, symbol: str, db: AsyncIOMotorDatabase = Depends(get_database)):
+    """
+    WebSocket endpoint for real-time price streaming.
+    
+    Client connection:
+    ```javascript
+    const ws = new WebSocket('ws://localhost:8001/api/v1/stream/ws/price/HBAR%2FUSDT');
+    ws.onmessage = (event) => {
+        const data = JSON.parse(event.data);
+        console.log(`${data.symbol} @ ${data.last}`);
+    };
+    ```
+    
+    Data format:
+    {
+        "type": "price_update",
+        "symbol": "HBAR/USDT",
+        "timestamp": "2026-02-15T10:05:23.456Z",
+        "last": 0.0815,
+        "bid": 0.0814,
+        "ask": 0.0816,
+        "high": 0.0820,
+        "low": 0.0800,
+        "volume": 15000000,
+        "change_pct": 2.5
+    }
+    """
+    await websocket.accept()
+    active_price_streams.add(websocket)
+    
+    logger.info(f"💻 WebSocket client connected: {symbol}")
+    
+    try:
+        # Get WebSocket manager and start streaming
+        ws_manager = await get_ws_manager()
+        
+        async def send_price_update(price_data: dict):
+            """Send price update to WebSocket client."""
+            try:
+                message = {
+                    'type': 'price_update',
+                    **price_data
+                }
+                await websocket.send_json(message)
+            except Exception as e:
+                logger.error(f"❌ Failed to send price update: {e}")
+        
+        # Start streaming with callback
+        await ws_manager.start_streaming(symbol, callback=send_price_update)
+        
+        # Keep connection alive
+        while True:
+            # Check for client disconnect
+            try:
+                data = await asyncio.wait_for(websocket.receive_text(), timeout=60.0)
+                # Client can send commands like {"action": "stop"}
+                message = json.loads(data)
+                
+                if message.get('action') == 'stop':
+                    logger.info(f"🛑 Client requested stop for {symbol}")
+                    break
+                elif message.get('action') == 'ping':
+                    await websocket.send_json({'type': 'pong'})
+            
+            except asyncio.TimeoutError:
+                # No data for 60 seconds, client might be dead
+                # Send heartbeat
+                try:
+                    await websocket.send_json({'type': 'heartbeat'})
+                except Exception:
+                    break
+
+    except WebSocketDisconnect:
+        logger.info(f"🔌 WebSocket client disconnected: {symbol}")
+    
+    except Exception as exc:
+        logger.error(f"❌ WebSocket error for {symbol}: {exc}", exc_info=True)
+    
+    finally:
+        if websocket in active_price_streams:
+            active_price_streams.remove(websocket)
+        
+        # Stop streaming when client disconnects
+        ws_manager = await get_ws_manager()
+        await ws_manager.stop_streaming(symbol)
+        
+        try:
+            await websocket.close()
+        except Exception:
+            pass
+
+
+# ─────────────────────────────────────────────────────────────
+#  Balance Change Notifications
+# ─────────────────────────────────────────────────────────────
+
+@router.websocket("/ws/balance")
+async def websocket_balance_stream(websocket: WebSocket, db: AsyncIOMotorDatabase = Depends(get_database)):
+    """
+    WebSocket endpoint for real-time balance change notifications.
+    
+    Client connection:
+    ```javascript
+    const ws = new WebSocket('ws://localhost:8001/api/v1/stream/ws/balance');
+    ws.onmessage = (event) => {
+        const update = JSON.parse(event.data);
+        console.log(`Balance changed: ${update.message}`);
+    };
+    ```
+    
+    Data format:
+    {
+        "type": "balance_update",
+        "event_type": "deposit",  // or "withdrawal", "position_change"
+        "severity": "high",
+        "timestamp": "2026-02-15T10:05:23Z",
+        "old_balance": 25000.00,
+        "new_balance": 27500.00,
+        "change_amount": 2500.00,
+        "change_pct": 10.0,
+        "message": "Deposit detected: +$2500 (10%)"
+    }
+    """
+    await websocket.accept()
+    active_balance_streams.add(websocket)
+    
+    logger.info("💻 Balance stream client connected")
+    
+    try:
+        if db is not None:
+            # Initialize detector
+            detector = PortfolioChangeDetector(db)
+            
+            async def send_balance_notification(event: dict):
+                """Send balance change notification."""
+                try:
+                    message = {
+                        'type': 'balance_update',
+                        **event
+                    }
+                    # Broadcast to all connected balance stream clients
+                    for client in active_balance_streams:
+                        try:
+                            await client.send_json(message)
+                        except Exception:
+                            pass
+                except Exception as e:
+                    logger.error(f"❌ Failed to send balance notification: {e}")
+            
+            detector.register_listener(send_balance_notification)
+            
+            # Monitor balance changes
+            while True:
+                try:
+                    data = await asyncio.wait_for(websocket.receive_text(), timeout=30.0)
+                    message = json.loads(data)
+                    
+                    if message.get('action') == 'check_now':
+                        # Client requested immediate balance check
+                        await detector.check_for_changes()
+                        await websocket.send_json({'type': 'ack', 'message': 'Balance check requested'})
+                    
+                    elif message.get('action') == 'set_threshold':
+                        threshold_name = message.get('threshold')
+                        threshold_value = message.get('value')
+                        detector.set_threshold(threshold_name, threshold_value)
+                
+                except asyncio.TimeoutError:
+                    # Check for balance changes periodically
+                    await detector.check_for_changes()
+                    try:
+                        await websocket.send_json({'type': 'heartbeat'})
+                    except Exception:
+                        break
+        else:
+            # No database connection, send error to client
+            await websocket.send_json({'type': 'error', 'message': 'Database connection not available'})
+            return
+
+    except WebSocketDisconnect:
+        logger.info("🔌 Balance stream client disconnected")
+    
+    except Exception as exc:
+        logger.error(f"❌ Balance stream error: {exc}", exc_info=True)
+    
+    finally:
+        if websocket in active_balance_streams:
+            active_balance_streams.remove(websocket)
+        
+        try:
+            await websocket.close()
+        except Exception:
+            pass
+
+
+# ─────────────────────────────────────────────────────────────
+#  Status Endpoints
+# ─────────────────────────────────────────────────────────────
+
+@router.get("/status")
+async def get_streaming_status(db: AsyncIOMotorDatabase = Depends(get_database)):
+    """Get status of streaming connections and real-time orchestrator."""
+    try:
+        ws_manager = await get_ws_manager()
+        rt_orch = await get_realtime_orchestrator(db)
+        
+        return {
+            'status': 'running',
+            'price_streams': len(active_price_streams),
+            'balance_streams': len(active_balance_streams),
+            'monitored_symbols': list(ws_manager.watchers.keys()),
+            'latest_prices': ws_manager.get_all_prices(),
+            'realtime_orchestrator': await rt_orch.get_status()
+        }
+    
+    except Exception as exc:
+        logger.error(f"❌ Failed to get status: {exc}")
+        return {'status': 'error', 'message': str(exc)}
+
+
+@router.post("/price/{symbol}/start")
+async def start_price_monitoring(symbol: str, db: AsyncIOMotorDatabase = Depends(get_database)):
+    """Manually start price monitoring for a symbol."""
+    try:
+        ws_manager = await get_ws_manager()
+        rt_orch = await get_realtime_orchestrator(db)
+        
+        success = await rt_orch.start_monitoring(symbol)
+        
+        if success:
+            return {
+                'status': 'success',
+                'message': f'Price monitoring started for {symbol}',
+                'symbol': symbol
+            }
+        else:
+            return {
+                'status': 'error',
+                'message': f'Failed to start monitoring {symbol}'
+            }
+    
+    except Exception as exc:
+        logger.error(f"❌ Failed to start monitoring: {exc}")
+        return {'status': 'error', 'message': str(exc)}
+
+
+@router.post("/price/{symbol}/stop")
+async def stop_price_monitoring(symbol: str, db: AsyncIOMotorDatabase = Depends(get_database)):
+    """Manually stop price monitoring for a symbol."""
+    try:
+        ws_manager = await get_ws_manager()
+        
+        success = await ws_manager.stop_streaming(symbol)
+        
+        if success:
+            return {
+                'status': 'success',
+                'message': f'Price monitoring stopped for {symbol}',
+                'symbol': symbol
+            }
+        else:
+            return {
+                'status': 'not_found',
+                'message': f'Not monitoring {symbol}'
+            }
+    
+    except Exception as exc:
+        logger.error(f"❌ Failed to stop monitoring: {exc}")
+        return {'status': 'error', 'message': str(exc)}
+
+
+@router.get("/prices")
+async def get_latest_prices(db: AsyncIOMotorDatabase = Depends(get_database)):
+    """Get all latest prices from WebSocket streams."""
+    try:
+        ws_manager = await get_ws_manager()
+        prices = ws_manager.get_all_prices()
+        
+        return {
+            'status': 'success',
+            'timestamp': asyncio.get_event_loop().time(),
+            'prices': prices,
+            'total_symbols': len(prices)
+        }
+    
+    except Exception as exc:
+        logger.error(f"❌ Failed to get prices: {exc}")
+        return {'status': 'error', 'message': str(exc)}
+
+
+@router.get("/price/{symbol}")
+async def get_latest_price(symbol: str, db: AsyncIOMotorDatabase = Depends(get_database)):
+    """Get latest price for a specific symbol."""
+    try:
+        ws_manager = await get_ws_manager()
+        price = ws_manager.get_latest_price(symbol)
+        
+        if price:
+            return {
+                'status': 'success',
+                **price
+            }
+        else:
+            return {
+                'status': 'not_found',
+                'message': f'No price data for {symbol}',
+                'symbol': symbol
+            }
+    
+    except Exception as exc:
+        logger.error(f"❌ Failed to get price: {exc}")
+        return {'status': 'error', 'message': str(exc)}

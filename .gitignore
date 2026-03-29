@@ -14,6 +14,7 @@ yarn-error.log*
 *.swo
 coverage/
 # Python & API
+# Python & API
 venv/
 __pycache__/
 *.pyc
@@ -21,8 +22,7 @@ __pycache__/
 ai-trading-assistant/server_log*.txt
 ai-trading-assistant/__pycache__/
 ai-trading-assistant/chroma_data/
-ai-trading-assistant/debug_output.txt
-ai-trading-assistant/test_binance_direct.py
+ai-trading-assistant/debug_output.txtai-trading-assistant/test_binance_direct.py
 # Local benchmark/model artifacts
 ai-trading-assistant/CHAT_BENCHMARK_REPORT_*.md
 ai-trading-assistant/chat_benchmark_authenticated.json
@@ -31,3 +31,9 @@ ai-trading-assistant/scripts/benchmark_chat_authenticated.py
 uploads/
 venv_disabled/ 
 venv/
+ai-trading-assistant/lib/
+ai-trading-assistant/bin/
+ai-trading-assistant/include/
+*.exe
+__pycache__/
+*.pyc

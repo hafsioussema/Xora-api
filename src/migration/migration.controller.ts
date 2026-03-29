@@ -9,6 +9,7 @@ import {
   Get,
   Body,
   Query,
+  Req,
   HttpException,
   HttpStatus,
   Logger,
@@ -16,11 +17,16 @@ import {
 } from '@nestjs/common';
 import { ChainMigrationService } from './services/chain-migration.service';
 import { ChainDetectorService } from './services/chain-detector.service';
-import { IsString, IsOptional, IsBoolean, IsEnum } from 'class-validator';
+import { MigrationCostService } from './services/migration-cost.service';
+import { UsersService } from '../users/users.service';
+import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
+import { IsString, IsOptional, IsBoolean, IsEnum, IsArray, IsNumber } from 'class-validator';
 import {
   BlockchainEcosystem,
   MigrationRequest,
   MigrationResponse,
+  MigrationDeployResponse,
+  MigrationDeploymentInfo,
   ChainDetectionResult,
   CompatibilityReport,
   CHAIN_REGISTRY,
@@ -55,6 +61,30 @@ class MigrateContractDto {
   customInstructions?: string;
 }
 
+class EstimateMigrationCostDto {
+  @IsString()
+  sourceCode: string;
+
+  @IsOptional()
+  @IsString()
+  sourceChain?: BlockchainEcosystem;
+
+  @IsString()
+  targetChain: BlockchainEcosystem;
+
+  @IsOptional()
+  @IsBoolean()
+  optimizeForTarget?: boolean;
+
+  @IsOptional()
+  @IsBoolean()
+  includeTests?: boolean;
+
+  @IsOptional()
+  @IsString()
+  customInstructions?: string;
+}
+
 class DetectChainDto {
   @IsString()
   sourceCode: string;
@@ -72,6 +102,38 @@ class CompatibilityCheckDto {
   targetChain: BlockchainEcosystem;
 }
 
+class DeployMigratedContractDto {
+  @IsOptional()
+  @IsString()
+  migrationId?: string;
+
+  @IsString()
+  migratedCode: string;
+
+  @IsString()
+  targetChain: BlockchainEcosystem;
+
+  @IsOptional()
+  @IsString()
+  abi?: string;
+
+  @IsOptional()
+  @IsString()
+  bytecode?: string;
+
+  @IsOptional()
+  @IsString()
+  network?: string;
+
+  @IsOptional()
+  @IsString()
+  privateKey?: string;
+
+  @IsOptional()
+  @IsArray()
+  constructorArgs?: any[];
+}
+
 @Controller('migration')
 export class MigrationController {
   private readonly logger = new Logger(MigrationController.name);
@@ -79,12 +141,36 @@ export class MigrationController {
   constructor(
     private readonly migrationService: ChainMigrationService,
     private readonly chainDetector: ChainDetectorService,
+    private readonly costService: MigrationCostService,
+    private readonly usersService: UsersService,
   ) {}
 
-  // ── POST /migration/migrate — Full migration pipeline ──
+  // ── POST /migration/estimate-cost — Pre-estimate migration cost ──
+  @Post('estimate-cost')
+  async estimateCost(@Body() dto: EstimateMigrationCostDto) {
+    if (!dto.sourceCode || !dto.sourceCode.trim()) {
+      throw new HttpException('Source code is required', HttpStatus.BAD_REQUEST);
+    }
+    if (!dto.targetChain || !CHAIN_REGISTRY[dto.targetChain]) {
+      throw new HttpException('Valid target chain is required', HttpStatus.BAD_REQUEST);
+    }
+
+    // Auto-detect source chain if not provided
+    const sourceChain = dto.sourceChain || this.chainDetector.detectChain(dto.sourceCode).detectedChain;
+
+    return this.costService.estimateCost(dto.sourceCode, sourceChain, dto.targetChain, {
+      optimizeForTarget: dto.optimizeForTarget,
+      includeTests: dto.includeTests,
+      customInstructions: dto.customInstructions,
+    });
+  }
+
+  // ── POST /migration/migrate — Full migration pipeline (JWT required, PCT deduction) ──
   @Post('migrate')
-  async migrateContract(@Body() dto: MigrateContractDto): Promise<MigrationResponse> {
-    this.logger.log(`🌐 Migration request: ${dto.sourceChain || 'auto-detect'} → ${dto.targetChain}`);
+  @UseGuards(JwtAuthGuard)
+  async migrateContract(@Body() dto: MigrateContractDto, @Req() req: any) {
+    const userId = req.user?.userId;
+    this.logger.log(`🌐 Migration request: ${dto.sourceChain || 'auto-detect'} → ${dto.targetChain} (user: ${userId})`);
 
     if (!dto.sourceCode || !dto.sourceCode.trim()) {
       throw new HttpException('Source code is required', HttpStatus.BAD_REQUEST);
@@ -96,7 +182,33 @@ export class MigrationController {
       throw new HttpException(`Unsupported target chain: ${dto.targetChain}`, HttpStatus.BAD_REQUEST);
     }
 
+    // ── Step 1: Estimate cost ──
+    const sourceChain = dto.sourceChain || this.chainDetector.detectChain(dto.sourceCode).detectedChain;
+    const costEstimation = this.costService.estimateCost(dto.sourceCode, sourceChain, dto.targetChain, {
+      optimizeForTarget: dto.optimizeForTarget,
+      includeTests: dto.includeTests,
+      customInstructions: dto.customInstructions,
+    });
+    const pctCost = costEstimation.estimatedCost;
+
+    // ── Step 2: Check user balance ──
+    if (userId) {
+      const balance = await this.usersService.getPctBalanceById(userId);
+      if (balance < pctCost) {
+        throw new HttpException(
+          {
+            message: `Solde insuffisant : ${balance} PCT disponibles, ${pctCost} PCT requis`,
+            error: 'INSUFFICIENT_BALANCE',
+            required: pctCost,
+            available: balance,
+          },
+          HttpStatus.PAYMENT_REQUIRED,
+        );
+      }
+    }
+
     try {
+      // ── Step 3: Execute migration ──
       const result = await this.migrationService.migrateContract({
         sourceCode: dto.sourceCode,
         sourceChain: dto.sourceChain,
@@ -107,7 +219,24 @@ export class MigrationController {
         customInstructions: dto.customInstructions,
       });
 
-      return result;
+      // ── Step 4: Deduct PCT coins after successful migration ──
+      let newBalance: number | undefined;
+      if (userId && pctCost > 0) {
+        const deductResult = await this.usersService.deductPctBalanceById(userId, pctCost);
+        if (deductResult.success) {
+          newBalance = deductResult.newBalance;
+          this.logger.log(`💰 Deducted ${pctCost} PCT from user ${userId} — new balance: ${newBalance}`);
+        } else {
+          this.logger.warn(`⚠️ PCT deduction failed for user ${userId}: ${deductResult.error}`);
+        }
+      }
+
+      return {
+        ...result,
+        pctCost,
+        pctNewBalance: newBalance,
+        costBreakdown: costEstimation.breakdown,
+      };
     } catch (error) {
       this.logger.error(`❌ Migration failed: ${error.message}`);
       throw new HttpException(
@@ -224,5 +353,84 @@ export class MigrationController {
     }
 
     return { matrix, chains: chains.map((c) => ({ id: c, ...CHAIN_REGISTRY[c] })) };
+  }
+
+  // ══════════════════════════════════════════════════════════════════════════
+  // POST-MIGRATION DEPLOYMENT ENDPOINTS
+  // ══════════════════════════════════════════════════════════════════════════
+
+  // ── GET /migration/deploy-info?chain=ethereum — Get deployment info for a chain ──
+  @Get('deploy-info')
+  getDeploymentInfo(
+    @Query('chain') chain: BlockchainEcosystem,
+  ): MigrationDeploymentInfo {
+    if (!chain) {
+      throw new HttpException('chain query param is required', HttpStatus.BAD_REQUEST);
+    }
+    if (!CHAIN_REGISTRY[chain]) {
+      throw new HttpException(`Unsupported chain: ${chain}`, HttpStatus.BAD_REQUEST);
+    }
+
+    return this.migrationService.getDeploymentInfo(chain);
+  }
+
+  // ── POST /migration/deploy — Deploy migrated contract (EVM) or get instructions (non-EVM) ──
+  @Post('deploy')
+  async deployMigratedContract(@Body() dto: DeployMigratedContractDto): Promise<MigrationDeployResponse> {
+    this.logger.log(`🚀 Post-migration deploy: target=${dto.targetChain}, network=${dto.network || 'auto'}`);
+
+    if (!dto.migratedCode || !dto.migratedCode.trim()) {
+      throw new HttpException('migratedCode is required', HttpStatus.BAD_REQUEST);
+    }
+    if (!dto.targetChain) {
+      throw new HttpException('targetChain is required', HttpStatus.BAD_REQUEST);
+    }
+    if (!CHAIN_REGISTRY[dto.targetChain]) {
+      throw new HttpException(`Unsupported target chain: ${dto.targetChain}`, HttpStatus.BAD_REQUEST);
+    }
+
+    try {
+      return await this.migrationService.deployMigratedContract({
+        migrationId: dto.migrationId,
+        migratedCode: dto.migratedCode,
+        targetChain: dto.targetChain,
+        abi: dto.abi,
+        bytecode: dto.bytecode,
+        network: dto.network,
+        privateKey: dto.privateKey,
+        constructorArgs: dto.constructorArgs,
+      });
+    } catch (error) {
+      this.logger.error(`❌ Post-migration deployment failed: ${error.message}`);
+      throw new HttpException(
+        { message: `Deployment failed: ${error.message}`, error: 'DEPLOYMENT_ERROR' },
+        HttpStatus.INTERNAL_SERVER_ERROR,
+      );
+    }
+  }
+
+  // ── GET /migration/deploy-networks — List all deployable networks ──
+  @Get('deploy-networks')
+  getDeployableNetworks() {
+    const chains = Object.keys(CHAIN_REGISTRY) as BlockchainEcosystem[];
+    const result = chains.map((chain) => {
+      const info = this.migrationService.getDeploymentInfo(chain);
+      return {
+        chain,
+        displayName: CHAIN_REGISTRY[chain].displayName,
+        vmType: CHAIN_REGISTRY[chain].vmType,
+        canDeployDirectly: info.canDeployDirectly,
+        availableTestnets: info.availableTestnets,
+        requiredTools: info.requiredTools,
+        documentationUrl: info.documentationUrl,
+      };
+    });
+
+    return {
+      total: result.length,
+      evmDeployable: result.filter((r) => r.canDeployDirectly).length,
+      nonEVMGuided: result.filter((r) => !r.canDeployDirectly).length,
+      chains: result,
+    };
   }
 }

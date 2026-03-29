@@ -81,6 +81,8 @@ export interface EditResult {
     success: boolean;
     errors: string[];
   };
+  pctCost?: number;
+  pctNewBalance?: number;
 }
 
 export interface CodeChange {
@@ -369,6 +371,7 @@ RULES:
 12. The returned editedCode MUST contain ALL contract functions, state variables, events, and modifiers from the original. NEVER return a truncated, partial, or mostly-empty contract.
 13. NEVER replace code lines with empty lines or comments like "// ... rest of code". Every single function body must be fully present.
 14. CRITICAL: NEVER use template placeholders like {{tokenName}}, {{tokenSymbol}}, {{variable}}, etc. Always use concrete, real identifiers. If the original code has a contract name, keep it exactly as-is.
+15. NEVER use string.length — Solidity strings do NOT have a .length member. To get string length use bytes(myString).length instead.
 
 Return your response in this EXACT JSON format:
 {
@@ -479,6 +482,29 @@ Return ONLY valid JSON. No markdown, no extra text.`;
       this.logger.error(`❌ AI Edit failed: ${error.message}`);
       return this.getMockEditResult(instruction);
     }
+  }
+
+  /**
+   * AI-assisted batch vulnerability fix
+   * Takes code + array of vulnerabilities → returns code with ALL fixes applied in one pass
+   */
+  async aiBatchFix(
+    code: string,
+    vulnerabilities: { title: string; description: string; recommendation: string; lineNumbers?: number[] }[],
+  ): Promise<EditResult> {
+    const vulnList = vulnerabilities
+      .map((v, i) => {
+        const lines = v.lineNumbers?.length ? ` (lines ${v.lineNumbers.join(', ')})` : '';
+        return `${i + 1}. [${v.title}]${lines}: ${v.description}\n   Fix: ${v.recommendation}`;
+      })
+      .join('\n');
+
+    const instruction = `Fix ALL of the following ${vulnerabilities.length} security vulnerabilities in one pass:\n${vulnList}`;
+
+    return this.aiEdit({
+      code,
+      instruction,
+    });
   }
 
   /**
@@ -601,15 +627,20 @@ Return ONLY valid JSON. No markdown, no extra text.`;
 
     const genAI = new GoogleGenerativeAI(apiKey);
     const model = genAI.getGenerativeModel({
-      model: 'gemini-2.5-flash',
-      generationConfig: { responseMimeType: 'application/json' },
+      model: 'gemini-2.5-flash-lite',
+      generationConfig: {
+        responseMimeType: 'application/json',
+        maxOutputTokens: 16384,
+      },
     });
 
     const MAX_RETRIES = 3;
     for (let attempt = 1; attempt <= MAX_RETRIES; attempt++) {
       try {
         const result = await model.generateContent(prompt);
-        const text = result.response.text();
+        // gemini-2.5-pro may include thinking parts — skip them
+        const parts = result.response.candidates?.[0]?.content?.parts || [];
+        const text = parts.filter((p: any) => !p.thought).map((p: any) => p.text || '').join('').trim() || result.response.text();
         return this.parseEditResponse(text);
       } catch (err: any) {
         const msg = err?.message || '';

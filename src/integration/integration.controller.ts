@@ -12,6 +12,9 @@ class AnalyzeAndGenerateDto {
     @IsOptional()
     @IsNumber()
     maxIterations?: number;
+
+    @IsOptional()
+    analysisResult?: any;
 }
 
 class ValidateDto {
@@ -51,6 +54,7 @@ export class IntegrationController {
             dto.prompt,
             dto.maxIterations || 3,
             userId,
+            dto.analysisResult,
         );
     }
 

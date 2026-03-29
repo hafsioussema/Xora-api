@@ -1,6 +1,7 @@
 import { Prop, Schema, SchemaFactory } from '@nestjs/mongoose';
-import { Document } from 'mongoose';
+import { Document, Types } from 'mongoose';
 import { ApiProperty } from '@nestjs/swagger';
+import { WorkflowVersion, WorkflowVersionSchema } from './workflow-version.schema';
 
 export type WorkflowDocument = Workflow & Document;
 
@@ -49,6 +50,14 @@ export class Workflow {
   @ApiProperty({ description: 'Métadonnées (tokens, IDs de credentials, etc.)' })
   @Prop({ type: Object })
   metadata: Record<string, any>;
+
+  @ApiProperty({ description: 'Array of workflow version snapshots' })
+  @Prop({ type: [WorkflowVersionSchema], default: [] })
+  versions: WorkflowVersion[];
+
+  @ApiProperty({ description: 'ID of the currently active version' })
+  @Prop({ type: Types.ObjectId })
+  currentVersionId: Types.ObjectId;
 }
 
 export const WorkflowSchema = SchemaFactory.createForClass(Workflow);

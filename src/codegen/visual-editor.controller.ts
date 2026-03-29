@@ -1,10 +1,12 @@
-import { Controller, Post, Body, Logger, UseGuards } from '@nestjs/common';
+import { Controller, Post, Body, Logger, UseGuards, Req, HttpException, HttpStatus } from '@nestjs/common';
+import { UsersService } from '../users/users.service';
 import {
   VisualEditorService,
   ContractStructure,
   EditResult,
 } from './services/visual-editor.service';
-import { IsString, IsNotEmpty, IsOptional, IsNumber } from 'class-validator';
+import { IsString, IsNotEmpty, IsOptional, IsNumber, IsArray, ValidateNested } from 'class-validator';
+import { Type } from 'class-transformer';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { ApiBearerAuth } from '@nestjs/swagger';
 
@@ -43,13 +45,32 @@ class CompileFullDto {
   contractName?: string;
 }
 
+class VulnerabilityDto {
+  @IsString() title: string;
+  @IsString() description: string;
+  @IsString() recommendation: string;
+  @IsOptional() lineNumbers?: number[];
+}
+
+class BatchFixDto {
+  @IsString()
+  @IsNotEmpty()
+  code: string;
+
+  @IsArray()
+  vulnerabilities: VulnerabilityDto[];
+}
+
 @Controller('codegen/editor')
 @UseGuards(JwtAuthGuard)
 @ApiBearerAuth('JWT')
 export class VisualEditorController {
   private readonly logger = new Logger(VisualEditorController.name);
 
-  constructor(private visualEditorService: VisualEditorService) { }
+  constructor(
+    private visualEditorService: VisualEditorService,
+    private usersService: UsersService,
+  ) { }
 
   /**
    * POST /api/codegen/editor/parse-structure
@@ -66,13 +87,63 @@ export class VisualEditorController {
    * AI-assisted code editing
    */
   @Post('ai-edit')
-  async aiEdit(@Body() dto: AiEditDto): Promise<EditResult> {
+  async aiEdit(@Req() req: any, @Body() dto: AiEditDto): Promise<EditResult> {
     this.logger.log(`✏️ AI edit request: "${dto.instruction.substring(0, 50)}..."`);
-    return this.visualEditorService.aiEdit({
+    
+    const userId = req.user.sub || req.user.userId;
+    const lines = dto.code.split('\n').filter(l => l.trim()).length;
+    const cost = Math.max(5, Math.ceil(lines * 0.05));
+
+    const user = await this.usersService.findById(userId);
+    if (!user || user.pctBalance < cost) {
+      throw new HttpException({
+        message: 'Insufficient PCT balance for AI edit',
+        required: cost,
+        balance: user?.pctBalance || 0
+      }, HttpStatus.PAYMENT_REQUIRED);
+    }
+
+    const result = await this.visualEditorService.aiEdit({
       instruction: dto.instruction,
       code: dto.code,
       selection: dto.selection,
     });
+
+    const deduction = await this.usersService.deductPctBalanceById(userId, cost);
+    result.pctCost = cost;
+    result.pctNewBalance = deduction.newBalance;
+
+    return result;
+  }
+
+  /**
+   * POST /api/codegen/editor/batch-fix
+   * Fix ALL vulnerabilities in a single AI call + single compile
+   */
+  @Post('batch-fix')
+  async batchFix(@Req() req: any, @Body() dto: BatchFixDto): Promise<EditResult> {
+    this.logger.log(`🔧 Batch-fix request: ${dto.vulnerabilities.length} vulnerabilities`);
+    
+    const userId = req.user.sub || req.user.userId;
+    const lines = dto.code.split('\n').filter(l => l.trim()).length;
+    const cost = Math.max(5, Math.ceil(lines * 0.05));
+
+    const user = await this.usersService.findById(userId);
+    if (!user || user.pctBalance < cost) {
+      throw new HttpException({
+        message: 'Insufficient PCT balance for Auto-Fix',
+        required: cost,
+        balance: user?.pctBalance || 0
+      }, HttpStatus.PAYMENT_REQUIRED);
+    }
+
+    const result = await this.visualEditorService.aiBatchFix(dto.code, dto.vulnerabilities);
+
+    const deduction = await this.usersService.deductPctBalanceById(userId, cost);
+    result.pctCost = cost;
+    result.pctNewBalance = deduction.newBalance;
+
+    return result;
   }
 
   /**

@@ -115,6 +115,8 @@ export interface MigrationResponse {
   targetChain: ChainInfo;
   compatibility: CompatibilityReport;
   migratedCode: string;
+  /** Echo of the input contract — used by UIs (e.g. Omni-Chain → Migration Hub handoff) */
+  originalSourceCode?: string;
   testCode?: string;
   migrationNotes: MigrationNote[];
   codeMapping: CodeMapping[];
@@ -146,6 +148,44 @@ export interface MigrationStats {
   migrationTime: number; // ms
   aiIterations: number;
   confidenceScore: number; // 0-100
+}
+
+// ── Post-Migration Deployment ──
+export interface MigrationDeploymentInfo {
+  canDeployDirectly: boolean;
+  deploymentNetwork?: string; // e.g. 'ethereum-sepolia', 'hedera-testnet'
+  reason: string;
+  instructions: string[];
+  availableTestnets: { id: string; name: string; ecosystem: string }[];
+  requiredTools?: string[]; // CLI tools needed for non-EVM deployment
+  documentationUrl?: string;
+}
+
+export interface MigrationDeployRequest {
+  migrationId?: string;
+  migratedCode: string;
+  targetChain: BlockchainEcosystem;
+  abi?: string; // pre-compiled ABI (for EVM chains)
+  bytecode?: string; // pre-compiled bytecode (for EVM chains)
+  network?: string; // specific testnet to deploy to
+  privateKey?: string; // optional user key
+  constructorArgs?: any[];
+}
+
+export interface MigrationDeployResponse {
+  success: boolean;
+  deployed: boolean;
+  targetChain: BlockchainEcosystem;
+  deploymentInfo: MigrationDeploymentInfo;
+  // Present only if deployed === true
+  contractAddress?: string;
+  transactionHash?: string;
+  explorerUrl?: string;
+  network?: string;
+  // Present only if deployed === false (non-EVM or no compilation)
+  compilationRequired?: boolean;
+  deploymentGuide?: string;
+  error?: string;
 }
 
 // ── Chain Registry ──

@@ -40,6 +40,7 @@ export class IntegrationService {
         prompt: string,
         maxIterations: number = 3,
         userId?: string,
+        preAnalysis?: AnalysisResponse,
     ): Promise<{
         analysis: AnalysisResponse;
         codeGeneration: any;
@@ -63,12 +64,18 @@ export class IntegrationService {
         this.logger.log(`🚀 Starting full pipeline for: "${prompt.substring(0, 80)}..."`);
 
         try {
-            // Phase 1: Analyze intent (LLM-driven, fully dynamic)
-            this.logger.log('📊 Phase 1: Analyzing intent...');
-            const analysis = await this.analysisService.analyzeIntent({ prompt });
-            this.logger.log(
-                `✅ Analysis complete: type="${analysis.detectedType}", confidence=${analysis.confidenceScore}`,
-            );
+            // Phase 1: Use pre-analysis from frontend if provided, otherwise analyze
+            let analysis: AnalysisResponse;
+            if (preAnalysis && preAnalysis.detectedType) {
+                analysis = preAnalysis;
+                this.logger.log(`📊 Phase 1: Using pre-analysis (type="${analysis.detectedType}", confidence=${analysis.confidenceScore}) — skipped LLM call`);
+            } else {
+                this.logger.log('📊 Phase 1: Analyzing intent...');
+                analysis = await this.analysisService.analyzeIntent({ prompt });
+                this.logger.log(
+                    `✅ Analysis complete: type="${analysis.detectedType}", confidence=${analysis.confidenceScore}`,
+                );
+            }
 
             // Phase 1.5: Enrich the prompt using analysis results
             const enrichedPrompt = this.buildEnrichedPrompt(prompt, analysis);

@@ -9,11 +9,21 @@ import {
     Query,
     UseGuards,
     Request,
+    BadRequestException,
+    UseInterceptors,
+    UploadedFile,
+    HttpException,
+    HttpStatus,
 } from '@nestjs/common';
-import { ApiTags, ApiOperation, ApiResponse, ApiBearerAuth, ApiParam, ApiQuery } from '@nestjs/swagger';
+import { FileInterceptor } from '@nestjs/platform-express';
+import { ApiTags, ApiOperation, ApiResponse, ApiBearerAuth, ApiParam, ApiQuery, ApiConsumes } from '@nestjs/swagger';
 import { WorkflowsService } from './workflows.service';
 import { N8nService } from './services/n8n.service';
+import { SpeechToTextService } from './services/speech-to-text.service';
+import { WorkflowAnalyzerService } from './services/workflow-analyzer.service';
+import { RecommendationApplierService } from './services/recommendation-applier.service';
 import { CreateWorkflowDto } from './dto/create-workflow.dto';
+import { SaveWorkflowVersionDto } from './dto/save-workflow-version.dto';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { Workflow } from './schemas/workflow.schema';
 
@@ -24,6 +34,9 @@ export class WorkflowsController {
     constructor(
         private readonly workflowsService: WorkflowsService,
         private readonly n8nService: N8nService,
+        private readonly speechToTextService: SpeechToTextService,
+        private readonly workflowAnalyzerService: WorkflowAnalyzerService,
+        private readonly recommendationApplierService: RecommendationApplierService,
     ) { }
 
     // ════════════════════════════════════════════════════
@@ -139,6 +152,18 @@ export class WorkflowsController {
         return this.workflowsService.syncWithN8n(req.user.userId);
     }
 
+    @Post(':id/sync/n8n')
+    @ApiBearerAuth('JWT')
+    @ApiOperation({
+        summary: 'Sync a single workflow JSON and status actively from n8n to DB',
+        description: 'Updates the MongoDB workflow item with the latest nodes and connections from n8n.',
+    })
+    @ApiParam({ name: 'id', description: 'MongoDB Workflow ID' })
+    @ApiResponse({ status: 200, description: 'Workflow successfully synced', type: Workflow })
+    syncSingleFromN8n(@Param('id') id: string, @Request() req) {
+        return this.workflowsService.syncSingleWorkflowFromN8n(id, req.user.userId);
+    }
+
     // ════════════════════════════════════════════════════
     //  EXECUTIONS
     // ════════════════════════════════════════════════════
@@ -252,5 +277,328 @@ export class WorkflowsController {
     @ApiResponse({ status: 200, description: 'Credential deleted' })
     deleteCredential(@Param('credentialId') credentialId: string) {
         return this.n8nService.deleteCredential(credentialId);
+    }
+
+    @Post(':id/ai-edit')
+    @ApiBearerAuth('JWT')
+    @ApiOperation({ summary: 'Edit workflow with natural language using AI' })
+    @ApiParam({ name: 'id', description: 'MongoDB Workflow ID' })
+    async editWithAi(
+        @Param('id') id: string,
+        @Body() body: { instruction: string; forceApply?: boolean },
+        @Request() req,
+    ) {
+        if (!body?.instruction?.trim()) {
+            throw new BadRequestException('instruction is required');
+        }
+
+        return this.workflowsService.editWorkflowWithAi(
+            id,
+            req.user.userId,
+            body.instruction,
+            !!body.forceApply,
+        );
+    }
+
+    @Post('voice/transcribe')
+    @ApiBearerAuth('JWT')
+    @ApiOperation({ summary: 'Transcribe voice command to text using Groq Whisper' })
+    @ApiConsumes('multipart/form-data')
+    @ApiResponse({ status: 200, description: 'Audio transcribed successfully', schema: { example: { text: 'Add a delay node' } } })
+    @ApiResponse({ status: 400, description: 'No audio file provided' })
+    @UseInterceptors(FileInterceptor('audio'))
+    async transcribeVoiceCommand(
+        @UploadedFile() file: Express.Multer.File,
+        @Request() req,
+    ) {
+        if (!file) {
+            throw new BadRequestException('audio file is required');
+        }
+
+        try {
+            const transcribedText = await this.speechToTextService.transcribeAudio(
+                file.buffer,
+                file.originalname,
+            );
+            return {
+                success: true,
+                text: transcribedText,
+            };
+        } catch (error: any) {
+            throw new HttpException(
+                `Transcription failed: ${error.message}`,
+                HttpStatus.BAD_REQUEST,
+            );
+        }
+    }
+
+    // ════════════════════════════════════════════════════
+    // WORKFLOW ANALYSIS & OPTIMIZATION
+    // ════════════════════════════════════════════════════
+
+    @Post(':id/analyze')
+    @ApiBearerAuth('JWT')
+    @ApiOperation({ summary: 'Analyze workflow and generate optimization recommendations' })
+    @ApiResponse({ status: 200, description: 'Analysis complete with recommendations' })
+    @ApiResponse({ status: 404, description: 'Workflow not found' })
+    @ApiParam({ name: 'id', description: 'MongoDB Workflow ID' })
+    async analyzeWorkflow(
+        @Param('id') workflowId: string,
+        @Request() req,
+    ) {
+        try {
+            // Fetch workflow
+            const workflow = await this.workflowsService.findOne(workflowId, req.user.userId);
+            if (!workflow) {
+                throw new BadRequestException('Workflow not found');
+            }
+
+            // Fetch n8n workflow data
+            const n8nWorkflow = await this.n8nService.getWorkflow(workflow.n8nWorkflowId);
+            if (!n8nWorkflow) {
+                throw new BadRequestException('N8N workflow not found');
+            }
+
+            // Fetch n8n documentation (from RAG or cache)
+            // For now, use a basic documentation snippet
+            const documentation = 'n8n is a workflow automation platform with 200+ integrations. Best practices: error handling, batching API calls, caching data, monitoring performance.';
+
+            // Run analysis
+            const analysis = await this.workflowAnalyzerService.analyzeWorkflow(
+                n8nWorkflow,
+                documentation,
+                req.user.userId,
+            );
+
+            return {
+                success: true,
+                data: analysis,
+            };
+        } catch (error: any) {
+            throw new HttpException(
+                error.message || 'Failed to analyze workflow',
+                HttpStatus.BAD_REQUEST,
+            );
+        }
+    }
+
+    @Post(':id/optimizer/apply-all')
+    @ApiBearerAuth('JWT')
+    @ApiOperation({ summary: 'Apply all recommendations and sync to n8n' })
+    @ApiResponse({ status: 200, description: 'Recommendations applied successfully' })
+    @ApiParam({ name: 'id', description: 'MongoDB Workflow ID' })
+    async applyAllRecommendations(
+        @Param('id') workflowId: string,
+        @Body() body: { recommendations: any[] },
+        @Request() req,
+    ) {
+        try {
+            const workflow = await this.workflowsService.findOne(workflowId, req.user.userId);
+            if (!workflow) {
+                throw new BadRequestException('Workflow not found');
+            }
+
+            const result = await this.recommendationApplierService.applyAllRecommendations(
+                workflowId,
+                workflow.n8nWorkflowId,
+                body.recommendations,
+                req.user.userId,
+            );
+
+            return {
+                success: result.success,
+                data: result,
+            };
+        } catch (error: any) {
+            throw new HttpException(
+                error.message || 'Failed to apply recommendations',
+                HttpStatus.BAD_REQUEST,
+            );
+        }
+    }
+
+    @Post(':id/optimizer/apply-single')
+    @ApiBearerAuth('JWT')
+    @ApiOperation({ summary: 'Apply a single recommendation and sync to n8n' })
+    @ApiResponse({ status: 200, description: 'Recommendation applied successfully' })
+    @ApiParam({ name: 'id', description: 'MongoDB Workflow ID' })
+    async applySingleRecommendation(
+        @Param('id') workflowId: string,
+        @Body() body: { recommendation: any },
+        @Request() req,
+    ) {
+        try {
+            const workflow = await this.workflowsService.findOne(workflowId, req.user.userId);
+            if (!workflow) {
+                throw new BadRequestException('Workflow not found');
+            }
+
+            const result = await this.recommendationApplierService.applySingleRecommendation(
+                workflowId,
+                workflow.n8nWorkflowId,
+                body.recommendation,
+                req.user.userId,
+            );
+
+            return {
+                success: true,
+                data: result,
+            };
+        } catch (error: any) {
+            throw new HttpException(
+                error.message || 'Failed to apply recommendation',
+                HttpStatus.BAD_REQUEST,
+            );
+        }
+    }
+
+    // ════════════════════════════════════════════════════
+    //  WORKFLOW VERSIONING
+    // ════════════════════════════════════════════════════
+
+    @Post(':id/versions')
+    @ApiBearerAuth('JWT')
+    @ApiOperation({ summary: 'Save a new version of the workflow' })
+    @ApiResponse({ status: 201, description: 'Version saved successfully', type: Workflow })
+    @ApiParam({ name: 'id', description: 'MongoDB Workflow ID' })
+    async saveVersion(
+        @Param('id') workflowId: string,
+        @Body() saveVersionDto: SaveWorkflowVersionDto,
+        @Request() req,
+    ) {
+        try {
+            const result = await this.workflowsService.saveVersion(
+                workflowId,
+                req.user.userId,
+                saveVersionDto.workflowSnapshot,
+                saveVersionDto.message || 'Workflow snapshot',
+                saveVersionDto.type || 'minor',
+            );
+
+            return {
+                success: true,
+                message: 'Version saved successfully',
+                workflow: result,
+            };
+        } catch (error: any) {
+            throw new HttpException(
+                error.message || 'Failed to save version',
+                error.status || HttpStatus.BAD_REQUEST,
+            );
+        }
+    }
+
+    @Get(':id/versions')
+    @ApiBearerAuth('JWT')
+    @ApiOperation({ summary: 'Get version history of a workflow' })
+    @ApiResponse({ status: 200, description: 'Version history retrieved' })
+    @ApiParam({ name: 'id', description: 'MongoDB Workflow ID' })
+    async getVersionHistory(
+        @Param('id') workflowId: string,
+        @Request() req,
+    ) {
+        try {
+            const result = await this.workflowsService.getVersionHistory(workflowId, req.user.userId);
+
+            return {
+                success: true,
+                data: result,
+            };
+        } catch (error: any) {
+            throw new HttpException(
+                error.message || 'Failed to retrieve version history',
+                error.status || HttpStatus.NOT_FOUND,
+            );
+        }
+    }
+
+    @Get(':id/versions/:versionId')
+    @ApiBearerAuth('JWT')
+    @ApiOperation({ summary: 'Get a specific workflow version' })
+    @ApiResponse({ status: 200, description: 'Version retrieved' })
+    @ApiParam({ name: 'id', description: 'MongoDB Workflow ID' })
+    @ApiParam({ name: 'versionId', description: 'Version ID' })
+    async getSpecificVersion(
+        @Param('id') workflowId: string,
+        @Param('versionId') versionId: string,
+        @Request() req,
+    ) {
+        try {
+            const result = await this.workflowsService.getSpecificVersion(
+                workflowId,
+                versionId,
+                req.user.userId,
+            );
+
+            return {
+                success: true,
+                data: result,
+            };
+        } catch (error: any) {
+            throw new HttpException(
+                error.message || 'Failed to retrieve version',
+                error.status || HttpStatus.NOT_FOUND,
+            );
+        }
+    }
+
+    @Post(':id/versions/:versionId/restore')
+    @ApiBearerAuth('JWT')
+    @ApiOperation({ summary: 'Restore a workflow to a previous version (non-destructive)' })
+    @ApiResponse({ status: 200, description: 'Version restored successfully', type: Workflow })
+    @ApiParam({ name: 'id', description: 'MongoDB Workflow ID' })
+    @ApiParam({ name: 'versionId', description: 'Version ID to restore' })
+    async restoreVersion(
+        @Param('id') workflowId: string,
+        @Param('versionId') versionId: string,
+        @Request() req,
+    ) {
+        try {
+            const result = await this.workflowsService.restoreVersion(workflowId, versionId, req.user.userId);
+
+            return {
+                success: true,
+                message: 'Version restored successfully',
+                workflow: result,
+            };
+        } catch (error: any) {
+            throw new HttpException(
+                error.message || 'Failed to restore version',
+                error.status || HttpStatus.BAD_REQUEST,
+            );
+        }
+    }
+
+    @Get(':id/versions/:versionId1/:versionId2/diff')
+    @ApiBearerAuth('JWT')
+    @ApiOperation({ summary: 'Compare two versions of a workflow' })
+    @ApiResponse({ status: 200, description: 'Version comparison retrieved' })
+    @ApiParam({ name: 'id', description: 'MongoDB Workflow ID' })
+    @ApiParam({ name: 'versionId1', description: 'First version ID' })
+    @ApiParam({ name: 'versionId2', description: 'Second version ID' })
+    async compareVersions(
+        @Param('id') workflowId: string,
+        @Param('versionId1') versionId1: string,
+        @Param('versionId2') versionId2: string,
+        @Request() req,
+    ) {
+        try {
+            const result = await this.workflowsService.compareVersions(
+                workflowId,
+                versionId1,
+                versionId2,
+                req.user.userId,
+            );
+
+            return {
+                success: true,
+                data: result,
+            };
+        } catch (error: any) {
+            throw new HttpException(
+                error.message || 'Failed to compare versions',
+                error.status || HttpStatus.BAD_REQUEST,
+            );
+        }
     }
 }

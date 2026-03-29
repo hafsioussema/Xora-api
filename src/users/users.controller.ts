@@ -2,11 +2,13 @@ import {
   Controller,
   Get,
   Put,
+  Post,
   Body,
   UseGuards,
   Req,
   HttpException,
   HttpStatus,
+  Logger,
 } from '@nestjs/common';
 import { ApiOperation, ApiResponse, ApiTags, ApiBearerAuth, ApiBody } from '@nestjs/swagger';
 import { UsersService } from './users.service';
@@ -20,6 +22,8 @@ import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 @ApiTags('Users')
 @Controller('users')
 export class UsersController {
+  private readonly logger = new Logger(UsersController.name);
+
   constructor(private usersService: UsersService) { }
 
   /**
@@ -175,6 +179,98 @@ export class UsersController {
     } catch (error) {
       throw new HttpException(
         error.message || 'Erreur lors de la récupération des utilisateurs',
+        HttpStatus.INTERNAL_SERVER_ERROR,
+      );
+    }
+  }
+
+  /**
+   * POST /users/deduct-coins
+   * Déduire des PCT tokens du solde de l'utilisateur connecté
+   * ⚠️ REQUIRES JWT — uses authenticated user ID
+   */
+  @Post('deduct-coins')
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth('JWT')
+  @ApiOperation({
+    summary: 'Déduire des PCT tokens',
+    description: 'Déduit des PCT tokens du solde de l\'utilisateur connecté (après génération de contrat)',
+  })
+  async deductCoins(
+    @Req() req: any,
+    @Body() body: { amount: number; reason?: string },
+  ) {
+    try {
+      const userId = req.user.userId;
+      this.logger.log(`💸 Deduct request: ${body.amount} PCT from user ${userId} (${body.reason || 'contract-generation'})`);
+
+      const result = await this.usersService.deductPctBalanceById(userId, body.amount);
+      return {
+        ...result,
+        amountDeducted: result.success ? body.amount : 0,
+        pctBalance: result.newBalance,
+      };
+    } catch (error) {
+      throw new HttpException(
+        error.message || 'Erreur lors de la déduction',
+        HttpStatus.INTERNAL_SERVER_ERROR,
+      );
+    }
+  }
+
+  /**
+   * POST /users/credit-coins
+   * Créditer des PCT tokens au solde de l'utilisateur connecté
+   * ⚠️ REQUIRES JWT — uses authenticated user ID
+   */
+  @Post('credit-coins')
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth('JWT')
+  @ApiOperation({
+    summary: 'Créditer des PCT tokens',
+    description: 'Crédite des PCT tokens au solde de l\'utilisateur connecté (après achat HBAR)',
+  })
+  async creditCoins(
+    @Req() req: any,
+    @Body() body: { amount: number },
+  ) {
+    try {
+      const userId = req.user.userId;
+      this.logger.log(`💰 Credit request: ${body.amount} PCT to user ${userId}`);
+
+      const result = await this.usersService.creditPctBalanceById(userId, body.amount);
+      return {
+        success: true,
+        pctBalance: result.newBalance,
+      };
+    } catch (error) {
+      throw new HttpException(
+        error.message || 'Erreur lors du crédit',
+        HttpStatus.INTERNAL_SERVER_ERROR,
+      );
+    }
+  }
+
+  /**
+   * GET /users/my-balance
+   * Obtenir le solde PCT de l'utilisateur connecté
+   * ⚠️ REQUIRES JWT
+   */
+  @Get('my-balance')
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth('JWT')
+  @ApiOperation({
+    summary: 'Obtenir le solde PCT',
+    description: 'Retourne le solde PCT de l\'utilisateur connecté',
+  })
+  async getMyBalance(@Req() req: any) {
+    try {
+      const userId = req.user.userId;
+      const balance = await this.usersService.getPctBalanceById(userId);
+      return { pctBalance: balance };
+    } catch (error) {
+      throw new HttpException(
+        error.message || 'Erreur lors de la récupération du solde',
         HttpStatus.INTERNAL_SERVER_ERROR,
       );
     }

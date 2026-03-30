@@ -132,6 +132,70 @@ class Settings(BaseSettings):
         description="Absolute z-score threshold used for basic feature drift alerts",
     )
 
+    # ── Decisions Rate Limiting & Operations ───────────────
+    decision_recommend_rate_limit_requests: int = Field(
+        default=5,
+        description="Max recommendation requests per window per user",
+    )
+    decision_recommend_rate_limit_window_seconds: int = Field(
+        default=60,
+        description="Rate limit window size in seconds",
+    )
+    decision_recommend_use_server_portfolio_context: bool = Field(
+        default=True,
+        description="Fetch real portfolio data for position sizing",
+    )
+    decision_outcome_auto_resolve_max_candle_age_minutes: int = Field(
+        default=1440,
+        description="Expiry for outcomes (24h)",
+    )
+
+    # ── Correlation Analysis ────────────────────────────
+    decision_correlation_reference_assets: str = Field(
+        default="BTC/USDT,ETH/USDT,SOL/USDT",
+        description="Symbols used for market correlation checks",
+    )
+    decision_correlation_high_threshold: float = Field(
+        default=0.85,
+        description="Threshold to trigger high correlation warning",
+    )
+    decision_correlation_penalty_coeff: float = Field(
+        default=0.2,
+        description="Weight penalty multiplier for highly correlated assets",
+    )
+    decision_correlation_penalty_floor: float = Field(
+        default=0.5,
+        description="Minimum weight multiplier after correlation penalty",
+    )
+    decision_correlation_lookback_candles: int = Field(
+        default=100,
+        description="Candles used for correlation calculation",
+    )
+
+    # ── Alerts & Notifications ──────────────────────────
+    decision_alert_email_enabled: bool = Field(default=False)
+    decision_alert_email_smtp_host: str = Field(default="")
+    decision_alert_email_smtp_port: int = Field(default=587)
+    decision_alert_email_from: str = Field(default="alerts@promptchain.ai")
+    decision_alert_email_smtp_username: str = Field(default="")
+    decision_alert_email_smtp_password: str = Field(default="")
+    decision_alert_email_use_starttls: bool = Field(default=True)
+    decision_alert_email_use_ssl: bool = Field(default=False)
+    decision_alert_webhook_timeout_seconds: int = Field(default=10)
+    decision_alert_delivery_retry_backoff_seconds: int = Field(default=60)
+    decision_alert_delivery_retry_max_attempts: int = Field(default=3)
+
+    # ── Vector Store (RAG) ──────────────────────────────
+    rag_pinecone_api_key: str = Field(default="")
+    rag_pinecone_index_name: str = Field(default="")
+    rag_pinecone_namespace: str = Field(default="")
+    rag_reranker_enabled: bool = Field(default=False)
+    rag_reranker_model_name: str = Field(default="cross-encoder/ms-marco-MiniLM-L-6-v2")
+
+    # ── Event Bus ───────────────────────────────────────
+    decision_event_bus_channel: str = Field(default="decision_events")
+    decision_event_bus_use_redis: bool = Field(default=True)
+
     model_config = {
         "env_file": [
             str(Path(__file__).parent.parent / ".env"),
@@ -142,7 +206,73 @@ class Settings(BaseSettings):
         "extra": "ignore", 
         "protected_namespaces": (),
     }
+    
+    def get_decision_engine_config(self) -> "DecisionEngineConfig":
+        return DecisionEngineConfig()
 
+
+from pydantic import BaseModel, model_validator
+import typing
+
+if typing.TYPE_CHECKING:
+    from .config import DecisionEngineConfig
+
+class DecisionEngineConfig(BaseModel):
+    # Weight settings
+    default_prediction_weight: float = 0.5
+    default_risk_weight: float = 0.5
+    default_buy_sell_confidence_threshold: float = 0.7
+    default_wait_confidence_threshold: float = 0.5
+    default_position_size_multiplier: float = 1.0
+    default_per_action_multiplier: float = 1.0
+    
+    # Recalibration settings
+    recalibration_stale_hours: int = 24
+    recalibration_min_closed_samples: int = 10
+    recalibration_min_group_samples: int = 5
+    
+    # Adaptive weights formulas
+    formula_base_prediction_weight: float = 0.5
+    formula_prediction_gap_coeff: float = 1.0
+    formula_win_rate_center: float = 0.5
+    formula_prediction_wr_coeff: float = 0.5
+    formula_prediction_weight_min: float = 0.1
+    formula_prediction_weight_max: float = 0.9
+    
+    formula_threshold_base: float = 0.7
+    formula_threshold_wr_coeff: float = 0.2
+    formula_threshold_gap_coeff: float = 0.5
+    formula_threshold_min: float = 0.4
+    formula_threshold_max: float = 0.9
+    formula_wait_threshold_delta: float = 0.1
+    formula_wait_threshold_floor: float = 0.2
+    
+    formula_size_base: float = 1.0
+    formula_size_wr_coeff: float = 0.5
+    formula_size_min: float = 0.1
+    formula_size_max: float = 2.0
+    
+    per_action_multiplier_min: float = 0.1
+    per_action_multiplier_max: float = 2.0
+    
+    # Calibration bins
+    calibration_bins_min: int = 5
+    calibration_bins_max: int = 20
+    
+    # Drift
+    drift_min_total_days: int = 30
+    drift_min_split_days: int = 7
+    drift_confidence_shift_threshold: float = 0.1
+    drift_win_rate_shift_threshold: float = 0.1
+    drift_ece_shift_threshold: float = 0.05
+
+    @model_validator(mode="after")
+    def check_weights(self):
+        if abs(self.default_prediction_weight + self.default_risk_weight - 1.0) > 1e-6:
+            raise ValueError("default prediction and risk weights must sum to 1.0")
+        if self.formula_threshold_min >= self.formula_threshold_max:
+            raise ValueError("formula_threshold_min must be less than formula_threshold_max")
+        return self
 
 # Singleton instance
 settings = Settings()

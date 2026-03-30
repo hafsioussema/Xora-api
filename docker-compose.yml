@@ -55,6 +55,24 @@ services:
     networks:
       - n8n_network
 
+  ai-trading-assistant:
+    build:
+      context: ./ai-trading-assistant
+      dockerfile: Dockerfile
+    ports:
+      - "8001:8001"
+    volumes:
+      - ./ai-trading-assistant:/app
+    environment:
+      - MONGODB_URI=mongodb://host.docker.internal:27017/promptchain
+      - REDIS_URL=redis://host.docker.internal:6379/0
+      - OLLAMA_BASE_URL=http://host.docker.internal:11434
+      - AUTH_VALIDATE_URL=http://host.docker.internal:3001/api/users/me
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    restart: unless-stopped
+    networks:
+      - n8n_network
 
 # ✅ FIX 3: Définir network explicitement
 networks:
@@ -63,3 +81,4 @@ networks:
 
 volumes:
   n8n_data:
+

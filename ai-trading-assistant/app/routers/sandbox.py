@@ -64,6 +64,27 @@ async def place_order(
     return result
 
 
+@router.get("/orders")
+async def get_orders(
+    user_id: Optional[str] = Query(default=None),
+    limit: int = 100,
+    symbol: Optional[str] = None,
+    sort_by: str = "created_at",
+    sort_dir: str = "desc",
+    svc: SandboxService = Depends(_service),
+    auth_user_id: str = Depends(get_authenticated_user_id),
+):
+    """Retrieve historical orders for sandbox portfolio."""
+    enforce_user_scope(user_id, auth_user_id)
+    return await svc.get_orders(
+        user_id=auth_user_id,
+        limit=limit,
+        symbol=symbol,
+        sort_by=sort_by,
+        sort_dir=sort_dir,
+    )
+
+
 @router.post("/account/reset")
 async def reset_account(
     user_id: Optional[str] = Query(default=None),

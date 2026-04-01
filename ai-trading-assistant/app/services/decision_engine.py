@@ -489,24 +489,73 @@ class DecisionEngineService:
             model_type="ensemble",
         )
 
-        risk_result = await self.risk_orchestrator.evaluate(
-            symbol=body.symbol,
-            timeframe=body.timeframe,
-            portfolio_value=body.portfolio_value,
-            current_exposure_pct=body.current_exposure_pct,
-            peak_portfolio_value=body.peak_portfolio_value,
-            current_portfolio_value=body.current_portfolio_value,
-            risk_per_trade_pct=body.risk_per_trade_pct,
-            max_exposure_pct=body.max_exposure_pct,
-            max_drawdown_pct=body.max_drawdown_pct,
-        )
+        risk_error: str | None = None
+        try:
+            risk_result = await self.risk_orchestrator.evaluate(
+                symbol=body.symbol,
+                timeframe=body.timeframe,
+                portfolio_value=body.portfolio_value,
+                current_exposure_pct=body.current_exposure_pct,
+                peak_portfolio_value=body.peak_portfolio_value,
+                current_portfolio_value=body.current_portfolio_value,
+                risk_per_trade_pct=body.risk_per_trade_pct,
+                max_exposure_pct=body.max_exposure_pct,
+                max_drawdown_pct=body.max_drawdown_pct,
+            )
+        except Exception as exc:
+            risk_result = {}
+            risk_error = str(exc)
 
-        recommendation = await self._build_recommendation(
-            user_id=user_id,
-            body=body,
-            prediction_result=prediction_result,
-            risk_result=risk_result,
-        )
+        risk_status = str(risk_result.get("status", "signal") or "signal")
+        risk_has_core_fields = ("risk_score" in risk_result) and ("risk_level" in risk_result)
+        risk_degraded_reason: str | None = None
+
+        if risk_error:
+            risk_degraded_reason = f"risk_eval_exception:{risk_error}"
+        elif risk_status in ("error", "degraded", "unavailable"):
+            risk_degraded_reason = str(risk_result.get("message") or f"risk_eval_status_{risk_status}")
+        elif not risk_has_core_fields:
+            risk_degraded_reason = "risk_eval_missing_core_fields"
+
+        if risk_degraded_reason:
+            pred = str(prediction_result.get("prediction", "neutral"))
+            pred_conf = float(prediction_result.get("confidence", 0.0) or 0.0)
+            reason = f"Risk evaluation degraded ({risk_degraded_reason}); fail-closed wait policy applied"
+            recommendation = DecisionRecommendation(
+                signal_id=f"sig_dec_{uuid.uuid4().hex[:10]}",
+                timestamp=datetime.now(timezone.utc),
+                symbol=body.symbol,
+                timeframe=body.timeframe,
+                action="wait",
+                confidence=round(max(0.0, min(1.0, pred_conf)), 4),
+                position_size_pct=0.0,
+                stop_loss=None,
+                take_profit=None,
+                reasons=[
+                    f"Prediction={pred} (source={prediction_result.get('source', 'unknown')}, confidence={pred_conf:.2f})",
+                    reason,
+                ],
+                risk_gate=DecisionRiskGate(
+                    status="blocked",
+                    blocked_reasons=["Risk evaluation unavailable"],
+                    adjusted_fields={
+                        "forced_action": "wait",
+                        "degraded_reason": risk_degraded_reason,
+                    },
+                ),
+            )
+            risk_result = {
+                **risk_result,
+                "status": "degraded",
+                "degraded_reason": risk_degraded_reason,
+            }
+        else:
+            recommendation = await self._build_recommendation(
+                user_id=user_id,
+                body=body,
+                prediction_result=prediction_result,
+                risk_result=risk_result,
+            )
 
         history_doc = DecisionHistoryDocument(
             user_id=user_id,
@@ -535,6 +584,8 @@ class DecisionEngineService:
             "risk_context": {
                 "risk_score": risk_result.get("risk_score"),
                 "risk_level": risk_result.get("risk_level"),
+                "status": risk_result.get("status", "signal"),
+                "degraded_reason": risk_result.get("degraded_reason"),
             },
         }
 

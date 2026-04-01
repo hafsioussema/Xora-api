@@ -1,5 +1,6 @@
 import logging
 import asyncio
+import time
 from datetime import datetime, timezone
 from typing import Dict, Any, List
 from uuid import uuid4
@@ -15,12 +16,17 @@ DEFAULT_FEE_BPS = 10.0
 DEFAULT_SLIPPAGE_BPS = 5.0
 DEFAULT_SPREAD_BPS = 2.0
 MAX_SIMULATED_LATENCY_MS = 30000
+PRICE_LOOKUP_CACHE_TTL_SECONDS = 2.0
+PRICE_LOOKUP_CONCURRENCY = 8
 
 class SandboxService:
     def __init__(self, db: AsyncIOMotorDatabase):
         self.db = db
         self.collection = db["sandbox_portfolios"]
         self.market_repo = MarketDataRepository(db)
+        self.price_lookup_cache_ttl_seconds = PRICE_LOOKUP_CACHE_TTL_SECONDS
+        self.price_lookup_concurrency = PRICE_LOOKUP_CONCURRENCY
+        self._current_price_cache: dict[str, tuple[float, float]] = {}
 
     async def get_portfolio(self, user_id: str = "default") -> Dict[str, Any]:
         """Get or create the sandbox portfolio."""
@@ -53,27 +59,44 @@ class SandboxService:
             total_value = usdt_balance
             positions_value = 0.0
             
-            # Update current prices for held assets
             current_positions = {}
-            for symbol, data in portfolio["positions"].items():
-                amount = data["amount"]
-                if amount > 0:
-                    current_price = await self._get_current_price(symbol)
-                    value = amount * current_price
-                    positions_value += value
-                    
-                    # DNA: Add PnL info
-                    avg_price = data.get("avg_price", 0)
-                    pnl = (current_price - avg_price) * amount if avg_price > 0 else 0
-                    pnl_pct = ((current_price - avg_price) / avg_price) * 100 if avg_price > 0 else 0
-                    
-                    current_positions[symbol] = {
-                        **data,
-                        "current_price": current_price,
-                        "current_value": round(value, 2),
-                        "pnl": round(pnl, 2),
-                        "pnl_pct": round(pnl_pct, 2)
-                    }
+            position_items = [
+                (symbol, data)
+                for symbol, data in portfolio["positions"].items()
+                if float(data.get("amount", 0) or 0) > 0
+            ]
+
+            current_prices: dict[str, float] = {}
+            if position_items:
+                concurrency = min(self.price_lookup_concurrency, len(position_items))
+                semaphore = asyncio.Semaphore(concurrency)
+
+                async def _fetch_price(symbol: str) -> tuple[str, float]:
+                    async with semaphore:
+                        return symbol, await self._get_current_price_cached(symbol)
+
+                fetched_prices = await asyncio.gather(
+                    *(_fetch_price(symbol) for symbol, _data in position_items)
+                )
+                current_prices = {symbol: price for symbol, price in fetched_prices}
+
+            for symbol, data in position_items:
+                amount = float(data.get("amount", 0) or 0)
+                current_price = current_prices.get(symbol, 0.0)
+                value = amount * current_price
+                positions_value += value
+
+                avg_price = float(data.get("avg_price", 0) or 0)
+                pnl = (current_price - avg_price) * amount if avg_price > 0 else 0
+                pnl_pct = ((current_price - avg_price) / avg_price) * 100 if avg_price > 0 else 0
+
+                current_positions[symbol] = {
+                    **data,
+                    "current_price": current_price,
+                    "current_value": round(value, 2),
+                    "pnl": round(pnl, 2),
+                    "pnl_pct": round(pnl_pct, 2)
+                }
 
             return {
                 "usdt_balance": round(usdt_balance, 2),
@@ -306,7 +329,7 @@ class SandboxService:
         # For now, assume data collection is running.
         
         # If current_price is provided by frontend via WS, use it, else fallback
-        market_price = current_price if current_price else await self._get_current_price(symbol)
+        market_price = current_price if current_price else await self._get_current_price_cached(symbol)
         
         if market_price <= 0:
             return await self._record_rejected_order(
@@ -758,3 +781,23 @@ class SandboxService:
         if candle:
             return float(candle["close"])
         return 0.0
+
+    async def _get_current_price_cached(self, symbol: str) -> float:
+        symbol = self._normalize_symbol(symbol)
+        now = time.monotonic()
+        cached = self._current_price_cache.get(symbol)
+        if cached and cached[0] > now:
+            return cached[1]
+
+        current_price = await self._get_current_price(symbol)
+        self._current_price_cache[symbol] = (
+            now + self.price_lookup_cache_ttl_seconds,
+            current_price,
+        )
+        return current_price
+
+    @staticmethod
+    def _normalize_symbol(symbol: str) -> str:
+        if "/" not in symbol:
+            return f"{symbol}/USDT"
+        return symbol

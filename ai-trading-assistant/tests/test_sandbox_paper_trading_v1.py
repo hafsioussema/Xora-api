@@ -1,4 +1,5 @@
 """Contract tests for Sandbox paper-trading execution helpers."""
+import asyncio
 import pytest
 
 from app.services.sandbox import SandboxService
@@ -263,3 +264,77 @@ async def test_execute_trade_partial_fill_returns_partial_status_and_metadata():
     assert result["execution"]["slippage_bps"] == 8
     assert result["execution"]["spread_bps"] == 2
     assert result["execution"]["simulated_latency_ms"] == 1
+
+
+@pytest.mark.asyncio
+async def test_cached_price_lookup_reuses_recent_value():
+    db = _FakeDB()
+    svc = SandboxService(db)
+    calls = []
+
+    async def _get_latest(symbol: str, timeframe: str = "1h"):
+        calls.append((symbol, timeframe))
+        return {"close": 123.45}
+
+    svc.market_repo.get_latest = _get_latest
+
+    first = await svc._get_current_price_cached("BTC")
+    second = await svc._get_current_price_cached("BTC/USDT")
+
+    assert first == pytest.approx(123.45)
+    assert second == pytest.approx(123.45)
+    assert calls == [("BTC/USDT", "1h")]
+
+
+@pytest.mark.asyncio
+async def test_get_portfolio_bounded_price_lookup_concurrency():
+    class _PortfolioCollection:
+        async def find_one(self, _query):
+            return {
+                "user_id": "u1",
+                "usdt_balance": 1000.0,
+                "positions": {
+                    "BTC/USDT": {"amount": 1.0, "avg_price": 100.0},
+                    "ETH/USDT": {"amount": 2.0, "avg_price": 200.0},
+                    "SOL/USDT": {"amount": 3.0, "avg_price": 50.0},
+                    "ADA/USDT": {"amount": 4.0, "avg_price": 25.0},
+                },
+                "trades": [],
+                "orders": [],
+            }
+
+        async def insert_one(self, _doc):
+            return None
+
+    class _PortfolioDB:
+        def __init__(self):
+            self.collection = _PortfolioCollection()
+
+        def __getitem__(self, _name: str):
+            return self.collection
+
+    svc = SandboxService(_PortfolioDB())
+    svc.price_lookup_concurrency = 2
+
+    active = 0
+    max_active = 0
+    calls = []
+
+    async def _price_lookup(symbol: str):
+        nonlocal active, max_active
+        calls.append(symbol)
+        active += 1
+        max_active = max(max_active, active)
+        try:
+            await asyncio.sleep(0.01)
+            return 100.0
+        finally:
+            active -= 1
+
+    svc._get_current_price_cached = _price_lookup
+
+    result = await svc.get_portfolio("u1")
+
+    assert len(result["positions"]) == 4
+    assert max_active <= 2
+    assert len(calls) == 4

@@ -209,12 +209,23 @@ async def connect_to_mongo() -> None:
             settings.mongo_uri,
             serverSelectionTimeoutMS=30000,
             connectTimeoutMS=30000,
+            maxPoolSize=max(1, int(settings.mongo_max_pool_size)),
+            minPoolSize=max(0, int(settings.mongo_min_pool_size)),
+            maxIdleTimeMS=max(1000, int(settings.mongo_max_idle_time_ms)),
         )
         _db = _client[settings.mongo_db_name]
 
         # Verify connectivity with a ping
         await _client.admin.command("ping")
         logger.info("✅ MongoDB connected at %s", settings.mongo_uri)
+        logger.info(
+            "mongo_pool_config",
+            extra={
+                "maxPoolSize": max(1, int(settings.mongo_max_pool_size)),
+                "minPoolSize": max(0, int(settings.mongo_min_pool_size)),
+                "maxIdleTimeMS": max(1000, int(settings.mongo_max_idle_time_ms)),
+            },
+        )
 
         # ── Create time-series collections if missing ────────
         existing = await _db.list_collection_names()

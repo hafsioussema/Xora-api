@@ -91,6 +91,95 @@ class DecisionEngineConfig(BaseModel):
         return self
 
 
+class RiskConfig(BaseModel):
+    """Risk-domain settings and thresholds."""
+
+    gate_blocked_score_threshold: float = Field(default=90.0, ge=0.0, le=100.0)
+    gate_high_score_threshold: float = Field(default=70.0, ge=0.0, le=100.0)
+    gate_near_exposure_ratio: float = Field(default=0.80, ge=0.0, le=1.0)
+    gate_size_reduction_multiplier: float = Field(default=0.50, ge=0.0, le=1.0)
+    gate_low_confidence_wait_threshold: float = Field(default=0.50, ge=0.0, le=1.0)
+    outcome_auto_resolve_max_candle_age_minutes: int = Field(default=180, ge=1, le=10080)
+
+    @model_validator(mode="after")
+    def validate_ranges(self) -> "RiskConfig":
+        if self.gate_high_score_threshold > self.gate_blocked_score_threshold:
+            raise ValueError("gate_high_score_threshold must be <= gate_blocked_score_threshold")
+        return self
+
+
+class RealtimeConfig(BaseModel):
+    """Realtime decision pipeline settings."""
+
+    enabled: bool = True
+    timeframe: str = Field(default="1h")
+    max_users_per_symbol: int = Field(default=50, ge=1, le=1000)
+    min_refresh_interval_seconds: int = Field(default=30, ge=1, le=3600)
+    recalibration_event_threshold: int = Field(default=5, ge=1, le=500)
+    recalibration_interval_minutes: int = Field(default=30, ge=1, le=1440)
+    calibration_refresh_interval_minutes: int = Field(default=15, ge=1, le=1440)
+    snapshot_days: int = Field(default=30, ge=1, le=365)
+
+    @model_validator(mode="after")
+    def validate_timeframe(self) -> "RealtimeConfig":
+        if not self.timeframe or not str(self.timeframe).strip():
+            raise ValueError("realtime timeframe cannot be empty")
+        return self
+
+
+class RagConfig(BaseModel):
+    """RAG and retrieval settings."""
+
+    chunk_size_tokens: int = Field(default=400, ge=50, le=4000)
+    chunk_overlap_tokens: int = Field(default=60, ge=0, le=1000)
+    retention_days: int = Field(default=30, ge=1, le=3650)
+    hybrid_vector_weight: float = Field(default=0.55, ge=0.0, le=1.0)
+    hybrid_keyword_weight: float = Field(default=0.30, ge=0.0, le=1.0)
+    hybrid_freshness_weight: float = Field(default=0.15, ge=0.0, le=1.0)
+    reranker_enabled: bool = True
+    reranker_model_name: str = Field(default="cross-encoder/ms-marco-MiniLM-L-6-v2")
+    reranker_pool_size: int = Field(default=24, ge=1, le=200)
+    scheduler_ingestion_enabled: bool = True
+
+    @model_validator(mode="after")
+    def validate_weights(self) -> "RagConfig":
+        total = self.hybrid_vector_weight + self.hybrid_keyword_weight + self.hybrid_freshness_weight
+        if abs(total - 1.0) > 1e-6:
+            raise ValueError("RAG hybrid weights must sum to 1.0")
+        if self.chunk_overlap_tokens >= self.chunk_size_tokens:
+            raise ValueError("rag_chunk_overlap_tokens must be < rag_chunk_size_tokens")
+        if not self.reranker_model_name.strip():
+            raise ValueError("rag_reranker_model_name cannot be empty")
+        return self
+
+
+class AlertsConfig(BaseModel):
+    """Alerting and delivery settings."""
+
+    delivery_retry_max_attempts: int = Field(default=3, ge=1, le=10)
+    delivery_retry_backoff_seconds: float = Field(default=1.5, ge=0.0, le=60.0)
+    webhook_timeout_seconds: float = Field(default=8.0, ge=1.0, le=120.0)
+    email_enabled: bool = False
+    email_smtp_host: str = ""
+    email_smtp_port: int = Field(default=587, ge=1, le=65535)
+    email_smtp_username: str = ""
+    email_smtp_password: str = ""
+    email_from: str = ""
+    email_use_starttls: bool = True
+    email_use_ssl: bool = False
+
+    @model_validator(mode="after")
+    def validate_email_adapter(self) -> "AlertsConfig":
+        if self.email_use_ssl and self.email_use_starttls:
+            raise ValueError("email_use_ssl and email_use_starttls cannot both be enabled")
+        if self.email_enabled:
+            if not self.email_smtp_host.strip():
+                raise ValueError("decision_alert_email_smtp_host is required when email is enabled")
+            if not self.email_from.strip():
+                raise ValueError("decision_alert_email_from is required when email is enabled")
+        return self
+
+
 class Settings(BaseSettings):
     """Global application settings."""
 
@@ -103,6 +192,18 @@ class Settings(BaseSettings):
     mongo_db_name: str = Field(
         default="ai_trading_assistant",
         description="MongoDB database name",
+    )
+    mongo_max_pool_size: int = Field(
+        default=50,
+        description="MongoDB maxPoolSize for production load",
+    )
+    mongo_min_pool_size: int = Field(
+        default=10,
+        description="MongoDB minPoolSize warm connections",
+    )
+    mongo_max_idle_time_ms: int = Field(
+        default=30000,
+        description="MongoDB maxIdleTimeMS for pooled connections",
     )
 
     # ── Redis (optional) ─────────────────────────────────────
@@ -571,6 +672,57 @@ class Settings(BaseSettings):
             allowed_timeframes=allowed_timeframes,
         )
 
+    def get_risk_config(self) -> RiskConfig:
+        return RiskConfig(
+            gate_blocked_score_threshold=self.decision_engine_risk_gate_blocked_score_threshold,
+            gate_high_score_threshold=self.decision_engine_risk_gate_high_score_threshold,
+            gate_near_exposure_ratio=self.decision_engine_risk_gate_near_exposure_ratio,
+            gate_size_reduction_multiplier=self.decision_engine_risk_gate_size_reduction_multiplier,
+            gate_low_confidence_wait_threshold=self.decision_engine_risk_gate_low_confidence_wait_threshold,
+            outcome_auto_resolve_max_candle_age_minutes=self.decision_outcome_auto_resolve_max_candle_age_minutes,
+        )
+
+    def get_realtime_config(self) -> RealtimeConfig:
+        return RealtimeConfig(
+            enabled=self.decision_realtime_enabled,
+            timeframe=self.decision_realtime_timeframe,
+            max_users_per_symbol=self.decision_realtime_max_users_per_symbol,
+            min_refresh_interval_seconds=self.decision_realtime_min_refresh_interval_seconds,
+            recalibration_event_threshold=self.decision_realtime_recalibration_event_threshold,
+            recalibration_interval_minutes=self.decision_realtime_recalibration_interval_minutes,
+            calibration_refresh_interval_minutes=self.decision_realtime_calibration_refresh_interval_minutes,
+            snapshot_days=self.decision_realtime_snapshot_days,
+        )
+
+    def get_rag_config(self) -> RagConfig:
+        return RagConfig(
+            chunk_size_tokens=self.rag_chunk_size_tokens,
+            chunk_overlap_tokens=self.rag_chunk_overlap_tokens,
+            retention_days=self.rag_retention_days,
+            hybrid_vector_weight=self.rag_hybrid_vector_weight,
+            hybrid_keyword_weight=self.rag_hybrid_keyword_weight,
+            hybrid_freshness_weight=self.rag_hybrid_freshness_weight,
+            reranker_enabled=self.rag_reranker_enabled,
+            reranker_model_name=self.rag_reranker_model_name,
+            reranker_pool_size=self.rag_reranker_pool_size,
+            scheduler_ingestion_enabled=self.scheduler_rag_ingestion_enabled,
+        )
+
+    def get_alerts_config(self) -> AlertsConfig:
+        return AlertsConfig(
+            delivery_retry_max_attempts=self.decision_alert_delivery_retry_max_attempts,
+            delivery_retry_backoff_seconds=self.decision_alert_delivery_retry_backoff_seconds,
+            webhook_timeout_seconds=self.decision_alert_webhook_timeout_seconds,
+            email_enabled=self.decision_alert_email_enabled,
+            email_smtp_host=self.decision_alert_email_smtp_host,
+            email_smtp_port=self.decision_alert_email_smtp_port,
+            email_smtp_username=self.decision_alert_email_smtp_username,
+            email_smtp_password=self.decision_alert_email_smtp_password,
+            email_from=self.decision_alert_email_from,
+            email_use_starttls=self.decision_alert_email_use_starttls,
+            email_use_ssl=self.decision_alert_email_use_ssl,
+        )
+
     model_config = {
         "env_file": [
             str(Path(__file__).parent.parent / ".env"),
@@ -586,5 +738,9 @@ class Settings(BaseSettings):
 # Singleton instance
 settings = Settings()
 
-# Startup guardrail: fail fast if decision engine config is inconsistent.
+# Startup guardrails: fail fast if domain settings are inconsistent.
 settings.get_decision_engine_config()
+settings.get_risk_config()
+settings.get_realtime_config()
+settings.get_rag_config()
+settings.get_alerts_config()

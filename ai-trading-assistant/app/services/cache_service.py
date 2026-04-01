@@ -414,7 +414,3 @@ class RedisCacheService:
 
 # Singleton instance
 cache_service = RedisCacheService()
-
-
-# Import asyncio for background task
-import asyncio

@@ -1230,16 +1230,37 @@ class DecisionEngineService:
     def _pearson_corr(x: list[float], y: list[float]) -> float | None:
         if len(x) < 3 or len(x) != len(y):
             return None
-        n = len(x)
-        mean_x = sum(x) / n
-        mean_y = sum(y) / n
-        num = sum((a - mean_x) * (b - mean_y) for a, b in zip(x, y))
-        den_x = math.sqrt(sum((a - mean_x) ** 2 for a in x))
-        den_y = math.sqrt(sum((b - mean_y) ** 2 for b in y))
-        den = den_x * den_y
-        if den <= 0:
+
+        # Two-pass centered accumulation with math.fsum is more stable than
+        # naive single-pass sums for large-offset price series.
+        pairs: list[tuple[float, float]] = []
+        for a, b in zip(x, y):
+            ax = float(a)
+            by = float(b)
+            if not (math.isfinite(ax) and math.isfinite(by)):
+                continue
+            pairs.append((ax, by))
+
+        if len(pairs) < 3:
             return None
+
+        n = len(pairs)
+        mean_x = math.fsum(a for a, _ in pairs) / n
+        mean_y = math.fsum(b for _, b in pairs) / n
+
+        centered_x = [a - mean_x for a, _ in pairs]
+        centered_y = [b - mean_y for _, b in pairs]
+        num = math.fsum(dx * dy for dx, dy in zip(centered_x, centered_y))
+        den_x_sq = math.fsum(dx * dx for dx in centered_x)
+        den_y_sq = math.fsum(dy * dy for dy in centered_y)
+        den = math.sqrt(den_x_sq * den_y_sq)
+
+        if den <= 0.0 or not math.isfinite(den):
+            return None
+
         corr = num / den
+        if not math.isfinite(corr):
+            return None
         return max(-1.0, min(1.0, float(corr)))
 
     async def _get_correlation_overlay(self, symbol: str, timeframe: str) -> dict:

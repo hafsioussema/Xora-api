@@ -305,3 +305,23 @@ async def test_auto_resolve_batches_market_fetch_by_symbol_timeframe_group():
     # One market fetch for BTC/USDT-1h group and one for ETH/USDT-1h group.
     assert len(latest_calls) == 2
     assert set(latest_calls) == {("BTC/USDT", "1h"), ("ETH/USDT", "1h")}
+
+
+def test_pearson_corr_is_stable_for_large_offset_series():
+    base = 1_000_000_000_000.0
+    x = [base + float(i) for i in range(1, 300)]
+    y = [3.0 * value + 7.0 for value in x]
+
+    corr = DecisionEngineService._pearson_corr(x, y)
+
+    assert corr is not None
+    assert corr > 0.999999999
+
+
+def test_pearson_corr_returns_none_for_constant_series():
+    x = [42.0] * 50
+    y = [13.0] * 50
+
+    corr = DecisionEngineService._pearson_corr(x, y)
+
+    assert corr is None

@@ -275,9 +275,10 @@ class SandboxService:
         last_item_key: str,
         record: Dict[str, Any],
         collection,
+        session=None,
     ) -> None:
         snapshot = self._history_snapshot(record, "trade" if summary_key == "trade_summary" else "order")
-        await collection.insert_one(record)
+        await collection.insert_one(record, session=session)
         await self.collection.update_one(
             {"user_id": user_id},
             {
@@ -287,6 +288,7 @@ class SandboxService:
                     "updated_at": datetime.now(timezone.utc),
                 },
             },
+            session=session
         )
 
     async def _fetch_history_items(
@@ -736,26 +738,31 @@ class SandboxService:
             state_transitions=transitions,
         )
 
-        await self.collection.update_one({"user_id": user_id}, update)
-        await self._record_history_summary(
-            user_id=user_id,
-            summary_key="trade_summary",
-            last_item_key="last_trade",
-            record=trade_record | {"order_id": order_id},
-            collection=self.trade_history_collection,
-        )
-        await self._record_history_summary(
-            user_id=user_id,
-            summary_key="order_summary",
-            last_item_key="last_order",
-            record=order | {"trade_id": trade_id},
-            collection=self.order_history_collection,
-        )
-        if signal_id and trade_id:
-            await self.db["strategy_signals"].update_one(
-                {"signal_id": signal_id, "user_id": user_id},
-                {"$set": {"trade_id": trade_id}},
-            )
+        async with await self.db.client.start_session() as session:
+            async with session.start_transaction():
+                await self.collection.update_one({"user_id": user_id}, update, session=session)
+                await self._record_history_summary(
+                    user_id=user_id,
+                    summary_key="trade_summary",
+                    last_item_key="last_trade",
+                    record=trade_record | {"order_id": order_id},
+                    collection=self.trade_history_collection,
+                    session=session,
+                )
+                await self._record_history_summary(
+                    user_id=user_id,
+                    summary_key="order_summary",
+                    last_item_key="last_order",
+                    record=order | {"trade_id": trade_id},
+                    collection=self.order_history_collection,
+                    session=session,
+                )
+                if signal_id and trade_id:
+                    await self.db["strategy_signals"].update_one(
+                        {"signal_id": signal_id, "user_id": user_id},
+                        {"$set": {"trade_id": trade_id}},
+                        session=session,
+                    )
         
         return {
             "status": "success",

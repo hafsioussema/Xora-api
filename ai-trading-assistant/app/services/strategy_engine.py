@@ -4,7 +4,7 @@ CRUD operations + signal evaluation for user-defined trading strategies.
 """
 import logging
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 from typing import Any
 
 from motor.motor_asyncio import AsyncIOMotorDatabase
@@ -109,6 +109,104 @@ class StrategyService:
         return {
             "risk_amount_usd": round(risk_amount_usd, 2),
             "suggested_qty": round(suggested_qty, 8),
+        }
+
+    async def get_signal_consensus(
+        self,
+        user_id: str,
+        symbol: str,
+        timeframe: str,
+        lookback_minutes: int = 180,
+        limit: int = 200,
+    ) -> dict:
+        now = datetime.now(timezone.utc)
+        since = now - timedelta(minutes=max(1, int(lookback_minutes)))
+        rows = await self.signals_repo.find_many(
+            query={
+                "user_id": user_id,
+                "symbol": symbol,
+                "timeframe": timeframe,
+                "status": {"$in": ["pending", "confirmed"]},
+                "triggered_at": {"$gte": since},
+            },
+            sort=[("triggered_at", -1)],
+            limit=max(1, int(limit)),
+        )
+
+        if not rows:
+            return {
+                "feature": "strategy_consensus",
+                "status": "no_signals",
+                "symbol": symbol,
+                "timeframe": timeframe,
+                "signal_count": 0,
+                "confirmed_count": 0,
+                "pending_count": 0,
+                "consensus_direction": "neutral",
+                "consensus_strength": 0.0,
+                "net_score": 0.0,
+                "lookback_minutes": max(1, int(lookback_minutes)),
+            }
+
+        long_weight = 0.0
+        short_weight = 0.0
+        confirmed_count = 0
+        pending_count = 0
+
+        for row in rows:
+            status = str(row.get("status") or "pending")
+            if status == "confirmed":
+                confirmed_count += 1
+            elif status == "pending":
+                pending_count += 1
+
+            direction = str(row.get("direction") or "").lower()
+            confidence = float(row.get("confidence", 0.0) or 0.0)
+            weight = max(0.0, min(1.0, confidence))
+            if direction == "long":
+                long_weight += weight
+            elif direction == "short":
+                short_weight += weight
+
+        total_weight = long_weight + short_weight
+        if total_weight <= 0:
+            return {
+                "feature": "strategy_consensus",
+                "status": "insufficient_directional_weight",
+                "symbol": symbol,
+                "timeframe": timeframe,
+                "signal_count": len(rows),
+                "confirmed_count": confirmed_count,
+                "pending_count": pending_count,
+                "consensus_direction": "neutral",
+                "consensus_strength": 0.0,
+                "net_score": 0.0,
+                "lookback_minutes": max(1, int(lookback_minutes)),
+            }
+
+        net_score = (long_weight - short_weight) / total_weight
+        consensus_strength = abs(net_score)
+        if net_score > 0.05:
+            consensus_direction = "long"
+        elif net_score < -0.05:
+            consensus_direction = "short"
+        else:
+            consensus_direction = "neutral"
+
+        return {
+            "feature": "strategy_consensus",
+            "status": "ok",
+            "symbol": symbol,
+            "timeframe": timeframe,
+            "signal_count": len(rows),
+            "confirmed_count": confirmed_count,
+            "pending_count": pending_count,
+            "long_weight": round(long_weight, 4),
+            "short_weight": round(short_weight, 4),
+            "consensus_direction": consensus_direction,
+            "consensus_strength": round(consensus_strength, 4),
+            "net_score": round(net_score, 4),
+            "lookback_minutes": max(1, int(lookback_minutes)),
         }
 
     # ── CRUD ──────────────────────────────────────────────────

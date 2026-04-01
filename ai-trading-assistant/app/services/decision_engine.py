@@ -39,6 +39,7 @@ from app.services.decision_event_bus import get_decision_event_bus
 from app.repositories.market_data_repo import MarketDataRepository
 from app.repositories.decision_history_repo import DecisionHistoryRepository
 from app.services.orchestrators import PredictionOrchestrator, RiskOrchestrator
+from app.services.strategy_engine import StrategyService
 
 logger = logging.getLogger(__name__)
 
@@ -66,6 +67,7 @@ class RiskGateStageResult:
 @dataclass
 class SizingStageResult:
     recommendation: DecisionRecommendation
+    strategy_consensus: dict
 
 
 @dataclass
@@ -92,6 +94,7 @@ class DecisionEngineService:
         self.market_repo = MarketDataRepository(db)
         self.prediction_orchestrator = PredictionOrchestrator(db)
         self.risk_orchestrator = RiskOrchestrator(db)
+        self.strategy_service = StrategyService(db)
         self.history_repo = DecisionHistoryRepository(db)
         self.tracer = get_tracer()
 
@@ -299,14 +302,23 @@ class DecisionEngineService:
         prediction_result: dict,
         risk_result: dict,
     ) -> SizingStageResult:
+        strategy_consensus = await self._get_strategy_consensus_feature(
+            user_id=user_id,
+            symbol=body.symbol,
+            timeframe=body.timeframe,
+        )
         with self.tracer.start_as_current_span("decision.build_recommendation"):
             recommendation = await self._build_recommendation(
                 user_id=user_id,
                 body=body,
                 prediction_result=prediction_result,
                 risk_result=risk_result,
+                strategy_consensus=strategy_consensus,
             )
-        return SizingStageResult(recommendation=recommendation)
+        return SizingStageResult(
+            recommendation=recommendation,
+            strategy_consensus=strategy_consensus,
+        )
 
     async def _stage_persistence(self, user_id: str, recommendation: DecisionRecommendation) -> PersistenceStageResult:
         history_doc = DecisionHistoryDocument(
@@ -327,6 +339,7 @@ class DecisionEngineService:
         user_id: str,
         body: DecisionRecommendRequest,
         recommendation: DecisionRecommendation,
+        strategy_consensus: dict,
     ) -> PublishStageResult:
         with self.tracer.start_as_current_span("decision.publish_realtime_event"):
             await self._publish_realtime_event(
@@ -337,9 +350,35 @@ class DecisionEngineService:
                     "timeframe": body.timeframe,
                     "recommendation": recommendation.model_dump(mode="json"),
                     "risk_gate": recommendation.risk_gate.model_dump(mode="json"),
+                    "strategy_consensus": strategy_consensus,
                 },
             )
         return PublishStageResult(published=True)
+
+    async def _get_strategy_consensus_feature(self, user_id: str, symbol: str, timeframe: str) -> dict:
+        try:
+            return await self.strategy_service.get_signal_consensus(
+                user_id=user_id,
+                symbol=symbol,
+                timeframe=timeframe,
+                lookback_minutes=180,
+                limit=200,
+            )
+        except Exception:
+            logger.warning("decision_strategy_consensus_unavailable", exc_info=True)
+            return {
+                "feature": "strategy_consensus",
+                "status": "unavailable",
+                "symbol": symbol,
+                "timeframe": timeframe,
+                "signal_count": 0,
+                "confirmed_count": 0,
+                "pending_count": 0,
+                "consensus_direction": "neutral",
+                "consensus_strength": 0.0,
+                "net_score": 0.0,
+                "lookback_minutes": 180,
+            }
 
     async def _continuous_recalibration_if_needed(self, user_id: str, symbol: str, timeframe: str) -> None:
         profile = await self._get_adaptive_profile(user_id=user_id, symbol=symbol, timeframe=timeframe)
@@ -678,6 +717,19 @@ class DecisionEngineService:
         )
 
         risk_result = risk_gate_stage.risk_result
+        strategy_consensus = {
+            "feature": "strategy_consensus",
+            "status": "not_applied",
+            "symbol": body.symbol,
+            "timeframe": body.timeframe,
+            "signal_count": 0,
+            "confirmed_count": 0,
+            "pending_count": 0,
+            "consensus_direction": "neutral",
+            "consensus_strength": 0.0,
+            "net_score": 0.0,
+            "lookback_minutes": 180,
+        }
         if risk_gate_stage.recommendation is not None:
             recommendation = risk_gate_stage.recommendation
         else:
@@ -688,6 +740,7 @@ class DecisionEngineService:
                 risk_result=risk_result,
             )
             recommendation = sizing_stage.recommendation
+            strategy_consensus = sizing_stage.strategy_consensus
 
         set_trace_decision_id(recommendation.signal_id)
         span.set_attribute("decision_id", recommendation.signal_id)
@@ -698,6 +751,7 @@ class DecisionEngineService:
             user_id=user_id,
             body=body,
             recommendation=recommendation,
+            strategy_consensus=strategy_consensus,
         )
 
         return {
@@ -713,6 +767,7 @@ class DecisionEngineService:
                 "status": risk_result.get("status", "signal"),
                 "degraded_reason": risk_result.get("degraded_reason"),
             },
+            "strategy_consensus": strategy_consensus,
         }
 
     async def list_history(
@@ -1933,6 +1988,7 @@ class DecisionEngineService:
         body: DecisionRecommendRequest,
         prediction_result: dict,
         risk_result: dict,
+        strategy_consensus: dict,
     ) -> DecisionRecommendation:
         adaptive = await self._get_adaptive_profile(
             user_id=user_id,
@@ -1954,6 +2010,34 @@ class DecisionEngineService:
             min(1.0, (prediction_confidence * prediction_weight) + (risk_penalty * risk_weight)),
         )
         reasons = self._build_reasons(prediction_result, risk_result, blended_confidence)
+
+        consensus_direction = str(strategy_consensus.get("consensus_direction", "neutral") or "neutral")
+        consensus_strength = float(strategy_consensus.get("consensus_strength", 0.0) or 0.0)
+        strategy_confidence_delta = 0.0
+        strategy_risk_delta = 0.0
+        if consensus_direction in ("long", "short") and consensus_strength > 0:
+            aligned = (prediction == "bullish" and consensus_direction == "long") or (
+                prediction == "bearish" and consensus_direction == "short"
+            )
+            if aligned:
+                strategy_confidence_delta = min(0.15, consensus_strength * 0.15)
+                strategy_risk_delta = -min(10.0, consensus_strength * 10.0)
+                reasons.append(
+                    "Strategy consensus aligned: "
+                    f"direction={consensus_direction}, strength={consensus_strength:.2f}, "
+                    f"confidence_delta=+{strategy_confidence_delta:.2f}, risk_delta={strategy_risk_delta:.1f}"
+                )
+            else:
+                strategy_confidence_delta = -min(0.20, consensus_strength * 0.20)
+                strategy_risk_delta = min(25.0, consensus_strength * 25.0)
+                reasons.append(
+                    "Strategy consensus opposed: "
+                    f"direction={consensus_direction}, strength={consensus_strength:.2f}, "
+                    f"confidence_delta={strategy_confidence_delta:.2f}, risk_delta=+{strategy_risk_delta:.1f}"
+                )
+
+        blended_confidence = self._clamp(blended_confidence + strategy_confidence_delta, 0.0, 1.0)
+        effective_risk_score = self._clamp(risk_score + strategy_risk_delta, 0.0, 100.0)
 
         action = self._decide_action(
             prediction,
@@ -2030,12 +2114,17 @@ class DecisionEngineService:
         risk_gate = self._evaluate_risk_gate(
             action=action,
             confidence=blended_confidence,
-            risk_score=risk_score,
+            risk_score=effective_risk_score,
             current_exposure_pct=current_exposure,
             max_exposure_pct=body.max_exposure_pct,
             drawdown_breach=bool((risk_result.get("drawdown") or {}).get("breach", False)),
             position_size_pct=position_size_pct,
         )
+        risk_gate.adjusted_fields["strategy_consensus_direction"] = consensus_direction
+        risk_gate.adjusted_fields["strategy_consensus_strength"] = round(consensus_strength, 4)
+        risk_gate.adjusted_fields["strategy_consensus_net_score"] = float(strategy_consensus.get("net_score", 0.0) or 0.0)
+        risk_gate.adjusted_fields["strategy_confidence_delta"] = round(strategy_confidence_delta, 4)
+        risk_gate.adjusted_fields["strategy_risk_delta"] = round(strategy_risk_delta, 4)
 
         if risk_gate.status == "blocked":
             action = "wait"

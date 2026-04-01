@@ -93,3 +93,41 @@ async def test_evaluate_strategy_computes_suggested_qty_from_risk_capital():
     assert signal["suggested_qty"] == pytest.approx(0.8)
     assert captured_signal["risk_amount_usd"] == pytest.approx(200.0)
     assert captured_signal["suggested_qty"] == pytest.approx(0.8)
+
+
+@pytest.mark.asyncio
+async def test_get_signal_consensus_exposes_direction_strength_and_score():
+    db = _FakeDB(
+        {
+            "user_id": "u1",
+            "usdt_balance": 10000.0,
+            "positions": {},
+        }
+    )
+    svc = StrategyService(db)
+
+    async def _find_many(query: dict, sort=None, limit=100, skip=0):
+        _ = (sort, limit, skip)
+        assert query["user_id"] == "u1"
+        assert query["symbol"] == "BTC/USDT"
+        assert query["timeframe"] == "1h"
+        return [
+            {"direction": "long", "confidence": 0.9, "status": "confirmed"},
+            {"direction": "long", "confidence": 0.7, "status": "pending"},
+            {"direction": "short", "confidence": 0.2, "status": "pending"},
+        ]
+
+    svc.signals_repo.find_many = _find_many
+
+    consensus = await svc.get_signal_consensus(
+        user_id="u1",
+        symbol="BTC/USDT",
+        timeframe="1h",
+    )
+
+    assert consensus["feature"] == "strategy_consensus"
+    assert consensus["status"] == "ok"
+    assert consensus["signal_count"] == 3
+    assert consensus["consensus_direction"] == "long"
+    assert consensus["consensus_strength"] > 0
+    assert consensus["net_score"] > 0

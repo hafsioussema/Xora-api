@@ -69,7 +69,48 @@ class SandboxService:
             }
         except Exception as e:
             logger.error(f"Error fetching portfolio: {e}")
-            raise
+    async def get_orders(self, user_id: str = "default", limit: int = 100, symbol: str | None = None, sort_by: str = "created_at", sort_dir: str = "desc") -> Dict[str, Any]:
+        """Get sandbox order history for user."""
+        try:
+            portfolio = await self.get_portfolio(user_id)
+            trades = portfolio.get("trades", [])
+            
+            # Filter by symbol if provided
+            if symbol:
+                trades = [t for t in trades if t.get("symbol") == symbol]
+                
+            # Default sorting in the model is by timestamp asc, let's sort properly
+            # sort_by and sort_dir matching
+            reverse = (sort_dir == "desc")
+            if sort_by == "created_at" or sort_by == "timestamp":
+                trades.sort(key=lambda x: x.get("timestamp", ""), reverse=reverse)
+            
+            # Pagination
+            paginated_trades = trades[:limit]
+            
+            # Map 'trades' to 'orders' format expected by frontend
+            formatted_orders = []
+            for t in paginated_trades:
+                formatted_orders.append({
+                    "id": str(ObjectId()),  # generate a mock ID for frontend
+                    "symbol": t.get("symbol"),
+                    "side": t.get("action", "").upper(),
+                    "type": "MARKET",
+                    "status": "FILLED",
+                    "quantity": t.get("amount", 0),
+                    "price": t.get("price", 0),
+                    "value": t.get("cost", t.get("revenue", 0)),
+                    "created_at": str(t.get("timestamp", datetime.now(timezone.utc)))
+                })
+                
+            return {
+                "items": formatted_orders,
+                "total": len(trades),
+                "limit": limit
+            }
+        except Exception as e:
+            logger.error(f"Error fetching orders: {e}")
+            return {"items": [], "total": 0, "limit": limit}
 
     async def execute_trade(self, symbol: str, action: str, amount: float, user_id: str = "default", current_price: float = None) -> Dict[str, Any]:
         """Execute a buy/sell trade in sandbox."""

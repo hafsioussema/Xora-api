@@ -1,6 +1,7 @@
-import { Module } from '@nestjs/common';
+import { Module, DynamicModule } from '@nestjs/common';
 import { MongooseModule } from '@nestjs/mongoose';
 import { ConfigModule, ConfigService } from '@nestjs/config';
+import { BullModule } from '@nestjs/bullmq';
 import { AppController } from './app.controller';
 import { AppService } from './app.service';
 import { AuthModule } from './auth/auth.module';
@@ -26,6 +27,8 @@ import { AIModule } from './ai/ai.module';
 import { RagModule } from './rag/rag.module';
 import { ChatModule } from './chat/chat.module';
 import { BudgetGuardModule } from './budget-guard/budget-guard.module';
+import { NewsModule } from './news/news.module';
+import { TeachableModule } from './teachable/teachable.module';
 
 @Module({
   imports: [
@@ -39,10 +42,15 @@ import { BudgetGuardModule } from './budget-guard/budget-guard.module';
       }),
       inject: [ConfigService],
     }),
+    // Only load BullModule if Redis is enabled
+    ...(process.env.REDIS_ENABLED !== 'false' ? [BullModule.forRoot({
+      connection: {
+        host: process.env.REDIS_HOST || 'localhost',
+        port: process.env.REDIS_PORT ? parseInt(process.env.REDIS_PORT, 10) : 6379,
+      },
+    }), NFTModule, WorkflowsModule, TeachableModule] : []),
     AuthModule,
     UsersModule,
-    NFTModule,
-    WorkflowsModule,
     AnalysisModule,
     TemplateModule,
     CodegenModule,
@@ -58,6 +66,7 @@ import { BudgetGuardModule } from './budget-guard/budget-guard.module';
     RagModule,
     ChatModule,
     BudgetGuardModule,
+    NewsModule,
   ],
   controllers: [AppController],
   providers: [AppService],

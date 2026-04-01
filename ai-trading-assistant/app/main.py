@@ -39,6 +39,7 @@ from app.routers import (
     chat,
     sandbox,
     strategies,
+    decisions,
 )
 
 configure_logging(debug=settings.api_debug)
@@ -204,6 +205,7 @@ app.include_router(streaming.router)
 app.include_router(chat.router)
 app.include_router(sandbox.router)
 app.include_router(strategies.router)
+app.include_router(decisions.router)
 
 
 @app.get("/", tags=["Root"])

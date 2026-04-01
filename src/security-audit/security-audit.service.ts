@@ -43,6 +43,8 @@ export interface SecurityAuditResult {
   auditedAt: string;
   contractName?: string;
   linesOfCode: number;
+  pctCost?: number;
+  pctNewBalance?: number;
 }
 
 @Injectable()
@@ -135,53 +137,24 @@ export class SecurityAuditService {
 
       let result = this.validateAndBuildResult(rawResult, linesOfCode, contractName);
 
-      // ── Post-process: resolve missing line numbers by scanning the actual code ──
-      const codeLines = solidityCode.split('\n');
-      const beforeResolve = result.vulnerabilities.filter(v => !v.lineNumbers || v.lineNumbers.length === 0).length;
+      // ── Post-process: resolve line numbers ──
       result.vulnerabilities = this.resolveLineNumbers(result.vulnerabilities, solidityCode);
-      const afterResolve = result.vulnerabilities.filter(v => !v.lineNumbers || v.lineNumbers.length === 0).length;
-      if (beforeResolve > afterResolve) {
-        this.logger.log(`📍 Resolved line numbers for ${beforeResolve - afterResolve}/${beforeResolve} vulnerabilities (by code scanning)`);
-      }
 
-      // ── Snap all line numbers away from empty lines (fix off-by-one from AI) ──
-      result.vulnerabilities = result.vulnerabilities.map(v => ({
-        ...v,
-        lineNumbers: v.lineNumbers && v.lineNumbers.length > 0
-          ? this.snapToNonEmptyLines(v.lineNumbers, codeLines)
-          : v.lineNumbers,
-      }));
-
-      // ── Post-filter: remove vulnerabilities that match previously-fixed ones ──
-      if (fixedVulnerabilities && fixedVulnerabilities.length > 0) {
-        const beforeCount = result.vulnerabilities.length;
-        result.vulnerabilities = this.filterFixedVulnerabilities(result.vulnerabilities, fixedVulnerabilities);
-        const removed = beforeCount - result.vulnerabilities.length;
-        if (removed > 0) {
-          this.logger.log(`🔧 Post-filter: removed ${removed} re-reported vulnerabilities that match previously fixed ones`);
-          // Recalculate score
-          result.overallScore = this.calculateScore(result.vulnerabilities);
-          result.badge = this.getBadge(result.overallScore);
-          result.badgeColor = this.getBadgeColor(result.badge);
-          result.categories = this.buildCategoryScores(result.vulnerabilities);
-          result.summary = result.vulnerabilities.length === 0
-            ? `All previously detected vulnerabilities have been fixed. The contract passes the security audit.`
-            : `Re-audit after fixes: ${result.vulnerabilities.length} remaining issue(s). ${removed} fixed vulnerability(ies) confirmed resolved.`;
-        }
-      }
-
-      this.logger.log(`✅ Audit complete: Score ${result.overallScore}/100 (${result.badge}) — ${result.vulnerabilities.length} vulnerabilities`);
+      this.logger.log(`✅ Audit complete: Score ${result.overallScore}/100 — ${result.vulnerabilities.length} vulnerabilities`);
       this.auditCache.set(codeHash, result);
       return result;
     } catch (error: any) {
       const is429 = error?.message?.includes('429');
       if (is429) {
-        this.logger.error(`Gemini rate limit (429) exhausted after retries — falling back to static analysis.`);
+        this.logger.error(`Gemini rate limit (429) — using instant static analysis.`);
       } else {
-        this.logger.error(`Audit error: ${error.message}`);
+        this.logger.error(`Audit AI error: ${error.message} — using static analysis.`);
       }
-      this.logger.log('Falling back to static analysis...');
-      return this.getStaticAudit(solidityCode, contractName);
+      // Instant fallback without delay
+      const staticResult = this.getStaticAudit(solidityCode, contractName);
+      this.logger.log(`✅ Static audit complete: Score ${staticResult.overallScore}/100 — ${staticResult.vulnerabilities.length} issues found`);
+      this.auditCache.set(codeHash, staticResult);
+      return staticResult;
     }
   }
 
@@ -230,7 +203,6 @@ export class SecurityAuditService {
     newVulns: Vulnerability[],
     fixedVulns: { category: string; title: string; description?: string }[],
   ): Vulnerability[] {
-    // Build keyword sets for each fixed vuln
     const fixedData = fixedVulns.map(fv => ({
       category: this.validateCategory(fv.category),
       keywords: this.extractKeywords(`${fv.title} ${fv.description || ''}`),
@@ -246,36 +218,12 @@ export class SecurityAuditService {
         const sameCatSim = newCategory === fixed.category ? this.keywordSimilarity(newKeywords, fixed.keywords) : 0;
         const crossSim = this.keywordSimilarity(newKeywords, fixed.keywords);
 
-        // Debug: log similarity scores for every comparison
-        this.logger.log(
-          `🔍 Filter check: "${newV.title}" vs fixed "${fixed.titleLower}" → ` +
-          `sameCat=${newCategory === fixed.category}, sameCatSim=${(sameCatSim * 100).toFixed(0)}%, crossSim=${(crossSim * 100).toFixed(0)}%`,
-        );
-
-        // Level 1: Exact title match OR fixed title is a significant substring of new title
-        if (newTitleLower === fixed.titleLower) {
-          this.logger.log(`🔧 Post-filter: exact title match → removing "${newV.title}"`);
-          return false;
-        }
-        if (fixed.titleLower.length >= 10 && newTitleLower.includes(fixed.titleLower)) {
-          this.logger.log(`🔧 Post-filter: fixed title is substring of new → removing "${newV.title}"`);
-          return false;
-        }
-
-        // Level 2: Same category + keyword similarity ≥ 50%
-        if (newCategory === fixed.category && sameCatSim >= 0.50) {
-          this.logger.log(`🔧 Post-filter: same-category sim ${(sameCatSim * 100).toFixed(0)}% → removing "${newV.title}"`);
-          return false;
-        }
-
-        // Level 3: Cross-category keyword similarity ≥ 70%
-        if (crossSim >= 0.70) {
-          this.logger.log(`🔧 Post-filter: cross-category sim ${(crossSim * 100).toFixed(0)}% → removing "${newV.title}"`);
-          return false;
-        }
+        if (newTitleLower === fixed.titleLower) return false;
+        if (fixed.titleLower.length >= 10 && newTitleLower.includes(fixed.titleLower)) return false;
+        if (newCategory === fixed.category && sameCatSim >= 0.50) return false;
+        if (crossSim >= 0.70) return false;
       }
-
-      return true; // Keep — genuinely different vulnerability
+      return true;
     });
   }
 
@@ -350,25 +298,123 @@ Return ONLY valid JSON:
 }`;
   }
 
-  private async auditWithGemini(prompt: string, retries = 4, delayMs = 10000): Promise<any> {
+  private async auditWithGemini(prompt: string, retries = 1, timeoutMs = 15000): Promise<any> {
     for (let attempt = 1; attempt <= retries; attempt++) {
       try {
-        const result = await this.model.generateContent(prompt);
-        // gemini-2.5-pro may include thinking parts — skip them
+        // Race with timeout to avoid hanging on slow AI responses
+        const timeoutPromise = new Promise((_, reject) => 
+          setTimeout(() => reject(new Error('Gemini timeout')), timeoutMs)
+        );
+        
+        const resultPromise = this.model.generateContent(prompt);
+        const result = await Promise.race([resultPromise, timeoutPromise]) as any;
+        
         const parts = result.response.candidates?.[0]?.content?.parts || [];
-        const text = parts.filter((p: any) => !p.thought).map((p: any) => p.text || '').join('').trim() || result.response.text();
+        let text = parts.filter((p: any) => !p.thought).map((p: any) => p.text || '').join('').trim() || result.response.text();
+        
         if (!text) throw new Error('Empty response from Gemini');
-        return JSON.parse(text);
+        
+        // Try to parse JSON, handling truncation
+        try {
+          return JSON.parse(text);
+        } catch (parseErr: any) {
+          // Try to extract JSON from markdown code blocks
+          const jsonMatch = text.match(/```json\s*([\s\S]*?)```/);
+          if (jsonMatch) {
+            try {
+              return JSON.parse(jsonMatch[1].trim());
+            } catch {}
+          }
+          
+          // Try to fix truncated JSON by finding the last valid array/object close
+          const fixed = this.tryFixTruncatedJson(text);
+          if (fixed) return fixed;
+          
+          throw parseErr;
+        }
       } catch (err: any) {
         const is429 = err?.message?.includes('429') || err?.status === 429;
+        const isTimeout = err?.message?.includes('timeout');
+        
+        if (isTimeout) {
+          this.logger.warn(`Gemini timeout after ${timeoutMs/1000}s — using static analysis`);
+          throw err; // Don't retry on timeout
+        }
+        
         if (is429 && attempt < retries) {
-          const wait = delayMs * attempt; // 10s, 20s, 30s
-          this.logger.warn(`Gemini 429 rate limit — retry ${attempt}/${retries - 1} in ${wait / 1000}s...`);
+          const wait = 2000 * attempt;
+          this.logger.warn(`Gemini 429 — retry ${attempt}/${retries} in ${wait/1000}s...`);
           await new Promise(resolve => setTimeout(resolve, wait));
         } else {
           throw err;
         }
       }
+    }
+  }
+
+  /**
+   * Try to fix truncated JSON by completing the structure
+   */
+  private tryFixTruncatedJson(text: string): any | null {
+    // Find JSON start
+    const startIdx = text.indexOf('{');
+    if (startIdx === -1) return null;
+    
+    let jsonText = text.slice(startIdx);
+    
+    // Count braces to find where JSON likely ends
+    let braceCount = 0;
+    let inString = false;
+    let escapeNext = false;
+    let lastValidIndex = -1;
+    
+    for (let i = 0; i < jsonText.length; i++) {
+      const char = jsonText[i];
+      
+      if (escapeNext) {
+        escapeNext = false;
+        continue;
+      }
+      
+      if (char === '\\') {
+        escapeNext = true;
+        continue;
+      }
+      
+      if (char === '"' && !escapeNext) {
+        inString = !inString;
+        continue;
+      }
+      
+      if (!inString) {
+        if (char === '{' || char === '[') braceCount++;
+        if (char === '}' || char === ']') braceCount--;
+        
+        if (braceCount === 0) {
+          lastValidIndex = i;
+          break;
+        }
+      }
+    }
+    
+    // If we found a valid ending, use it
+    if (lastValidIndex > 0) {
+      jsonText = jsonText.slice(0, lastValidIndex + 1);
+    } else {
+      // Try to complete truncated JSON
+      jsonText = jsonText.replace(/,\s*$/, ''); // Remove trailing comma
+      // Close open structures
+      const openBraces = (jsonText.match(/\{/g) || []).length - (jsonText.match(/\}/g) || []).length;
+      const openArrays = (jsonText.match(/\[/g) || []).length - (jsonText.match(/\]/g) || []).length;
+      
+      for (let i = 0; i < openArrays; i++) jsonText += ']';
+      for (let i = 0; i < openBraces; i++) jsonText += '}';
+    }
+    
+    try {
+      return JSON.parse(jsonText);
+    } catch {
+      return null;
     }
   }
 

@@ -13,7 +13,6 @@ logger = logging.getLogger(__name__)
 router = APIRouter(
     prefix="/api/v1/data",
     tags=["Data Collector"],
-    dependencies=[Depends(get_authenticated_user_id)],
 )
 
 
@@ -25,7 +24,7 @@ def _service(db: AsyncIOMotorDatabase = Depends(get_database)) -> DataCollectorS
 
 # ── Collection triggers ─────────────────────────────────────
 
-@router.post("/collect")
+@router.post("/collect", dependencies=[Depends(get_authenticated_user_id)])
 async def collect_all_data(
     symbol: str = Query(default="HBAR/USDT"),
     svc: DataCollectorService = Depends(_service),
@@ -34,7 +33,7 @@ async def collect_all_data(
     return await svc.collect_all(symbol)
 
 
-@router.post("/collect/market")
+@router.post("/collect/market", dependencies=[Depends(get_authenticated_user_id)])
 async def collect_market(
     symbol: str = Query(default="HBAR/USDT"),
     timeframe: str = Query(default="1h"),
@@ -52,7 +51,7 @@ async def collect_market(
         raise HTTPException(status_code=500, detail=f"Failed to collect market data: {str(exc)}")
 
 
-@router.post("/collect/onchain")
+@router.post("/collect/onchain", dependencies=[Depends(get_authenticated_user_id)])
 async def collect_onchain(
     symbol: str = Query(default="HBAR"),
     svc: DataCollectorService = Depends(_service),
@@ -61,7 +60,7 @@ async def collect_onchain(
     return await svc.collect_onchain_metrics(symbol)
 
 
-@router.post("/collect/fear-greed")
+@router.post("/collect/fear-greed", dependencies=[Depends(get_authenticated_user_id)])
 async def collect_fear_greed(
     svc: DataCollectorService = Depends(_service),
 ):
@@ -69,7 +68,7 @@ async def collect_fear_greed(
     return await svc.collect_fear_greed()
 
 
-@router.post("/collect/news")
+@router.post("/collect/news", dependencies=[Depends(get_authenticated_user_id)])
 async def collect_news(
     symbol: str = Query(default="HBAR"),
     svc: DataCollectorService = Depends(_service),
@@ -78,7 +77,7 @@ async def collect_news(
     return await svc.collect_news_sentiment(symbol)
 
 
-@router.post("/refresh")
+@router.post("/refresh", dependencies=[Depends(get_authenticated_user_id)])
 async def refresh_market_data(
     symbol: str = Query(default="HBAR/USDT"),
     timeframe: str = Query(default="1h"),

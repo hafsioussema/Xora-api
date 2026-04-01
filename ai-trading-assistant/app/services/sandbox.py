@@ -40,9 +40,17 @@ class SandboxService:
                 }
                 await self.collection.insert_one(portfolio)
                 logger.info(f"🆕 Created sandbox portfolio for {user_id} with ${INITIAL_BALANCE}")
+            
+            # Auto-reset if balance is 0 or negative (user got stuck)
+            usdt_balance = float(portfolio.get("usdt_balance", 0) or 0)
+            if usdt_balance <= 0 and not portfolio.get("positions"):
+                logger.warning(f"🔄 Auto-resetting sandbox for {user_id} (balance was {usdt_balance})")
+                await self.reset_portfolio(user_id)
+                portfolio = await self.collection.find_one({"user_id": user_id})
+                usdt_balance = float(portfolio.get("usdt_balance", INITIAL_BALANCE) or INITIAL_BALANCE)
 
             # Calculate current value
-            total_value = portfolio["usdt_balance"]
+            total_value = usdt_balance
             positions_value = 0.0
             
             # Update current prices for held assets
@@ -68,7 +76,7 @@ class SandboxService:
                     }
 
             return {
-                "usdt_balance": round(portfolio["usdt_balance"], 2),
+                "usdt_balance": round(usdt_balance, 2),
                 "positions_value": round(positions_value, 2),
                 "total_value": round(total_value + positions_value, 2),
                 "positions": current_positions,

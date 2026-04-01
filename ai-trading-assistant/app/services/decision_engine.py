@@ -372,6 +372,31 @@ class DecisionEngineService:
                 pattern = str(reason).strip()
                 if not pattern:
                     continue
+                
+                # Sanitize highly specific log strings into categorical recurring patterns
+                lower_p = pattern.lower()
+                if lower_p.startswith("prediction="):
+                    if "bullish" in lower_p:
+                        pattern = "Bullish Prediction"
+                    elif "bearish" in lower_p:
+                        pattern = "Bearish Prediction"
+                    else:
+                        pattern = "Neutral Prediction"
+                elif lower_p.startswith("risk score="):
+                    if "(high" in lower_p or "(extreme" in lower_p:
+                        pattern = "High Risk Environment"
+                    elif "(low" in lower_p:
+                        pattern = "Low Risk Environment"
+                    else:
+                        pattern = "Moderate Risk Environment"
+                elif lower_p.startswith("portfolio drawdown=") or \
+                     lower_p.startswith("blended decision confidence=") or \
+                     lower_p.startswith("adaptive weights:") or \
+                     "correlation overlay" in lower_p:
+                    continue
+                elif lower_p.startswith("risk gate blocked") or lower_p.startswith("risk gate adjustments"):
+                    pattern = "Restricted By Risk Constraints"
+
                 bucket = pattern_stats.setdefault(
                     pattern,
                     {
@@ -413,12 +438,12 @@ class DecisionEngineService:
             )
 
         worked = sorted(
-            [p for p in patterns if p["occurrences"] >= 2],
+            [p for p in patterns if p["occurrences"] >= 2 and p["win_rate_closed"] > 0.5],
             key=lambda p: (p["win_rate_closed"], p["occurrences"]),
             reverse=True,
         )[: max(1, int(limit))]
         failed = sorted(
-            [p for p in patterns if p["occurrences"] >= 2],
+            [p for p in patterns if p["occurrences"] >= 2 and p["win_rate_closed"] < 0.5],
             key=lambda p: (p["win_rate_closed"], -p["occurrences"]),
         )[: max(1, int(limit))]
 
@@ -1721,10 +1746,13 @@ class DecisionEngineService:
         )
 
         allocation = risk_result.get("allocation") or {}
-        target_exposure = float(
-            allocation.get("target_exposure_pct", body.current_exposure_pct) or body.current_exposure_pct
-        )
+        raw_target = allocation.get("target_exposure_pct")
         current_exposure = float(body.current_exposure_pct)
+
+        if raw_target is not None:
+            target_exposure = float(raw_target)
+        else:
+            target_exposure = current_exposure
 
         if action == "buy":
             position_size_pct = max(0.0, target_exposure - current_exposure)
@@ -1732,6 +1760,27 @@ class DecisionEngineService:
             position_size_pct = max(0.0, current_exposure - target_exposure)
         else:
             position_size_pct = 0.0
+
+        # Fallback: if allocation-based sizing gave 0 but risk_result has
+        # position_sizing with a valid percentage, use that instead.
+        if position_size_pct == 0.0 and action in ("buy", "sell"):
+            ps = risk_result.get("position_sizing") or {}
+            fallback_pct = float(ps.get("position_pct_of_portfolio", 0.0) or 0.0)
+            if fallback_pct > 0.0:
+                position_size_pct = fallback_pct
+
+        # Second fallback: if still 0, use a default minimum based on confidence
+        if position_size_pct == 0.0 and action in ("buy", "sell"):
+            # Use risk_per_trade from body or default to 2%
+            risk_per_trade = float(body.risk_per_trade_pct or 2.0)
+            # Scale by confidence (min 1% at low confidence, up to risk_per_trade at high confidence)
+            min_size = max(1.0, risk_per_trade * blended_confidence)
+            position_size_pct = min_size
+            reasons.append(f"Size floor applied: {min_size:.2f}% (confidence-based minimum)")
+
+        # Final sanity check: ensure we don't exceed max_exposure_pct
+        max_exposure = float(body.max_exposure_pct or 25.0)
+        position_size_pct = min(position_size_pct, max_exposure)
 
         per_action_multiplier = adaptive.get("per_action_multiplier") or {}
         action_multiplier = float(per_action_multiplier.get(action, self.config.default_per_action_multiplier) or self.config.default_per_action_multiplier)

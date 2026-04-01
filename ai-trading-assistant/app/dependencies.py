@@ -145,9 +145,13 @@ async def get_authenticated_user_id(
     """
     Source of truth for authenticated identity.
     Validates x-auth-token / bearer token and returns the real user_id.
+    
+    x-user-id fallback is only allowed in local/development environments.
+    Production enforcement: auth_enabled must be true.
     """
     if not settings.auth_enabled:
-        if settings.api_debug:
+        # x-user-id fallback only allowed in local/development mode
+        if settings.environment in ("local", "development") and settings.api_debug:
             fallback_user = conn.headers.get("x-user-id", "").strip()
             if fallback_user:
                 return fallback_user

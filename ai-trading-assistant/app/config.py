@@ -111,6 +111,12 @@ class Settings(BaseSettings):
         description="Redis connection URL",
     )
 
+    # ── Environment ─────────────────────────────────────────
+    environment: str = Field(
+        default="development",
+        description="Deployment environment (production, development, local)",
+    )
+
     # ── API ──────────────────────────────────────────────────
     api_host: str = Field(default="0.0.0.0")
     api_port: int = Field(default=8000)

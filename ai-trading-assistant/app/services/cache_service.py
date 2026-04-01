@@ -26,6 +26,7 @@ Usage:
 import hashlib
 import json
 import logging
+import asyncio
 from typing import Any, Callable, Optional
 import redis.asyncio as redis
 from redis.asyncio.client import PubSub
@@ -37,6 +38,8 @@ logger = logging.getLogger(__name__)
 
 class RedisCacheService:
     """Redis-based cache service with TTL and event-driven invalidation."""
+
+    CACHE_NAMESPACE_VERSION = "v2"
     
     # Default TTL values (in seconds)
     DEFAULT_RAG_TTL = 3600  # 1 hour for RAG queries
@@ -48,6 +51,15 @@ class RedisCacheService:
     
     # Pub/Sub channels
     MARKET_UPDATES_CHANNEL = "market_updates"
+
+    @classmethod
+    def _cache_namespace(cls) -> str:
+        return f"cache:{cls.CACHE_NAMESPACE_VERSION}"
+
+    @staticmethod
+    def _stable_serialize(value: Any) -> str:
+        """Canonical JSON serialization for deterministic hashing."""
+        return json.dumps(value, default=str, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
     
     def __init__(self, redis_url: Optional[str] = None):
         self.redis_url = redis_url or settings.redis_url
@@ -158,15 +170,14 @@ class RedisCacheService:
         Returns:
             Cache key (hash-based)
         """
-        components = [prompt]
-        if context:
-            components.append(context)
-        if intent:
-            components.append(intent)
-        
-        combined = "|".join(components)
-        hash_val = hashlib.md5(combined.encode()).hexdigest()
-        return f"rag:{hash_val}"
+        payload = {
+            "prompt": prompt,
+            "context": context or "",
+            "intent": intent or "",
+        }
+        serialized = self._stable_serialize(payload)
+        hash_val = hashlib.sha256(serialized.encode("utf-8")).hexdigest()
+        return f"{self._cache_namespace()}:rag:{hash_val}"
     
     async def get_cached_rag_response(
         self,
@@ -216,7 +227,7 @@ class RedisCacheService:
     
     def generate_market_cache_key(self, symbol: str, timeframe: str) -> str:
         """Generate cache key for market data."""
-        return f"market:{symbol.upper()}:{timeframe}"
+        return f"{self._cache_namespace()}:market:{symbol.upper()}:{timeframe}"
     
     async def get_cached_market_data(
         self,
@@ -264,7 +275,7 @@ class RedisCacheService:
             return result
         else:
             # Invalidate all timeframes for symbol
-            pattern = f"market:{symbol.upper()}:*"
+            pattern = f"{self._cache_namespace()}:market:{symbol.upper()}:*"
             keys = await client.keys(pattern)
             if keys:
                 result = await client.delete(*keys)

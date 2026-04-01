@@ -4,6 +4,7 @@ Handles feature→prediction→explanation→risk→alerts flow automatically.
 """
 import logging
 from datetime import datetime, timezone
+from typing import Any
 
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
@@ -26,6 +27,64 @@ from app.services.indicator_predictor import IndicatorPredictor
 
 logger = logging.getLogger(__name__)
 
+_RETRIABLE_EXCEPTIONS = (
+    TimeoutError,
+    ConnectionError,
+)
+
+
+class OrchestratorExecutionError(RuntimeError):
+    """Raised when a critical orchestrator step must fail closed."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        orchestrator: str,
+        operation: str,
+        retriable: bool,
+        event: dict[str, Any],
+    ):
+        super().__init__(message)
+        self.orchestrator = orchestrator
+        self.operation = operation
+        self.retriable = retriable
+        self.event = event
+
+
+def _classify_error(exc: Exception) -> tuple[str, bool]:
+    if isinstance(exc, _RETRIABLE_EXCEPTIONS):
+        return "retriable", True
+    return "fatal", False
+
+
+def _emit_error_event(
+    *,
+    orchestrator: str,
+    operation: str,
+    symbol: str,
+    timeframe: str,
+    exc: Exception,
+    metrics: dict[str, int],
+) -> dict[str, Any]:
+    error_class, retriable = _classify_error(exc)
+    metrics[error_class] = int(metrics.get(error_class, 0) or 0) + 1
+
+    event = {
+        "type": "orchestrator_error",
+        "orchestrator": orchestrator,
+        "operation": operation,
+        "symbol": symbol,
+        "timeframe": timeframe,
+        "error_class": error_class,
+        "retriable": retriable,
+        "error_type": type(exc).__name__,
+        "message": str(exc),
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+    }
+    logger.error("orchestrator_error_event", extra={"event": event}, exc_info=True)
+    return event
+
 
 # ─────────────────────────────────────────────────────────────
 #  PredictionOrchestrator
@@ -41,6 +100,7 @@ class PredictionOrchestrator:
         self.predictions_repo = PredictionsRepository(db)
         self.indicator_predictor = IndicatorPredictor(db)
         self.tracer = get_tracer()
+        self.error_metrics = {"retriable": 0, "fatal": 0}
 
     async def predict(
         self,
@@ -153,8 +213,21 @@ class PredictionOrchestrator:
             return {**ml_result, "source": "ml"}
 
         except Exception as exc:
-            logger.error("  ❌ PredictionOrchestrator failed: %s", exc, exc_info=True)
-            return {"status": "error", "message": str(exc)}
+            event = _emit_error_event(
+                orchestrator="prediction",
+                operation="predict",
+                symbol=symbol,
+                timeframe=timeframe,
+                exc=exc,
+                metrics=self.error_metrics,
+            )
+            raise OrchestratorExecutionError(
+                "Prediction orchestrator failed closed",
+                orchestrator="prediction",
+                operation="predict",
+                retriable=bool(event.get("retriable")),
+                event=event,
+            ) from exc
 
 
 # ─────────────────────────────────────────────────────────────
@@ -169,6 +242,7 @@ class ExplanationOrchestrator:
         self.explanations_repo = ExplanationsRepository(db)
         self.tracer = get_tracer()
         self.predictions_repo = PredictionsRepository(db)
+        self.error_metrics = {"retriable": 0, "fatal": 0}
 
     async def explain(
         self,
@@ -214,8 +288,19 @@ class ExplanationOrchestrator:
             return result
 
         except Exception as exc:
-            logger.error("  ❌ ExplanationOrchestrator failed: %s", exc, exc_info=True)
-            return {"status": "error", "message": str(exc)}
+            event = _emit_error_event(
+                orchestrator="explanation",
+                operation="explain",
+                symbol=symbol,
+                timeframe=timeframe,
+                exc=exc,
+                metrics=self.error_metrics,
+            )
+            return {
+                "status": "error",
+                "message": str(exc),
+                "error": event,
+            }
 
 
 # ─────────────────────────────────────────────────────────────
@@ -230,6 +315,7 @@ class RiskOrchestrator:
         self.tracer = get_tracer()
         self.predictions_repo = PredictionsRepository(db)
         self.features_repo = FeaturesRepository(db)
+        self.error_metrics = {"retriable": 0, "fatal": 0}
 
     async def evaluate(
         self,
@@ -297,8 +383,21 @@ class RiskOrchestrator:
             return result
 
         except Exception as exc:
-            logger.error("  ❌ RiskOrchestrator failed: %s", exc, exc_info=True)
-            return {"status": "error", "message": str(exc)}
+            event = _emit_error_event(
+                orchestrator="risk",
+                operation="evaluate",
+                symbol=symbol,
+                timeframe=timeframe,
+                exc=exc,
+                metrics=self.error_metrics,
+            )
+            raise OrchestratorExecutionError(
+                "Risk orchestrator failed closed",
+                orchestrator="risk",
+                operation="evaluate",
+                retriable=bool(event.get("retriable")),
+                event=event,
+            ) from exc
 
 
 # ─────────────────────────────────────────────────────────────
@@ -313,6 +412,7 @@ class AlertOrchestrator:
         self.features_repo = FeaturesRepository(db)
         self.alerts_repo = AlertsRepository(db)
         self.risk_signals_repo = RiskSignalsRepository(db)
+        self.error_metrics = {"retriable": 0, "fatal": 0}
 
     async def check_and_broadcast(
         self,
@@ -358,8 +458,20 @@ class AlertOrchestrator:
             }
 
         except Exception as exc:
-            logger.error("  ❌ AlertOrchestrator failed: %s", exc, exc_info=True)
-            return {"status": "error", "message": str(exc)}
+            event = _emit_error_event(
+                orchestrator="alerts",
+                operation="check_and_broadcast",
+                symbol=symbol,
+                timeframe=timeframe,
+                exc=exc,
+                metrics=self.error_metrics,
+            )
+            return {
+                "status": "error",
+                "message": str(exc),
+                "alerts_created": [],
+                "error": event,
+            }
 
     async def _detect_prediction_change(self, symbol: str, timeframe: str) -> list[str]:
         """

@@ -29,6 +29,35 @@ active_balance_streams: set = set()
 active_decision_streams_by_user: dict[str, set[WebSocket]] = {}
 
 
+def _extract_ws_token(websocket: WebSocket) -> str:
+    token = websocket.query_params.get("token")
+    if token:
+        return token.strip()
+
+    auth_header = websocket.headers.get("authorization", "")
+    if auth_header.lower().startswith("bearer "):
+        return auth_header[7:].strip()
+
+    return websocket.headers.get("x-auth-token", "").strip()
+
+
+async def _authenticate_websocket_user(websocket: WebSocket) -> str | None:
+    if settings.auth_enabled:
+        token = _extract_ws_token(websocket)
+        if not token:
+            return None
+        try:
+            return await _validate_token_http(token)
+        except Exception:
+            return None
+
+    return (
+        websocket.headers.get("x-user-id")
+        or websocket.query_params.get("user_id")
+        or "demo-user"
+    ).strip()
+
+
 # ─────────────────────────────────────────────────────────────
 #  Price Streaming Endpoint
 # ─────────────────────────────────────────────────────────────
@@ -61,13 +90,18 @@ async def websocket_price_stream(websocket: WebSocket, symbol: str, db: AsyncIOM
         "change_pct": 2.5
     }
     """
+    user_id = await _authenticate_websocket_user(websocket)
+    if not user_id:
+        await websocket.close(code=1008, reason="Unauthorized")
+        return
+
     await websocket.accept()
     active_price_streams.add(websocket)
     if symbol not in active_price_streams_by_symbol:
         active_price_streams_by_symbol[symbol] = set()
     active_price_streams_by_symbol[symbol].add(websocket)
     
-    logger.info(f"💻 WebSocket client connected: {symbol}")
+    logger.info(f"💻 WebSocket client connected: {symbol} user={user_id}")
     
     try:
         # Get WebSocket manager and start streaming
@@ -169,10 +203,15 @@ async def websocket_balance_stream(websocket: WebSocket, db: AsyncIOMotorDatabas
         "message": "Deposit detected: +$2500 (10%)"
     }
     """
+    user_id = await _authenticate_websocket_user(websocket)
+    if not user_id:
+        await websocket.close(code=1008, reason="Unauthorized")
+        return
+
     await websocket.accept()
     active_balance_streams.add(websocket)
     
-    logger.info("💻 Balance stream client connected")
+    logger.info(f"💻 Balance stream client connected: user={user_id}")
     
     try:
         if db is not None:
@@ -248,25 +287,12 @@ async def websocket_balance_stream(websocket: WebSocket, db: AsyncIOMotorDatabas
 @router.websocket("/ws/decisions")
 async def websocket_decision_stream(websocket: WebSocket):
     """WebSocket endpoint for user-scoped real-time decision events."""
+    user_id = await _authenticate_websocket_user(websocket)
+    if not user_id:
+        await websocket.close(code=1008, reason="Unauthorized")
+        return
+
     await websocket.accept()
-
-    token = websocket.query_params.get("token")
-    if not token:
-        auth_header = websocket.headers.get("authorization", "")
-        if auth_header.lower().startswith("bearer "):
-            token = auth_header[7:].strip()
-    if not token:
-        token = websocket.headers.get("x-auth-token", "").strip()
-
-    if settings.auth_enabled:
-        try:
-            user_id = await _validate_token_http(token or "")
-        except Exception:
-            await websocket.send_json({"type": "error", "message": "Unauthorized"})
-            await websocket.close(code=1008)
-            return
-    else:
-        user_id = (websocket.headers.get("x-user-id") or websocket.query_params.get("user_id") or "demo-user").strip()
 
     if user_id not in active_decision_streams_by_user:
         active_decision_streams_by_user[user_id] = set()

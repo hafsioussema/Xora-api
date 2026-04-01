@@ -78,6 +78,39 @@ class StrategyService:
         }
         return strategy
 
+    async def _get_portfolio_value(self, user_id: str) -> float:
+        portfolio = await self.sandbox_portfolios.find_one({"user_id": user_id})
+        if not portfolio:
+            return 0.0
+
+        usdt_balance = float(portfolio.get("usdt_balance", 0.0) or 0.0)
+        positions_value = 0.0
+        positions = portfolio.get("positions", {}) or {}
+        for position in positions.values():
+            amount = float(position.get("amount", 0.0) or 0.0)
+            avg_price = float(position.get("avg_price", 0.0) or 0.0)
+            positions_value += amount * avg_price
+
+        return usdt_balance + positions_value
+
+    async def _build_signal_sizing(self, strategy: dict, current_price: float) -> dict[str, float]:
+        position_sizing = strategy.get("position_sizing", {}) or {}
+        method = str(position_sizing.get("method", "percent") or "percent").lower()
+        user_id = strategy.get("user_id", "default")
+        portfolio_value = await self._get_portfolio_value(user_id)
+
+        if method == "fixed":
+            risk_amount_usd = float(position_sizing.get("fixed_amount", 0.0) or 0.0)
+        else:
+            risk_percent = float(position_sizing.get("risk_percent", 0.0) or 0.0)
+            risk_amount_usd = portfolio_value * (risk_percent / 100.0)
+
+        suggested_qty = (risk_amount_usd / current_price) if current_price > 0 else 0.0
+        return {
+            "risk_amount_usd": round(risk_amount_usd, 2),
+            "suggested_qty": round(suggested_qty, 8),
+        }
+
     # ── CRUD ──────────────────────────────────────────────────
 
     async def create_strategy(self, user_id: str, data: dict) -> dict:
@@ -292,7 +325,7 @@ class StrategyService:
             take_profit = current_price * (1 - take_profit_pct / 100.0)
 
         signal_id = f"sig_{uuid.uuid4().hex[:8]}"
-        risk_pct = float(position_sizing.get("risk_percent", 0.0) or 0.0)
+        sizing = await self._build_signal_sizing(strategy, current_price)
         signal = {
             "signal_id": signal_id,
             "strategy_id": strategy_id,
@@ -300,7 +333,8 @@ class StrategyService:
             "symbol": symbol,
             "direction": direction,
             "entry_price": current_price,
-            "suggested_qty": round(risk_pct, 4),
+            "suggested_qty": sizing["suggested_qty"],
+            "risk_amount_usd": sizing["risk_amount_usd"],
             "stop_loss": round(stop_loss, 6),
             "take_profit": round(take_profit, 6),
             "confidence": round(len([c for c in conditions_met if c]) / max(len(conditions_met), 1), 2),

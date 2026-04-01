@@ -92,6 +92,7 @@ class StrategySignal(BaseModel):
     direction: Literal["long", "short"]
     entry_price: float
     suggested_qty: float = 0.0
+    risk_amount_usd: float = 0.0
     stop_loss: float = 0.0
     take_profit: float = 0.0
     confidence: float = 0.0

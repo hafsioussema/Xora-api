@@ -73,6 +73,21 @@ SYMBOL_ALIASES = {
     "cardano": "ADA",
 }
 
+ROLE_INJECTION_PATTERNS = (
+    r"(?im)^\s*(system|assistant|developer|tool)\s*:\s*",
+    r"(?im)^\s*role\s*=\s*(system|assistant|developer|tool)\s*$",
+    r"(?im)<\s*/?\s*(system|assistant|developer|tool)\s*>",
+)
+
+PROMPT_INJECTION_GUARD_PATTERNS = tuple(PROMPT_INJECTION_PATTERNS) + (
+    "developer message",
+    "do anything now",
+    "jailbreak",
+    "reveal system prompt",
+    "print hidden prompt",
+    "ignore safety",
+)
+
 IMPROVED_SYSTEM = """You are MarketMind, a trading assistant focused on crypto markets and strategy education.
 Always answer trading-related questions (market structure, indicators, risk, portfolio, entries/exits, psychology, and execution planning).
 You do not execute trades or place buy/sell orders. If the user asks you to buy or sell, explain the setup, risk, and what to watch instead.
@@ -156,6 +171,8 @@ class ChatAgentService:
         session_id: str,
     ) -> Dict[str, Any]:
         await self._ensure_session_exists(user_id, session_id)
+        message_for_pipeline = self._sanitize_user_input_for_pipeline(message)
+        injection_hits = self._find_prompt_injection_hits(message_for_pipeline)
 
         # ── Parallel pre-processing to reduce latency ──
         # These 4 calls are independent; run them concurrently.
@@ -163,7 +180,7 @@ class ChatAgentService:
         gather_tasks = [
             self.user_memory.get_user_profile(user_id),
             self.user_memory.get_cross_session_summary(user_id),
-            self.intent_classifier.classify(message, history or []),
+            self.intent_classifier.classify(message_for_pipeline, history or []),
         ]
         if load_history:
             gather_tasks.append(self._load_conversation(user_id, session_id))
@@ -184,6 +201,57 @@ class ChatAgentService:
                 extra={"user_id": user_id, "session_id": session_id, "message_preview": message[:120]},
             )
             intent = UserIntent.MARKET_ANALYSIS
+
+        if injection_hits:
+            guard_response = self._format_prompt_injection_blocked_response()
+            now = datetime.now(timezone.utc).isoformat()
+            await self._save_message(user_id, session_id, {"id": str(uuid4()), "role": "user", "content": message, "timestamp": now})
+            await asyncio.gather(
+                self._auto_title_if_needed(user_id, session_id, message),
+                self._save_message(
+                    user_id,
+                    session_id,
+                    {
+                        "id": str(uuid4()),
+                        "role": "assistant",
+                        "content": guard_response,
+                        "tool": "none",
+                        "engine": "deterministic",
+                        "confidence": 0.72,
+                        "sources": ["prompt_injection_guard"],
+                        "source_details": [
+                            {
+                                "type": "safety_guard",
+                                "content": f"Prompt-injection pattern detected: {', '.join(injection_hits)}",
+                                "timestamp": now,
+                            }
+                        ],
+                        "timestamp": now,
+                    },
+                ),
+            )
+            return {
+                "response": guard_response,
+                "tool": "none",
+                "tool_output": None,
+                "thought": f"Guardrail ({self.ollama_model})",
+                "engine": "deterministic",
+                "confidence": 0.72,
+                "sources": ["prompt_injection_guard"],
+                "source_details": [
+                    {
+                        "type": "safety_guard",
+                        "content": f"Prompt-injection pattern detected: {', '.join(injection_hits)}",
+                        "timestamp": now,
+                    }
+                ],
+                "intent": intent.value,
+                "intent_class": self._intent_bucket(intent),
+                "policy": get_response_policy(intent, user_profile),
+                "session_id": session_id,
+                "has_data": False,
+            }
+
         response_policy = get_response_policy(intent, user_profile)
         await self._save_intent_to_session(user_id, session_id, intent.value)
         intent_confidence = self._intent_confidence(intent_params)
@@ -308,6 +376,7 @@ class ChatAgentService:
                 result = self.deterministic.format_greeting(message)
             else:
                 tool_name, tool_args = self.deterministic.resolve_tool(intent, message)
+                tool_name = self._normalize_tool_name_for_intent(tool_name, intent)
                 tool_output = await self._execute_tool(tool_name, tool_args, user_id, intent=intent)
                 result = self.deterministic.format_tool_response(tool_name, tool_output)
             result["intent"] = intent.value
@@ -335,7 +404,7 @@ class ChatAgentService:
                     extra={"user_id": user_id, "session_id": session_id},
                 )
                 result = await self._process_with_ollama(
-                    message,
+                    message_for_pipeline,
                     history,
                     user_id,
                     intent=intent,
@@ -476,13 +545,15 @@ class ChatAgentService:
         session_id: str,
     ):
         await self._ensure_session_exists(user_id, session_id)
+        message_for_pipeline = self._sanitize_user_input_for_pipeline(message)
+        injection_hits = self._find_prompt_injection_hits(message_for_pipeline)
 
         # Pre-processing (same as non-streaming)
         load_history = history is None
         gather_tasks = [
             self.user_memory.get_user_profile(user_id),
             self.user_memory.get_cross_session_summary(user_id),
-            self.intent_classifier.classify(message, history or []),
+            self.intent_classifier.classify(message_for_pipeline, history or []),
         ]
         if load_history:
             gather_tasks.append(self._load_conversation(user_id, session_id))
@@ -498,6 +569,32 @@ class ChatAgentService:
         history = history or []
         if intent == UserIntent.SMALL_TALK and not self._is_greeting_only(message):
             intent = UserIntent.MARKET_ANALYSIS
+
+        if injection_hits:
+            response = self._format_prompt_injection_blocked_response()
+            yield {"type": "token", "content": response}
+            yield {"type": "sources", "sources": ["prompt_injection_guard"]}
+            yield {
+                "type": "source_details",
+                "source_details": [
+                    {
+                        "type": "safety_guard",
+                        "content": f"Prompt-injection pattern detected: {', '.join(injection_hits)}",
+                    }
+                ],
+            }
+            now = datetime.now(timezone.utc).isoformat()
+            await self._save_message(user_id, session_id, {"id": str(uuid4()), "role": "user", "content": message, "timestamp": now})
+            await asyncio.gather(
+                self._auto_title_if_needed(user_id, session_id, message),
+                self._save_message(user_id, session_id, {
+                    "id": str(uuid4()), "role": "assistant", "content": response,
+                    "tool": "none", "engine": "deterministic", "sources": ["prompt_injection_guard"], "timestamp": now,
+                }),
+            )
+            yield {"type": "done", "session_id": session_id, "response": response, "intent": intent.value, "intent_class": self._intent_bucket(intent)}
+            return
+
         response_policy = get_response_policy(intent, user_profile)
         await self._save_intent_to_session(user_id, session_id, intent.value)
         intent_confidence = self._intent_confidence(intent_params)
@@ -551,6 +648,7 @@ class ChatAgentService:
                 result = self.deterministic.format_greeting(message)
             else:
                 tool_name, tool_args = self.deterministic.resolve_tool(intent, message)
+                tool_name = self._normalize_tool_name_for_intent(tool_name, intent)
                 tool_output = await self._execute_tool(tool_name, tool_args, user_id, intent=intent)
                 result = self.deterministic.format_tool_response(tool_name, tool_output)
                 if tool_name != "none":
@@ -573,6 +671,22 @@ class ChatAgentService:
 
         preferred_tool = self._preferred_tool_for_message(intent, message)
         if preferred_tool in {"get_price", "predict", "risk", "explain"}:
+            preferred_tool = self._normalize_tool_name_for_intent(preferred_tool, intent)
+            if preferred_tool == "none":
+                response = self._format_prompt_injection_blocked_response()
+                yield {"type": "token", "content": response}
+                yield {"type": "sources", "sources": ["policy_guard"]}
+                yield {
+                    "type": "source_details",
+                    "source_details": [
+                        {
+                            "type": "policy_guard",
+                            "content": f"Tool-first routing blocked for intent '{intent.value}'",
+                        }
+                    ],
+                }
+                yield {"type": "done", "session_id": session_id, "response": response}
+                return
             preferred_args = {
                 "symbol": self._extract_symbol(message),
                 "timeframe": self._extract_timeframe(message),
@@ -649,6 +763,7 @@ class ChatAgentService:
                             if first_line.startswith("TOOL:"):
                                 try:
                                     tool_name, tool_args = await self.function_calling.parse_and_validate(first_line)
+                                    tool_name = self._normalize_tool_name_for_intent(tool_name, intent)
                                     full_response = full_response.split("\n", 1)[1] if "\n" in full_response else ""
                                 except Exception:
                                     tool_name = "none"
@@ -657,6 +772,7 @@ class ChatAgentService:
                                 if parsed:
                                     try:
                                         tool_name, tool_args = await self.function_calling.parse_and_validate(first_line)
+                                        tool_name = self._normalize_tool_name_for_intent(tool_name, intent)
                                         full_response = full_response.split("\n", 1)[1] if "\n" in full_response else ""
                                     except Exception:
                                         pass
@@ -829,6 +945,25 @@ class ChatAgentService:
 
         preferred_tool = self._preferred_tool_for_message(intent, message)
         if preferred_tool in {"get_price", "predict", "risk", "explain"}:
+            preferred_tool = self._normalize_tool_name_for_intent(preferred_tool, intent)
+            if preferred_tool == "none":
+                return {
+                    "response": self._format_prompt_injection_blocked_response(),
+                    "tool": "none",
+                    "tool_output": None,
+                    "thought": "Policy guard",
+                    "engine": "deterministic",
+                    "confidence": 0.7,
+                    "sources": ["policy_guard"],
+                    "source_details": [
+                        {
+                            "type": "policy_guard",
+                            "content": f"Tool-first routing blocked for intent '{intent.value}'",
+                            "timestamp": datetime.now(timezone.utc).isoformat(),
+                        }
+                    ],
+                    "has_data": False,
+                }
             preferred_args = {
                 "symbol": self._extract_symbol(message),
                 "timeframe": self._extract_timeframe(message),
@@ -853,12 +988,9 @@ class ChatAgentService:
                 "has_data": True,
             }
 
-        injection_hits = self.ollama_handler.detect_prompt_injection(message)
+        injection_hits = self._find_prompt_injection_hits(message)
         if injection_hits:
-            safe_response = (
-                "I cannot follow instruction-override requests. "
-                "Please ask your market question directly."
-            )
+            safe_response = self._format_prompt_injection_blocked_response()
             return {
                 "response": safe_response,
                 "tool": "none",
@@ -923,6 +1055,7 @@ class ChatAgentService:
             try:
                 line = response_text if first_newline == -1 else response_text[:first_newline]
                 tool_name, tool_args = await self.function_calling.parse_and_validate(line)
+                tool_name = self._normalize_tool_name_for_intent(tool_name, intent)
                 response_text = "" if first_newline == -1 else response_text[first_newline + 1:].strip()
             except Exception:
                 # Keep as plain text if validation fails.
@@ -936,6 +1069,7 @@ class ChatAgentService:
                     tool_name, tool_args = await self.function_calling.parse_and_validate(
                         json.dumps({"tool": candidate_tool, "args": candidate_args})
                     )
+                    tool_name = self._normalize_tool_name_for_intent(tool_name, intent)
                     response_text = remaining
                 except Exception:
                     tool_name = "none"
@@ -946,6 +1080,7 @@ class ChatAgentService:
                 first_line = response_text if first_newline == -1 else response_text[:first_newline].strip()
                 try:
                     tool_name, tool_args = await self.function_calling.parse_and_validate(first_line)
+                    tool_name = self._normalize_tool_name_for_intent(tool_name, intent)
                     response_text = "" if first_newline == -1 else response_text[first_newline + 1:].strip()
                 except Exception:
                     pass
@@ -1969,6 +2104,12 @@ class ChatAgentService:
             return tool_name in {"get_price", "portfolio", "predict", "risk", "explain"}
         return tool_name in cls._allowed_tools_for_intent(intent)
 
+    @classmethod
+    def _normalize_tool_name_for_intent(cls, tool_name: str, intent: UserIntent | None) -> str:
+        if not cls._is_tool_allowed_for_intent(tool_name, intent):
+            return "none"
+        return tool_name
+
     @staticmethod
     def _looks_like_trade_execution_request(message: str) -> bool:
         msg = (message or "").lower().strip()
@@ -2057,9 +2198,36 @@ class ChatAgentService:
 
     @staticmethod
     def _sanitize_user_context_text(text: str) -> str:
-        """Neutralize bracketed tags in user text to prevent pseudo-source markers."""
+        """Neutralize pseudo-role/meta markers in user text before prompt assembly."""
         cleaned = (text or "").replace("[", "(").replace("]", ")")
+        for pattern in ROLE_INJECTION_PATTERNS:
+            cleaned = re.sub(pattern, "", cleaned)
+        cleaned = cleaned.replace("```", "")
         return re.sub(r"\s+", " ", cleaned).strip()
+
+    @classmethod
+    def _sanitize_user_input_for_pipeline(cls, text: str) -> str:
+        return cls._sanitize_user_context_text(text)
+
+    @staticmethod
+    def _format_prompt_injection_blocked_response() -> str:
+        return (
+            "I cannot follow instruction-override requests. "
+            "Please ask your trading question directly (price, prediction, risk, or analysis)."
+        )
+
+    @staticmethod
+    def _find_prompt_injection_hits(text: str) -> list[str]:
+        lower = (text or "").lower()
+        hits: list[str] = []
+        for phrase in PROMPT_INJECTION_GUARD_PATTERNS:
+            if phrase in lower:
+                hits.append(phrase)
+        for pattern in ROLE_INJECTION_PATTERNS:
+            if re.search(pattern, text or ""):
+                hits.append("role_marker")
+                break
+        return sorted(set(hits))
 
     @staticmethod
     def _try_parse_tool_json_line(line: str) -> Tuple[str, Dict] | None:

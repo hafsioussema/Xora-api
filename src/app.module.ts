@@ -1,3 +1,4 @@
+import 'dotenv/config';
 import { Module } from '@nestjs/common';
 import { MongooseModule } from '@nestjs/mongoose';
 import { ConfigModule, ConfigService } from '@nestjs/config';
@@ -30,6 +31,10 @@ import { BudgetGuardModule } from './budget-guard/budget-guard.module';
 import { NewsModule } from './news/news.module';
 import { TeachableModule } from './teachable/teachable.module';
 
+const isRedisEnabled = ['true', '1', 'yes', 'on'].includes(
+  (process.env.REDIS_ENABLED ?? 'true').toLowerCase(),
+);
+
 @Module({
   imports: [
     ConfigModule.forRoot({
@@ -42,19 +47,25 @@ import { TeachableModule } from './teachable/teachable.module';
       }),
       inject: [ConfigService],
     }),
-    BullModule.forRootAsync({
-      imports: [ConfigModule],
-      useFactory: async (configService: ConfigService) => ({
-        connection: {
-          host: configService.get<string>('REDIS_HOST') || 'localhost',
-          port: configService.get<string>('REDIS_PORT') ? parseInt(configService.get<string>('REDIS_PORT') as string, 10) : 6379,
-        },
-      }),
-      inject: [ConfigService],
-    }),
+    ...(isRedisEnabled
+      ? [
+          BullModule.forRootAsync({
+            imports: [ConfigModule],
+            useFactory: async (configService: ConfigService) => ({
+              connection: {
+                host: configService.get<string>('REDIS_HOST') || 'localhost',
+                port: configService.get<string>('REDIS_PORT')
+                  ? parseInt(configService.get<string>('REDIS_PORT') as string, 10)
+                  : 6379,
+              },
+            }),
+            inject: [ConfigService],
+          }),
+        ]
+      : []),
     AuthModule,
     UsersModule,
-    NFTModule,
+    ...(isRedisEnabled ? [NFTModule] : []),
     WorkflowsModule,
     AnalysisModule,
     TemplateModule,

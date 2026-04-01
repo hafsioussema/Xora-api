@@ -7,6 +7,7 @@ import uuid
 import asyncio
 import smtplib
 import math
+from dataclasses import dataclass
 from email.message import EmailMessage
 from collections import defaultdict
 from datetime import datetime, timezone, timedelta
@@ -43,6 +44,43 @@ logger = logging.getLogger(__name__)
 
 _RECALIBRATION_LOCKS: dict[str, asyncio.Lock] = {}
 _RECALIBRATION_LOCKS_GUARD = asyncio.Lock()
+
+
+@dataclass
+class PredictionStageResult:
+    prediction_result: dict
+
+
+@dataclass
+class RiskStageResult:
+    risk_result: dict
+    risk_error: str | None
+
+
+@dataclass
+class RiskGateStageResult:
+    recommendation: DecisionRecommendation | None
+    risk_result: dict
+
+
+@dataclass
+class SizingStageResult:
+    recommendation: DecisionRecommendation
+
+
+@dataclass
+class PersistenceStageResult:
+    recommendation: DecisionRecommendation
+
+
+@dataclass
+class AlertsStageResult:
+    dispatched: int
+
+
+@dataclass
+class PublishStageResult:
+    published: bool
 
 
 class DecisionEngineService:
@@ -169,6 +207,139 @@ class DecisionEngineService:
                 **(doc.get("per_action_multiplier") or {}),
             },
         }
+
+    async def _stage_prediction(self, body: DecisionRecommendRequest) -> PredictionStageResult:
+        with self.tracer.start_as_current_span("decision.predict"):
+            prediction_result = await self.prediction_orchestrator.predict(
+                symbol=body.symbol,
+                timeframe=body.timeframe,
+                model_type="ensemble",
+            )
+        return PredictionStageResult(prediction_result=prediction_result)
+
+    async def _stage_risk(self, body: DecisionRecommendRequest) -> RiskStageResult:
+        risk_error: str | None = None
+        try:
+            with self.tracer.start_as_current_span("decision.risk_evaluate"):
+                risk_result = await self.risk_orchestrator.evaluate(
+                    symbol=body.symbol,
+                    timeframe=body.timeframe,
+                    portfolio_value=body.portfolio_value,
+                    current_exposure_pct=body.current_exposure_pct,
+                    peak_portfolio_value=body.peak_portfolio_value,
+                    current_portfolio_value=body.current_portfolio_value,
+                    risk_per_trade_pct=body.risk_per_trade_pct,
+                    max_exposure_pct=body.max_exposure_pct,
+                    max_drawdown_pct=body.max_drawdown_pct,
+                )
+        except Exception as exc:
+            risk_result = {}
+            risk_error = str(exc)
+
+        return RiskStageResult(risk_result=risk_result, risk_error=risk_error)
+
+    def _stage_risk_gate(
+        self,
+        body: DecisionRecommendRequest,
+        prediction_result: dict,
+        risk_result: dict,
+        risk_error: str | None,
+    ) -> RiskGateStageResult:
+        risk_status = str(risk_result.get("status", "signal") or "signal")
+        risk_has_core_fields = ("risk_score" in risk_result) and ("risk_level" in risk_result)
+        risk_degraded_reason: str | None = None
+
+        if risk_error:
+            risk_degraded_reason = f"risk_eval_exception:{risk_error}"
+        elif risk_status in ("error", "degraded", "unavailable"):
+            risk_degraded_reason = str(risk_result.get("message") or f"risk_eval_status_{risk_status}")
+        elif not risk_has_core_fields:
+            risk_degraded_reason = "risk_eval_missing_core_fields"
+
+        if not risk_degraded_reason:
+            return RiskGateStageResult(recommendation=None, risk_result=risk_result)
+
+        pred = str(prediction_result.get("prediction", "neutral"))
+        pred_conf = float(prediction_result.get("confidence", 0.0) or 0.0)
+        reason = f"Risk evaluation degraded ({risk_degraded_reason}); fail-closed wait policy applied"
+        recommendation = DecisionRecommendation(
+            signal_id=f"sig_dec_{uuid.uuid4().hex[:10]}",
+            timestamp=datetime.now(timezone.utc),
+            symbol=body.symbol,
+            timeframe=body.timeframe,
+            action="wait",
+            confidence=round(max(0.0, min(1.0, pred_conf)), 4),
+            position_size_pct=0.0,
+            stop_loss=None,
+            take_profit=None,
+            reasons=[
+                f"Prediction={pred} (source={prediction_result.get('source', 'unknown')}, confidence={pred_conf:.2f})",
+                reason,
+            ],
+            risk_gate=DecisionRiskGate(
+                status="blocked",
+                blocked_reasons=["Risk evaluation unavailable"],
+                adjusted_fields={
+                    "forced_action": "wait",
+                    "degraded_reason": risk_degraded_reason,
+                },
+            ),
+        )
+        next_risk_result = {
+            **risk_result,
+            "status": "degraded",
+            "degraded_reason": risk_degraded_reason,
+        }
+        return RiskGateStageResult(recommendation=recommendation, risk_result=next_risk_result)
+
+    async def _stage_sizing_and_overlays(
+        self,
+        user_id: str,
+        body: DecisionRecommendRequest,
+        prediction_result: dict,
+        risk_result: dict,
+    ) -> SizingStageResult:
+        with self.tracer.start_as_current_span("decision.build_recommendation"):
+            recommendation = await self._build_recommendation(
+                user_id=user_id,
+                body=body,
+                prediction_result=prediction_result,
+                risk_result=risk_result,
+            )
+        return SizingStageResult(recommendation=recommendation)
+
+    async def _stage_persistence(self, user_id: str, recommendation: DecisionRecommendation) -> PersistenceStageResult:
+        history_doc = DecisionHistoryDocument(
+            user_id=user_id,
+            recommendation=recommendation,
+        )
+        with self.tracer.start_as_current_span("decision.persist_history"):
+            await self.history_repo.create_entry(history_doc.model_dump(mode="python"))
+        return PersistenceStageResult(recommendation=recommendation)
+
+    async def _stage_alerts(self, user_id: str, recommendation: DecisionRecommendation) -> AlertsStageResult:
+        # Explicit alerts stage contract for future channel dispatch expansion.
+        _ = (user_id, recommendation)
+        return AlertsStageResult(dispatched=0)
+
+    async def _stage_publish(
+        self,
+        user_id: str,
+        body: DecisionRecommendRequest,
+        recommendation: DecisionRecommendation,
+    ) -> PublishStageResult:
+        with self.tracer.start_as_current_span("decision.publish_realtime_event"):
+            await self._publish_realtime_event(
+                user_id=user_id,
+                event_type="decision_recommendation",
+                payload={
+                    "symbol": body.symbol,
+                    "timeframe": body.timeframe,
+                    "recommendation": recommendation.model_dump(mode="json"),
+                    "risk_gate": recommendation.risk_gate.model_dump(mode="json"),
+                },
+            )
+        return PublishStageResult(published=True)
 
     async def _continuous_recalibration_if_needed(self, user_id: str, symbol: str, timeframe: str) -> None:
         profile = await self._get_adaptive_profile(user_id=user_id, symbol=symbol, timeframe=timeframe)
@@ -497,111 +668,44 @@ class DecisionEngineService:
             body.peak_portfolio_value = float(server_portfolio["peak_portfolio_value"])
             body.current_portfolio_value = float(server_portfolio["current_portfolio_value"])
 
-        with self.tracer.start_as_current_span("decision.predict"):
-            prediction_result = await self.prediction_orchestrator.predict(
-                symbol=body.symbol,
-                timeframe=body.timeframe,
-                model_type="ensemble",
-            )
+        prediction_stage = await self._stage_prediction(body)
+        risk_stage = await self._stage_risk(body)
+        risk_gate_stage = self._stage_risk_gate(
+            body=body,
+            prediction_result=prediction_stage.prediction_result,
+            risk_result=risk_stage.risk_result,
+            risk_error=risk_stage.risk_error,
+        )
 
-        risk_error: str | None = None
-        try:
-            with self.tracer.start_as_current_span("decision.risk_evaluate"):
-                risk_result = await self.risk_orchestrator.evaluate(
-                    symbol=body.symbol,
-                    timeframe=body.timeframe,
-                    portfolio_value=body.portfolio_value,
-                    current_exposure_pct=body.current_exposure_pct,
-                    peak_portfolio_value=body.peak_portfolio_value,
-                    current_portfolio_value=body.current_portfolio_value,
-                    risk_per_trade_pct=body.risk_per_trade_pct,
-                    max_exposure_pct=body.max_exposure_pct,
-                    max_drawdown_pct=body.max_drawdown_pct,
-                )
-        except Exception as exc:
-            risk_result = {}
-            risk_error = str(exc)
-
-        risk_status = str(risk_result.get("status", "signal") or "signal")
-        risk_has_core_fields = ("risk_score" in risk_result) and ("risk_level" in risk_result)
-        risk_degraded_reason: str | None = None
-
-        if risk_error:
-            risk_degraded_reason = f"risk_eval_exception:{risk_error}"
-        elif risk_status in ("error", "degraded", "unavailable"):
-            risk_degraded_reason = str(risk_result.get("message") or f"risk_eval_status_{risk_status}")
-        elif not risk_has_core_fields:
-            risk_degraded_reason = "risk_eval_missing_core_fields"
-
-        if risk_degraded_reason:
-            pred = str(prediction_result.get("prediction", "neutral"))
-            pred_conf = float(prediction_result.get("confidence", 0.0) or 0.0)
-            reason = f"Risk evaluation degraded ({risk_degraded_reason}); fail-closed wait policy applied"
-            recommendation = DecisionRecommendation(
-                signal_id=f"sig_dec_{uuid.uuid4().hex[:10]}",
-                timestamp=datetime.now(timezone.utc),
-                symbol=body.symbol,
-                timeframe=body.timeframe,
-                action="wait",
-                confidence=round(max(0.0, min(1.0, pred_conf)), 4),
-                position_size_pct=0.0,
-                stop_loss=None,
-                take_profit=None,
-                reasons=[
-                    f"Prediction={pred} (source={prediction_result.get('source', 'unknown')}, confidence={pred_conf:.2f})",
-                    reason,
-                ],
-                risk_gate=DecisionRiskGate(
-                    status="blocked",
-                    blocked_reasons=["Risk evaluation unavailable"],
-                    adjusted_fields={
-                        "forced_action": "wait",
-                        "degraded_reason": risk_degraded_reason,
-                    },
-                ),
-            )
-            risk_result = {
-                **risk_result,
-                "status": "degraded",
-                "degraded_reason": risk_degraded_reason,
-            }
+        risk_result = risk_gate_stage.risk_result
+        if risk_gate_stage.recommendation is not None:
+            recommendation = risk_gate_stage.recommendation
         else:
-            with self.tracer.start_as_current_span("decision.build_recommendation"):
-                recommendation = await self._build_recommendation(
-                    user_id=user_id,
-                    body=body,
-                    prediction_result=prediction_result,
-                    risk_result=risk_result,
-                )
+            sizing_stage = await self._stage_sizing_and_overlays(
+                user_id=user_id,
+                body=body,
+                prediction_result=prediction_stage.prediction_result,
+                risk_result=risk_result,
+            )
+            recommendation = sizing_stage.recommendation
 
         set_trace_decision_id(recommendation.signal_id)
         span.set_attribute("decision_id", recommendation.signal_id)
 
-        history_doc = DecisionHistoryDocument(
+        await self._stage_persistence(user_id=user_id, recommendation=recommendation)
+        await self._stage_alerts(user_id=user_id, recommendation=recommendation)
+        await self._stage_publish(
             user_id=user_id,
+            body=body,
             recommendation=recommendation,
         )
-        with self.tracer.start_as_current_span("decision.persist_history"):
-            await self.history_repo.create_entry(history_doc.model_dump(mode="python"))
-
-        with self.tracer.start_as_current_span("decision.publish_realtime_event"):
-            await self._publish_realtime_event(
-                user_id=user_id,
-                event_type="decision_recommendation",
-                payload={
-                    "symbol": body.symbol,
-                    "timeframe": body.timeframe,
-                    "recommendation": recommendation.model_dump(mode="json"),
-                    "risk_gate": recommendation.risk_gate.model_dump(mode="json"),
-                },
-            )
 
         return {
             "status": "recommended",
             "recommendation": recommendation.model_dump(mode="json"),
             "prediction_context": {
-                "status": prediction_result.get("status"),
-                "source": prediction_result.get("source", "unknown"),
+                "status": prediction_stage.prediction_result.get("status"),
+                "source": prediction_stage.prediction_result.get("source", "unknown"),
             },
             "risk_context": {
                 "risk_score": risk_result.get("risk_score"),
@@ -1849,6 +1953,7 @@ class DecisionEngineService:
             0.0,
             min(1.0, (prediction_confidence * prediction_weight) + (risk_penalty * risk_weight)),
         )
+        reasons = self._build_reasons(prediction_result, risk_result, blended_confidence)
 
         action = self._decide_action(
             prediction,
@@ -1902,7 +2007,6 @@ class DecisionEngineService:
         stop_loss = stop_block.get("stop_loss_price")
         take_profit = stop_block.get("take_profit_price")
 
-        reasons = self._build_reasons(prediction_result, risk_result, blended_confidence)
         correlation_overlay = await self._get_correlation_overlay(symbol=body.symbol, timeframe=body.timeframe)
         if correlation_overlay.get("count", 0) > 0:
             avg_abs_corr = float(correlation_overlay.get("avg_abs_corr", 0.0) or 0.0)

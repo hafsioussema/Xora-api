@@ -23,6 +23,8 @@ class SandboxService:
     def __init__(self, db: AsyncIOMotorDatabase):
         self.db = db
         self.collection = db["sandbox_portfolios"]
+        self.trade_history_collection = db["sandbox_trade_history"]
+        self.order_history_collection = db["sandbox_order_history"]
         self.market_repo = MarketDataRepository(db)
         self.price_lookup_cache_ttl_seconds = PRICE_LOOKUP_CACHE_TTL_SECONDS
         self.price_lookup_concurrency = PRICE_LOOKUP_CONCURRENCY
@@ -39,8 +41,8 @@ class SandboxService:
                     "user_id": user_id,
                     "usdt_balance": INITIAL_BALANCE,
                     "positions": {},  # { "HBAR": { "amount": 1000, "avg_price": 0.08 } }
-                    "trades": [],
-                    "orders": [],
+                    "trade_summary": {"count": 0, "last_trade": None},
+                    "order_summary": {"count": 0, "last_order": None},
                     "created_at": datetime.now(timezone.utc),
                     "updated_at": datetime.now(timezone.utc)
                 }
@@ -103,8 +105,10 @@ class SandboxService:
                 "positions_value": round(positions_value, 2),
                 "total_value": round(total_value + positions_value, 2),
                 "positions": current_positions,
-                "trades": portfolio.get("trades", [])[-10:],  # Last 10 trades
-                "orders": portfolio.get("orders", [])[-10:],  # Last 10 orders with state transitions
+                "trade_summary": self._normalize_history_summary(portfolio, "trade_summary", "trades", "last_trade"),
+                "order_summary": self._normalize_history_summary(portfolio, "order_summary", "orders", "last_order"),
+                "trades": self._normalize_history_summary(portfolio, "trade_summary", "trades", "last_trade"),
+                "orders": self._normalize_history_summary(portfolio, "order_summary", "orders", "last_order"),
             }
         except Exception as e:
             logger.error(f"Error fetching portfolio: {e}")
@@ -214,6 +218,101 @@ class SandboxService:
         return order
 
     @staticmethod
+    def _history_snapshot(record: Dict[str, Any], kind: str) -> Dict[str, Any]:
+        if kind == "trade":
+            return {
+                "trade_id": record.get("trade_id"),
+                "order_id": record.get("order_id"),
+                "symbol": record.get("symbol"),
+                "side": record.get("side") or record.get("action"),
+                "status": record.get("status"),
+                "amount": record.get("amount"),
+                "filled_amount": record.get("filled_amount"),
+                "price": record.get("price"),
+                "fee_paid": record.get("fee_paid"),
+                "timestamp": record.get("timestamp"),
+            }
+        return {
+            "order_id": record.get("order_id"),
+            "trade_id": record.get("trade_id"),
+            "symbol": record.get("symbol"),
+            "side": record.get("side"),
+            "status": record.get("status"),
+            "amount": record.get("amount"),
+            "filled_amount": record.get("filled_amount"),
+            "remaining_amount": record.get("remaining_amount"),
+            "price": record.get("price"),
+            "reject_reason": record.get("reject_reason"),
+            "created_at": record.get("created_at"),
+            "updated_at": record.get("updated_at"),
+        }
+
+    @staticmethod
+    def _normalize_history_summary(
+        portfolio: Dict[str, Any],
+        summary_key: str,
+        legacy_key: str,
+        last_item_key: str,
+    ) -> Dict[str, Any]:
+        summary = portfolio.get(summary_key)
+        if isinstance(summary, dict):
+            return summary
+
+        legacy_items = portfolio.get(legacy_key, [])
+        if not isinstance(legacy_items, list):
+            legacy_items = []
+        last_item = legacy_items[-1] if legacy_items else None
+        return {
+            "count": len(legacy_items),
+            last_item_key: last_item,
+        }
+
+    async def _record_history_summary(
+        self,
+        *,
+        user_id: str,
+        summary_key: str,
+        last_item_key: str,
+        record: Dict[str, Any],
+        collection,
+    ) -> None:
+        snapshot = self._history_snapshot(record, "trade" if summary_key == "trade_summary" else "order")
+        await collection.insert_one(record)
+        await self.collection.update_one(
+            {"user_id": user_id},
+            {
+                "$inc": {f"{summary_key}.count": 1},
+                "$set": {
+                    f"{summary_key}.{last_item_key}": snapshot,
+                    "updated_at": datetime.now(timezone.utc),
+                },
+            },
+        )
+
+    async def _fetch_history_items(
+        self,
+        collection,
+        query: Dict[str, Any],
+        sort_by: str,
+        sort_dir: str,
+        limit: int,
+    ) -> List[Dict[str, Any]]:
+        cursor_factory = getattr(collection, "find", None)
+        if callable(cursor_factory):
+            cursor = cursor_factory(query)
+            sort_value = -1 if sort_dir.lower() != "asc" else 1
+            if hasattr(cursor, "sort"):
+                cursor = cursor.sort(sort_by, sort_value)
+            if hasattr(cursor, "limit"):
+                cursor = cursor.limit(limit)
+            if hasattr(cursor, "to_list"):
+                return await cursor.to_list(length=limit)
+            if isinstance(cursor, list):
+                return cursor
+            return list(cursor)
+        return []
+
+    @staticmethod
     def _sanitize_latency_ms(simulate_latency_ms: int | None) -> int:
         if simulate_latency_ms is None:
             return 0
@@ -274,12 +373,12 @@ class SandboxService:
             reject_reason=message,
         )
 
-        await self.collection.update_one(
-            {"user_id": user_id},
-            {
-                "$set": {"updated_at": now},
-                "$push": {"orders": order},
-            },
+        await self._record_history_summary(
+            user_id=user_id,
+            summary_key="order_summary",
+            last_item_key="last_order",
+            record=order,
+            collection=self.order_history_collection,
         )
 
         return {
@@ -449,6 +548,27 @@ class SandboxService:
             })
             position_payload = self._build_position_payload(lots)
             trade_id = f"sbx_{uuid4().hex[:10]}"
+            trade_record = {
+                "trade_id": trade_id,
+                "order_id": None,
+                "user_id": user_id,
+                "symbol": symbol,
+                "side": "buy",
+                "action": "buy",
+                "amount": filled_amount,
+                "requested_amount": requested_amount,
+                "remaining_amount": remaining_amount,
+                "price": fill_price,
+                "market_price": market_price,
+                "cost": cost,
+                "fee_paid": fee_paid,
+                "net_cash_flow": -(cost + fee_paid),
+                "status": order_status,
+                "timestamp": now,
+                "strategy_id": strategy_id,
+                "signal_id": signal_id,
+                "execution": execution,
+            }
             
             update = {
                 "$set": {
@@ -456,26 +576,6 @@ class SandboxService:
                     f"positions.{base_currency}": position_payload,
                     "updated_at": now,
                 },
-                "$push": {
-                    "trades": {
-                        "trade_id": trade_id,
-                        "symbol": symbol,
-                        "action": "buy",
-                        "amount": filled_amount,
-                        "requested_amount": requested_amount,
-                        "remaining_amount": remaining_amount,
-                        "price": fill_price,
-                        "market_price": market_price,
-                        "cost": cost,
-                        "fee_paid": fee_paid,
-                        "net_cash_flow": -(cost + fee_paid),
-                        "status": order_status,
-                        "timestamp": now,
-                        "strategy_id": strategy_id,
-                        "signal_id": signal_id,
-                        "execution": execution,
-                    },
-                }
             }
              
         elif action == "sell":
@@ -565,6 +665,37 @@ class SandboxService:
 
             pos_update = self._build_position_payload(remaining_lots)
             trade_id = f"sbx_{uuid4().hex[:10]}"
+            trade_record = {
+                "trade_id": trade_id,
+                "order_id": None,
+                "user_id": user_id,
+                "symbol": symbol,
+                "side": "sell",
+                "action": "sell",
+                "amount": filled_amount,
+                "requested_amount": requested_amount,
+                "remaining_amount": remaining_amount,
+                "price": fill_price,
+                "market_price": market_price,
+                "revenue": cost,
+                "fee_paid": fee_paid,
+                "net_cash_flow": max(cost - fee_paid, 0.0),
+                "pnl": realized_pnl - fee_paid,
+                "status": order_status,
+                "timestamp": now,
+                "strategy_allocations": [
+                    {
+                        **allocation,
+                        "quantity": round(float(allocation["quantity"]), 8),
+                        "realized_pnl": round(float(allocation["realized_pnl"]), 8),
+                        "signal_ids": sorted(set(allocation["signal_ids"])),
+                    }
+                    for allocation in strategy_allocations.values()
+                ],
+                "strategy_id": strategy_id,
+                "signal_id": signal_id,
+                "execution": execution,
+            }
              
             update = {
                 "$set": {
@@ -572,34 +703,6 @@ class SandboxService:
                     f"positions.{base_currency}": pos_update,
                     "updated_at": now,
                 },
-                "$push": {
-                    "trades": {
-                        "trade_id": trade_id,
-                        "symbol": symbol,
-                        "action": "sell",
-                        "amount": filled_amount,
-                        "requested_amount": requested_amount,
-                        "remaining_amount": remaining_amount,
-                        "price": fill_price,
-                        "market_price": market_price,
-                        "revenue": cost,
-                        "fee_paid": fee_paid,
-                        "net_cash_flow": max(cost - fee_paid, 0.0),
-                        "pnl": realized_pnl - fee_paid,
-                        "status": order_status,
-                        "timestamp": now,
-                        "strategy_allocations": [
-                            {
-                                **allocation,
-                                "quantity": round(float(allocation["quantity"]), 8),
-                                "realized_pnl": round(float(allocation["realized_pnl"]), 8),
-                                "signal_ids": sorted(set(allocation["signal_ids"])),
-                            }
-                            for allocation in strategy_allocations.values()
-                        ],
-                        "execution": execution,
-                    },
-                }
             }
         else:
             return await self._record_rejected_order(
@@ -632,9 +735,22 @@ class SandboxService:
             execution=execution,
             state_transitions=transitions,
         )
-        update["$push"]["orders"] = order
 
         await self.collection.update_one({"user_id": user_id}, update)
+        await self._record_history_summary(
+            user_id=user_id,
+            summary_key="trade_summary",
+            last_item_key="last_trade",
+            record=trade_record | {"order_id": order_id},
+            collection=self.trade_history_collection,
+        )
+        await self._record_history_summary(
+            user_id=user_id,
+            summary_key="order_summary",
+            last_item_key="last_order",
+            record=order | {"trade_id": trade_id},
+            collection=self.order_history_collection,
+        )
         if signal_id and trade_id:
             await self.db["strategy_signals"].update_one(
                 {"signal_id": signal_id, "user_id": user_id},
@@ -691,45 +807,43 @@ class SandboxService:
         sort_dir: str = "desc",
         source: str = "orders",
     ) -> Dict[str, Any]:
-        """Return latest sandbox order history (fallback to trades for older data)."""
-        portfolio = await self.collection.find_one({"user_id": user_id})
-        if not portfolio:
-            portfolio = await self.get_portfolio(user_id)
+        """Return latest sandbox history from dedicated collections."""
+        history_collection = self.trade_history_collection if source == "trades" else self.order_history_collection
+        rows = await self._fetch_history_items(
+            history_collection,
+            query={"user_id": user_id},
+            sort_by=sort_by,
+            sort_dir=sort_dir,
+            limit=max(limit, 1),
+        )
 
-        orders = portfolio.get("orders", [])
-        if orders and source != "trades":
-            rows = orders[:]
+        if side:
+            side_lower = side.lower()
+            rows = [row for row in rows if str(row.get("side", row.get("action", ""))).lower() == side_lower]
+        if status:
+            status_lower = status.lower()
+            rows = [row for row in rows if str(row.get("status", "")).lower() == status_lower]
+        if symbol:
+            symbol_upper = symbol.upper()
+            rows = [row for row in rows if str(row.get("symbol", "")).upper() == symbol_upper]
 
-            if side:
-                side_lower = side.lower()
-                rows = [row for row in rows if str(row.get("side", "")).lower() == side_lower]
-            if status:
-                status_lower = status.lower()
-                rows = [row for row in rows if str(row.get("status", "")).lower() == status_lower]
-            if symbol:
-                symbol_upper = symbol.upper()
-                rows = [row for row in rows if str(row.get("symbol", "")).upper() == symbol_upper]
+        allowed_sort_keys = {"created_at", "updated_at", "price", "amount", "filled_amount"}
+        sort_key = sort_by if sort_by in allowed_sort_keys else "created_at"
+        reverse = sort_dir.lower() != "asc"
+        rows = sorted(rows, key=lambda row: row.get(sort_key) or 0, reverse=reverse)
+        rows = rows[:limit]
 
-            allowed_sort_keys = {"created_at", "updated_at", "price", "amount", "filled_amount"}
-            sort_key = sort_by if sort_by in allowed_sort_keys else "created_at"
-            reverse = sort_dir.lower() != "asc"
-            rows = sorted(rows, key=lambda row: row.get(sort_key) or 0, reverse=reverse)
-            rows = rows[:limit]
+        if not rows:
+            portfolio = await self.collection.find_one({"user_id": user_id}) or {}
+            legacy_rows = portfolio.get("trades" if source == "trades" else "orders", [])
+            if isinstance(legacy_rows, list):
+                rows = legacy_rows[:limit]
 
-            return {
-                "status": "success",
-                "count": len(rows),
-                "items": rows,
-                "source": "orders",
-            }
-
-        trades = portfolio.get("trades", [])
-        rows = list(reversed(trades[-limit:])) if trades else []
         return {
             "status": "success",
             "count": len(rows),
             "items": rows,
-            "source": "trades",
+            "source": source,
         }
 
     async def close_position(

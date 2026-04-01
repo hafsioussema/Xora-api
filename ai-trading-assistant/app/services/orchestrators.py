@@ -167,8 +167,7 @@ class ExplanationOrchestrator:
     def __init__(self, db: AsyncIOMotorDatabase):
         self.explanation_svc = ExplanationService(db)
         self.explanations_repo = ExplanationsRepository(db)
-                self.tracer = get_tracer()
-            self.tracer = get_tracer()
+        self.tracer = get_tracer()
         self.predictions_repo = PredictionsRepository(db)
 
     async def explain(
@@ -228,7 +227,7 @@ class RiskOrchestrator:
 
     def __init__(self, db: AsyncIOMotorDatabase):
         self.risk_svc = RiskManagementService(db)
-            self.tracer = get_tracer()
+        self.tracer = get_tracer()
         self.predictions_repo = PredictionsRepository(db)
         self.features_repo = FeaturesRepository(db)
 

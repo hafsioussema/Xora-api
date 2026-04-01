@@ -256,20 +256,20 @@ class Settings(BaseSettings):
     auth_cache_ttl_seconds: int = Field(
         default=300,
         description="Token validation cache TTL (Redis)",
-        # ── OpenTelemetry (Distributed Tracing) ──────────────────
-        otel_jaeger_enabled: bool = Field(
-            default=False,
-            description="Enable Jaeger exporter for distributed tracing",
-        )
-        otel_jaeger_agent_host: str = Field(
-            default="localhost",
-            description="Jaeger agent hostname",
-        )
-        otel_jaeger_agent_port: int = Field(
-            default=6831,
-            description="Jaeger agent port (UDP)",
-        )
+    )
 
+    # ── OpenTelemetry (Distributed Tracing) ──────────────────
+    otel_jaeger_enabled: bool = Field(
+        default=False,
+        description="Enable Jaeger exporter for distributed tracing",
+    )
+    otel_jaeger_agent_host: str = Field(
+        default="localhost",
+        description="Jaeger agent hostname",
+    )
+    otel_jaeger_agent_port: int = Field(
+        default=6831,
+        description="Jaeger agent port (UDP)",
     )
 
     # ── Scheduler ────────────────────────────────────────────

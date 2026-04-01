@@ -233,3 +233,75 @@ async def test_auto_resolve_skips_stale_market_data():
 
     assert result["summary"]["resolved"] == 0
     assert result["summary"]["skipped_reasons"]["market_data_stale"] == 1
+
+
+@pytest.mark.asyncio
+async def test_auto_resolve_batches_market_fetch_by_symbol_timeframe_group():
+    db = _DB()
+    svc = DecisionEngineService(db)
+
+    async def _find_many(_query, **_kwargs):
+        return [
+            {
+                "recommendation": {
+                    "signal_id": "sig_group_1",
+                    "symbol": "BTC/USDT",
+                    "timeframe": "1h",
+                    "action": "buy",
+                    "stop_loss": 900.0,
+                    "take_profit": 1200.0,
+                },
+                "outcome": "pending",
+                "created_at": datetime.now(timezone.utc).isoformat(),
+            },
+            {
+                "recommendation": {
+                    "signal_id": "sig_group_2",
+                    "symbol": "BTC/USDT",
+                    "timeframe": "1h",
+                    "action": "buy",
+                    "stop_loss": 900.0,
+                    "take_profit": 1200.0,
+                },
+                "outcome": "pending",
+                "created_at": datetime.now(timezone.utc).isoformat(),
+            },
+            {
+                "recommendation": {
+                    "signal_id": "sig_group_3",
+                    "symbol": "ETH/USDT",
+                    "timeframe": "1h",
+                    "action": "buy",
+                    "stop_loss": 900.0,
+                    "take_profit": 1200.0,
+                },
+                "outcome": "pending",
+                "created_at": datetime.now(timezone.utc).isoformat(),
+            },
+        ]
+
+    latest_calls: list[tuple[str, str]] = []
+
+    async def _latest(symbol, timeframe, **_kwargs):
+        latest_calls.append((symbol, timeframe))
+        return {
+            "high": 1250.0,
+            "low": 950.0,
+            "close": 1210.0,
+            "timestamp": datetime.now(timezone.utc),
+        }
+
+    async def _update_outcome(**_kwargs):
+        return 1
+
+    svc.history_repo.find_many = _find_many
+    svc.market_repo.get_latest = _latest
+    svc.history_repo.update_outcome = _update_outcome
+
+    result = await svc.auto_resolve_pending_outcomes(user_id="u1", lookback_hours=24, limit=10)
+
+    assert result["summary"]["checked"] == 3
+    assert result["summary"]["resolved"] == 3
+    # One market fetch for BTC/USDT-1h group and one for ETH/USDT-1h group.
+    assert len(latest_calls) == 2
+    assert set(latest_calls) == {("BTC/USDT", "1h"), ("ETH/USDT", "1h")}

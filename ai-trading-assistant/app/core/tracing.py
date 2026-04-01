@@ -11,7 +11,7 @@ from opentelemetry.propagate import set_global_textmap
 from opentelemetry.sdk.resources import Resource
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import BatchSpanProcessor, ConsoleSpanExporter
-from opentelemetry.sdk.trace.sampling import ParentBasedTraceIdRatioBased
+from opentelemetry.sdk.trace.sampling import ParentBased, TraceIdRatioBased
 from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
 
 from app.config import settings
@@ -82,9 +82,9 @@ def initialize_tracing() -> None:
     # Tracer provider with sampling
     trace_provider = TracerProvider(
         resource=resource,
-        sampler=ParentBasedTraceIdRatioBased(
+        sampler=ParentBased(
             # Sample rate: 100% in dev, 10% in production
-            ratio=1.0 if settings.environment != 'production' else 0.1
+            TraceIdRatioBased(1.0 if settings.environment != 'production' else 0.1)
         ),
     )
 

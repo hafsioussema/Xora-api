@@ -1525,6 +1525,9 @@ class DecisionEngineService:
         max_candle_age_minutes = max(1, int(settings.decision_outcome_auto_resolve_max_candle_age_minutes))
         max_candle_age = timedelta(minutes=max_candle_age_minutes)
 
+        candidates: list[dict] = []
+        grouped_candidates: dict[tuple[str, str], list[dict]] = defaultdict(list)
+
         for row in rows:
             rec = row.get("recommendation") or {}
             symbol = str(rec.get("symbol") or "")
@@ -1543,7 +1546,36 @@ class DecisionEngineService:
                 skipped_reasons["missing_stops"] += 1
                 continue
 
-            candle = await self.market_repo.get_latest(symbol=symbol, timeframe=timeframe)
+            candidate = {
+                "decision_id": decision_id,
+                "symbol": symbol,
+                "timeframe": timeframe,
+                "action": action,
+                "stop_loss": stop_loss,
+                "take_profit": take_profit,
+            }
+            candidates.append(candidate)
+            grouped_candidates[(symbol, timeframe)].append(candidate)
+
+        latest_candles: dict[tuple[str, str], dict | None] = {}
+        if grouped_candidates:
+            candle_tasks = [
+                self.market_repo.get_latest(symbol=symbol, timeframe=timeframe)
+                for (symbol, timeframe) in grouped_candidates.keys()
+            ]
+            candle_results = await asyncio.gather(*candle_tasks, return_exceptions=True)
+            for key, result in zip(grouped_candidates.keys(), candle_results):
+                latest_candles[key] = result if not isinstance(result, Exception) else None
+
+        for candidate in candidates:
+            symbol = candidate["symbol"]
+            timeframe = candidate["timeframe"]
+            action = candidate["action"]
+            decision_id = candidate["decision_id"]
+            stop_loss = candidate["stop_loss"]
+            take_profit = candidate["take_profit"]
+
+            candle = latest_candles.get((symbol, timeframe))
             if not candle:
                 skipped += 1
                 skipped_reasons["market_data_missing"] += 1

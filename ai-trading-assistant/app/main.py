@@ -17,6 +17,7 @@ from app.core.database import connect_to_mongo, close_mongo_connection, get_data
 from app.core.redis import connect_to_redis, close_redis_connection, get_redis as get_redis_client
 from app.core.exceptions import AppException
 from app.core.logging_config import configure_logging
+from app.core.tracing import initialize_tracing
 from app.dependencies import limiter
 from app.middleware.auth import AuthTokenMiddleware
 from app.tasks.scheduler import start_scheduler, stop_scheduler
@@ -51,6 +52,13 @@ logger = logging.getLogger(__name__)
 async def lifespan(application: FastAPI):
     """Manage app startup and shutdown resources."""
     logger.info("Starting AI Trading Assistant API")
+        # Initialize distributed tracing (OpenTelemetry)
+        try:
+            initialize_tracing()
+            logger.info("✅ Distributed tracing initialized")
+        except Exception as exc:
+            logger.warning("OpenTelemetry initialization failed (non-fatal): %s", exc)
+    
     
     # P0.5: Production security validation
     # Enforce authentication in production to prevent user impersonation

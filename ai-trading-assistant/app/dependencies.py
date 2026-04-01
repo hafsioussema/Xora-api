@@ -14,6 +14,9 @@ from starlette.requests import HTTPConnection
 from slowapi import Limiter
 from slowapi.util import get_remote_address
 
+from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
+
+
 from app.config import settings
 
 # Global rate limiter
@@ -99,6 +102,9 @@ async def _validate_token_http(token: str) -> str:
         "x-auth-token": token,
         "authorization": f"Bearer {token}",
     }
+    # P0.6: Propagate distributed trace context to NestJS auth gateway
+    TraceContextTextMapPropagator().inject(headers)
+
     validate_candidates = [
         ("GET", settings.auth_validate_url, None),
         ("POST", settings.auth_validate_url, {"token": token}),

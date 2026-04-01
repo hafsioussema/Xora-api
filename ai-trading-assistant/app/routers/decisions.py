@@ -243,6 +243,8 @@ async def recalibrate_adaptive_weights(
         raise _decision_http_error(502, "DECISION_ADAPTIVE_RECALIBRATION_UNAVAILABLE", "Adaptive recalibration unavailable") from exc
 
 
+            from opentelemetry import trace
+
 @router.get("/adaptive-weights")
 async def get_adaptive_weights(
     symbol: str = Query(default="BTC/USDT"),
@@ -255,6 +257,7 @@ async def get_adaptive_weights(
         return await svc.get_adaptive_weights(
             user_id=user_id,
             symbol=_normalize_symbol(symbol),
+            tracer = trace.get_tracer(__name__)
             timeframe=_validate_timeframe(timeframe),
         )
     except HTTPException:
@@ -263,6 +266,12 @@ async def get_adaptive_weights(
         logger.error("decision_adaptive_weights_get_failed", exc_info=True)
         raise _decision_http_error(502, "DECISION_ADAPTIVE_WEIGHTS_UNAVAILABLE", "Adaptive weights unavailable") from exc
 
+
+                    span = trace.get_current_span()
+                    span.set_attribute("user_id", user_id)
+                    span.set_attribute("symbol", body.symbol)
+                    span.set_attribute("timeframe", body.timeframe)
+                    span.set_attribute("route", "/api/v1/decisions/recommend")
 
 @router.get("/what-worked-failed")
 async def get_what_worked_failed_dashboard(
@@ -278,6 +287,11 @@ async def get_what_worked_failed_dashboard(
         symbol_normalized = _normalize_symbol(symbol) if symbol else None
         timeframe_validated = _validate_timeframe(timeframe) if timeframe else None
         return await svc.get_what_worked_failed_dashboard(
+                    span = trace.get_current_span()
+                    span.set_attribute("user_id", user_id)
+                    span.set_attribute("decision_id", decision_id)
+                    span.set_attribute("route", f"/api/v1/decisions/history/{decision_id}/outcome")
+
             user_id=user_id,
             days=days,
             symbol=symbol_normalized,

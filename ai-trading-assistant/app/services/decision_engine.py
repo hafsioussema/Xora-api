@@ -14,6 +14,10 @@ from datetime import datetime, timezone, timedelta
 import httpx
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
+from opentelemetry import trace
+
+from app.core.tracing import get_tracer, set_trace_user_id, set_trace_symbol, set_trace_timeframe, set_trace_decision_id
+
 from app.models.decisions import (
     ConfidenceAlertItem,
     ConfidenceAlertPreferences,
@@ -51,6 +55,7 @@ class DecisionEngineService:
         self.prediction_orchestrator = PredictionOrchestrator(db)
         self.risk_orchestrator = RiskOrchestrator(db)
         self.history_repo = DecisionHistoryRepository(db)
+        self.tracer = get_tracer()
 
     async def _publish_realtime_event(self, user_id: str, event_type: str, payload: dict) -> None:
         try:
@@ -470,6 +475,15 @@ class DecisionEngineService:
         Build a recommendation from prediction + risk + portfolio context,
         then persist decision history for audit/feedback.
         """
+        set_trace_user_id(user_id)
+        set_trace_symbol(body.symbol)
+        set_trace_timeframe(body.timeframe)
+
+        span = trace.get_current_span()
+        span.set_attribute("user_id", user_id)
+        span.set_attribute("symbol", body.symbol)
+        span.set_attribute("timeframe", body.timeframe)
+
         await self._continuous_recalibration_if_needed(
             user_id=user_id,
             symbol=body.symbol,
@@ -483,25 +497,27 @@ class DecisionEngineService:
             body.peak_portfolio_value = float(server_portfolio["peak_portfolio_value"])
             body.current_portfolio_value = float(server_portfolio["current_portfolio_value"])
 
-        prediction_result = await self.prediction_orchestrator.predict(
-            symbol=body.symbol,
-            timeframe=body.timeframe,
-            model_type="ensemble",
-        )
+        with self.tracer.start_as_current_span("decision.predict"):
+            prediction_result = await self.prediction_orchestrator.predict(
+                symbol=body.symbol,
+                timeframe=body.timeframe,
+                model_type="ensemble",
+            )
 
         risk_error: str | None = None
         try:
-            risk_result = await self.risk_orchestrator.evaluate(
-                symbol=body.symbol,
-                timeframe=body.timeframe,
-                portfolio_value=body.portfolio_value,
-                current_exposure_pct=body.current_exposure_pct,
-                peak_portfolio_value=body.peak_portfolio_value,
-                current_portfolio_value=body.current_portfolio_value,
-                risk_per_trade_pct=body.risk_per_trade_pct,
-                max_exposure_pct=body.max_exposure_pct,
-                max_drawdown_pct=body.max_drawdown_pct,
-            )
+            with self.tracer.start_as_current_span("decision.risk_evaluate"):
+                risk_result = await self.risk_orchestrator.evaluate(
+                    symbol=body.symbol,
+                    timeframe=body.timeframe,
+                    portfolio_value=body.portfolio_value,
+                    current_exposure_pct=body.current_exposure_pct,
+                    peak_portfolio_value=body.peak_portfolio_value,
+                    current_portfolio_value=body.current_portfolio_value,
+                    risk_per_trade_pct=body.risk_per_trade_pct,
+                    max_exposure_pct=body.max_exposure_pct,
+                    max_drawdown_pct=body.max_drawdown_pct,
+                )
         except Exception as exc:
             risk_result = {}
             risk_error = str(exc)
@@ -550,29 +566,35 @@ class DecisionEngineService:
                 "degraded_reason": risk_degraded_reason,
             }
         else:
-            recommendation = await self._build_recommendation(
-                user_id=user_id,
-                body=body,
-                prediction_result=prediction_result,
-                risk_result=risk_result,
-            )
+            with self.tracer.start_as_current_span("decision.build_recommendation"):
+                recommendation = await self._build_recommendation(
+                    user_id=user_id,
+                    body=body,
+                    prediction_result=prediction_result,
+                    risk_result=risk_result,
+                )
+
+        set_trace_decision_id(recommendation.signal_id)
+        span.set_attribute("decision_id", recommendation.signal_id)
 
         history_doc = DecisionHistoryDocument(
             user_id=user_id,
             recommendation=recommendation,
         )
-        await self.history_repo.create_entry(history_doc.model_dump(mode="python"))
+        with self.tracer.start_as_current_span("decision.persist_history"):
+            await self.history_repo.create_entry(history_doc.model_dump(mode="python"))
 
-        await self._publish_realtime_event(
-            user_id=user_id,
-            event_type="decision_recommendation",
-            payload={
-                "symbol": body.symbol,
-                "timeframe": body.timeframe,
-                "recommendation": recommendation.model_dump(mode="json"),
-                "risk_gate": recommendation.risk_gate.model_dump(mode="json"),
-            },
-        )
+        with self.tracer.start_as_current_span("decision.publish_realtime_event"):
+            await self._publish_realtime_event(
+                user_id=user_id,
+                event_type="decision_recommendation",
+                payload={
+                    "symbol": body.symbol,
+                    "timeframe": body.timeframe,
+                    "recommendation": recommendation.model_dump(mode="json"),
+                    "risk_gate": recommendation.risk_gate.model_dump(mode="json"),
+                },
+            )
 
         return {
             "status": "recommended",
@@ -611,7 +633,14 @@ class DecisionEngineService:
         decision_id: str,
         payload: DecisionOutcomeUpdateRequest,
     ) -> dict:
-        existing = await self.history_repo.get_by_signal_id(decision_id, user_id=user_id)
+        # P0.6: Distributed tracing - record decision outcome
+        set_trace_user_id(user_id)
+        set_trace_decision_id(decision_id)
+        with self.tracer.start_as_current_span("decision.record_outcome") as span:
+            span.set_attribute("user_id", user_id)
+            span.set_attribute("decision_id", decision_id)
+            span.set_attribute("outcome", str(payload.outcome))
+            existing = await self.history_repo.get_by_signal_id(decision_id, user_id=user_id)
         if not existing:
             return {
                 "status": "not_found",

@@ -7,6 +7,9 @@ from datetime import datetime, timezone
 
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
+from opentelemetry import trace
+from app.core.tracing import get_tracer, set_trace_symbol, set_trace_timeframe
+
 from app.repositories.features_repo import FeaturesRepository
 from app.repositories.predictions_repo import PredictionsRepository
 from app.repositories.explanations_repo import ExplanationsRepository
@@ -37,6 +40,7 @@ class PredictionOrchestrator:
         self.features_repo = FeaturesRepository(db)
         self.predictions_repo = PredictionsRepository(db)
         self.indicator_predictor = IndicatorPredictor(db)
+        self.tracer = get_tracer()
 
     async def predict(
         self,
@@ -49,6 +53,15 @@ class PredictionOrchestrator:
         1. Try ML Engine (trained models)
         2. Fallback to technical indicators (RSI, MACD, Bollinger)
         """
+        # P0.6: Distributed tracing
+        set_trace_symbol(symbol)
+        set_trace_timeframe(timeframe)
+        span = trace.get_current_span()
+        span.set_attribute("orchestrator", "prediction")
+        span.set_attribute("symbol", symbol)
+        span.set_attribute("timeframe", timeframe)
+        span.set_attribute("model_type", model_type)
+        
         try:
             logger.info("🤖 PredictionOrchestrator: predicting for %s (%s)", symbol, timeframe)
 
@@ -154,6 +167,8 @@ class ExplanationOrchestrator:
     def __init__(self, db: AsyncIOMotorDatabase):
         self.explanation_svc = ExplanationService(db)
         self.explanations_repo = ExplanationsRepository(db)
+                self.tracer = get_tracer()
+            self.tracer = get_tracer()
         self.predictions_repo = PredictionsRepository(db)
 
     async def explain(
@@ -167,6 +182,16 @@ class ExplanationOrchestrator:
         Triggered automatically after prediction is created.
         Non-blocking — if SHAP fails, still returns cached data.
         """
+        # P0.6: Distributed tracing
+        set_trace_symbol(symbol)
+        set_trace_timeframe(timeframe)
+        span = trace.get_current_span()
+        span.set_attribute("orchestrator", "explanation")
+        span.set_attribute("symbol", symbol)
+        span.set_attribute("timeframe", timeframe)
+        span.set_attribute("use_shap", use_shap)
+        span.set_attribute("use_llm", use_llm)
+
         try:
             logger.info("📊 ExplanationOrchestrator: explaining %s (%s)", symbol, timeframe)
 
@@ -203,6 +228,7 @@ class RiskOrchestrator:
 
     def __init__(self, db: AsyncIOMotorDatabase):
         self.risk_svc = RiskManagementService(db)
+            self.tracer = get_tracer()
         self.predictions_repo = PredictionsRepository(db)
         self.features_repo = FeaturesRepository(db)
 
@@ -223,6 +249,16 @@ class RiskOrchestrator:
         Evaluates position sizing, stop loss, drawdown, and risk score.
         Creates alerts if thresholds breached.
         """
+        # P0.6: Distributed tracing
+        set_trace_symbol(symbol)
+        set_trace_timeframe(timeframe)
+        span = trace.get_current_span()
+        span.set_attribute("orchestrator", "risk")
+        span.set_attribute("symbol", symbol)
+        span.set_attribute("timeframe", timeframe)
+        span.set_attribute("portfolio_value", portfolio_value)
+        span.set_attribute("max_exposure_pct", max_exposure_pct)
+
         try:
             logger.info("🛡️  RiskOrchestrator: evaluating %s (%s)", symbol, timeframe)
 

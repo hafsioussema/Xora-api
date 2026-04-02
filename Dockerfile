@@ -6,7 +6,7 @@ FROM node:22-alpine AS builder
 WORKDIR /app
 
 # Copy dependency manifests first (layer caching)
-COPY package.json package-lock.json .npmrc ./
+COPY package.json package-lock.json* .npmrc* ./
 
 # Install ALL dependencies (with --ignore-scripts since we only use safe JS deps now)
 RUN npm install --ignore-scripts
@@ -27,7 +27,7 @@ FROM node:22-alpine AS deps
 WORKDIR /app
 
 # Copy dependency manifests
-COPY package.json package-lock.json .npmrc ./
+COPY package.json package-lock.json* .npmrc* ./
 
 # Install only production dependencies securely and cleanly
 RUN npm install --omit=dev --ignore-scripts && npm cache clean --force
@@ -40,7 +40,7 @@ FROM node:22-alpine AS production
 WORKDIR /app
 
 # Copy dependency manifests
-COPY package.json package-lock.json .npmrc ./
+COPY package.json package-lock.json* .npmrc* ./
 
 # Copy built production node_modules from deps stage
 COPY --from=deps /app/node_modules ./node_modules

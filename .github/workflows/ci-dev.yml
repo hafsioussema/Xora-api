@@ -19,16 +19,14 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: '22'
-          cache: 'npm'
-          cache-dependency-path: 'PromptChain-api/package-lock.json'
 
       - name: Install dependencies
-        working-directory: ./PromptChain-api
-        run: npm ci
+        run: npm install
 
       - name: Compile Backend (NestJS)
-        working-directory: ./PromptChain-api
         run: npm run build
+        env:
+          NODE_OPTIONS: "--max_old_space_size=4096"
 
       # Tu peux décommenter ces étapes ultérieurement quand tu auras configuré des tests
       # - name: Run Linting

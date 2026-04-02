@@ -10,7 +10,9 @@ services:
     environment:
       - NODE_ENV=development
       - PORT=3001
-      # Note: Mettre les vraies URI dans ton .env
+      - NODE_OPTIONS=--max-old-space-size=4096
+      - REDIS_HOST=redis
+      - OLLAMA_API_URL=http://ollama:11434
     env_file:
       - .env
     volumes:

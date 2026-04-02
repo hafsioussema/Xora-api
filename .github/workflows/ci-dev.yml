@@ -21,11 +21,9 @@ jobs:
           node-version: '22'
 
       - name: Install dependencies
-        working-directory: ./PromptChain-api
         run: npm install
 
       - name: Compile Backend (NestJS)
-        working-directory: ./PromptChain-api
         run: npm run build
 
       # Tu peux décommenter ces étapes ultérieurement quand tu auras configuré des tests

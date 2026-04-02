@@ -25,6 +25,8 @@ jobs:
 
       - name: Compile Backend (NestJS)
         run: npm run build
+        env:
+          NODE_OPTIONS: "--max_old_space_size=4096"
 
       # Tu peux décommenter ces étapes ultérieurement quand tu auras configuré des tests
       # - name: Run Linting

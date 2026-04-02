@@ -19,12 +19,10 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: '22'
-          cache: 'npm'
-          cache-dependency-path: 'PromptChain-api/package-lock.json'
 
       - name: Install dependencies
         working-directory: ./PromptChain-api
-        run: npm ci
+        run: npm install
 
       - name: Compile Backend (NestJS)
         working-directory: ./PromptChain-api

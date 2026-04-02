@@ -30,9 +30,7 @@ jobs:
 
       # Tu peux décommenter ces étapes ultérieurement quand tu auras configuré des tests
       # - name: Run Linting
-      #   working-directory: ./PromptChain-api
       #   run: npm run lint
       #
       # - name: Run Unit Tests
-      #   working-directory: ./PromptChain-api
       #   run: npm run test

@@ -35,3 +35,4 @@ ai-trading-assistant/debug_output.txt
 ai-trading-assistant/test_binance_direct.py
 ai-trading-assistant/tests/
 *.md
+START_LOCAL.sh

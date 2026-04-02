@@ -1,0 +1,40 @@
+name: CI Dev (Compile & Test)
+
+on:
+  push:
+    branches: [ "main" ]
+  pull_request:
+    branches: [ "main", "production" ]
+  workflow_dispatch:
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: 'PromptChain-api/package-lock.json'
+
+      - name: Install dependencies
+        working-directory: ./PromptChain-api
+        run: npm ci
+
+      - name: Compile Backend (NestJS)
+        working-directory: ./PromptChain-api
+        run: npm run build
+
+      # Tu peux décommenter ces étapes ultérieurement quand tu auras configuré des tests
+      # - name: Run Linting
+      #   working-directory: ./PromptChain-api
+      #   run: npm run lint
+      #
+      # - name: Run Unit Tests
+      #   working-directory: ./PromptChain-api
+      #   run: npm run test

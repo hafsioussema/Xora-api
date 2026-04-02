@@ -1,0 +1,17 @@
+FROM node:22-alpine
+
+WORKDIR /app
+
+# Copy dependency manifests
+COPY package.json package-lock.json* .npmrc* ./
+
+# Install ALL dependencies including dev tools (for nest CLI, typescript, hot-reloading)
+RUN npm install --ignore-scripts
+
+# We do NOT copy the code here via COPY. 
+# The source code will be securely mounted as a volume in docker-compose.yml for live editing.
+
+EXPOSE 3001
+
+# Lancer le mode développement (rechargement à chaud)
+CMD ["npm", "run", "start:dev"]

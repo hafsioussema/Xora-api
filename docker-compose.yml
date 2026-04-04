@@ -48,6 +48,21 @@ services:
     networks:
       - n8n_network
 
+  nginx-browser-proxy:
+    image: nginx:alpine
+    ports:
+      - "5680:5680"
+    volumes:
+      - ./nginx-browser-proxy.conf.template:/etc/nginx/templates/default.conf.template:ro
+    environment:
+      - NGROK_DOMAIN=${NGROK_DOMAIN}
+    restart: unless-stopped
+    depends_on:
+      ngrok:
+        condition: service_started
+    networks:
+      - n8n_network
+
   nginx-n8n:
     image: nginx:alpine
     ports:
@@ -79,6 +94,7 @@ services:
       - OLLAMA_API_URL=http://ollama:11434
       - MONGODB_URI=mongodb://host.docker.internal:27017/promptchain
       - N8N_URL=http://n8n:5678/api/v1
+      - N8N_EMBED_URL=http://localhost:5680
       - NEXT_PUBLIC_N8N_URL=http://n8n:5678
     env_file:
       - .env

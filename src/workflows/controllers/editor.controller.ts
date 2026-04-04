@@ -61,8 +61,7 @@ export class EditorController {
     schema: {
       example: {
         success: true,
-        iframeUrl: 'http://localhost:5678/workflow/abc123',
-        n8nAuthCookie: 'eyJ...',
+        iframeUrl: 'https://your-ngrok-domain.ngrok-free.dev/workflow/abc123?sessionToken=eyJ...',
         sessionToken: 'eyJ...',
         expiresAt: '2026-03-26T12:00:00.000Z',
       },
@@ -95,20 +94,14 @@ export class EditorController {
       userAgent,
     );
 
-    // Build n8n iframe URL pointing to Nginx proxy solely to bypass X-Frame-Options
-    const n8nUrl = this.configService.get<string>('N8N_EDITOR_URL') || 'http://localhost:5679';
-
-    const iframeUrl = `${n8nUrl}/workflow/${workflow.n8nWorkflowId}`;
-    
-    // Get n8n-auth cookie to pass to frontend
-    const n8nAuthCookie = await this.editorSessionService.getN8nAuthCookie();
+    const editorBaseUrl = this.getEditorBaseUrl();
+    const iframeUrl = `${editorBaseUrl}/workflow/${workflow.n8nWorkflowId}?sessionToken=${encodeURIComponent(session.sessionToken)}&pcWorkflowId=${encodeURIComponent(workflow.n8nWorkflowId)}`;
 
     this.logger.log(`Editor session created for workflow ${body.workflowId} (n8n: ${workflow.n8nWorkflowId})`);
 
     return {
       success: true,
       iframeUrl,
-      n8nAuthCookie,
       sessionToken: session.sessionToken,
       expiresAt: session.expiresAt,
     };
@@ -131,8 +124,7 @@ export class EditorController {
     schema: {
       example: {
         success: true,
-        iframeUrl: 'http://localhost:5678/',
-        n8nAuthCookie: 'eyJ...',
+        iframeUrl: 'https://your-ngrok-domain.ngrok-free.dev/?sessionToken=eyJ...',
         sessionToken: 'eyJ...',
         expiresAt: '2026-03-26T12:00:00.000Z',
         workflowCount: 5,
@@ -144,36 +136,10 @@ export class EditorController {
     @Ip() ipAddress: string,
     @Headers('user-agent') userAgent: string,
   ) {
-    const userId = req.user.userId;
-
-    // Get all user's n8n workflow IDs
-    const workflows = await this.workflowsService.findAll(userId);
-    const n8nWorkflowIds = workflows
-      .filter((w: any) => w.n8nWorkflowId)
-      .map((w: any) => w.n8nWorkflowId);
-
-    const session = await this.editorSessionService.createSession(
-      userId,
-      n8nWorkflowIds,
-      ipAddress,
-      userAgent,
-    );
-
-    const n8nUrl = this.configService.get<string>('N8N_EDITOR_URL') || 'http://localhost:5679';
-
-    const iframeUrl = `${n8nUrl}/`;
-
-    // Get n8n-auth cookie to pass to frontend
-    const n8nAuthCookie = await this.editorSessionService.getN8nAuthCookie();
-
-    return {
-      success: true,
-      iframeUrl,
-      n8nAuthCookie,
-      sessionToken: session.sessionToken,
-      expiresAt: session.expiresAt,
-      workflowCount: n8nWorkflowIds.length,
-    };
+    void req;
+    void ipAddress;
+    void userAgent;
+    throw new BadRequestException('Global editor sessions are disabled. Create a session for a specific workflow only.');
   }
 
   /**
@@ -199,9 +165,14 @@ export class EditorController {
   })
   async validateSession(
     @Query('token') token: string,
+    @Headers('X-Pc-Session-Token') tokenFromHeader: string,
+    @Headers('x-pc-session-token') tokenFromHeaderLower: string,
     @Headers('X-Original-URI') originalUri: string,
+    @Headers('x-original-uri') originalUriLower: string,
     @Res({ passthrough: true }) res: Response,
   ) {
+    token = token || tokenFromHeader || tokenFromHeaderLower;
+    originalUri = originalUri || originalUriLower;
     if (!token) {
       res.status(401);
       return { valid: false, error: 'No token provided' };
@@ -217,13 +188,53 @@ export class EditorController {
     // Propagate the session token back as a header so nginx can capture it
     // via auth_request_set and set the pc_session cookie on the iframe's origin
     res.setHeader('X-Pc-Session-Token', token);
+    const primaryWorkflowId = session.allowedWorkflowIds?.[0] || '';
+    if (primaryWorkflowId) {
+      res.setHeader('X-Pc-Allowed-Workflow', primaryWorkflowId);
+      // Always expose a deterministic redirect target for nginx route guards.
+      res.setHeader('X-Pc-Redirect-Workflow', primaryWorkflowId);
+    }
 
     // Verify URI isolation: restrict access to non-allowed workflows
     if (originalUri && session.allowedWorkflowIds && session.allowedWorkflowIds.length > 0) {
+      const normalizedPath = originalUri.split('?')[0].replace(/\/+$/, '') || '/';
+
+      // If user attempts to open workflow listing routes, ask nginx to redirect
+      // back to the scoped workflow editor.
+      if (
+        primaryWorkflowId &&
+        (normalizedPath === '/' ||
+          normalizedPath === '/home' ||
+          normalizedPath === '/home/workflows' ||
+          normalizedPath === '/workflow' ||
+          normalizedPath === '/workflows')
+      ) {
+        res.setHeader('X-Pc-Redirect-Workflow', primaryWorkflowId);
+      }
+
+      // Block list endpoints to prevent seeing all workflows in embedded mode.
+      if (normalizedPath === '/rest/workflows') {
+        this.logger.warn(`User ${session.userId} attempted to access blocked workflow list endpoint`);
+        res.status(403);
+        return { valid: false, error: 'Workflow list access is blocked in embedded mode' };
+      }
+
       // 2. Check access to specific workflow
-      const workflowMatch = originalUri.match(/\/(?:workflow|rest\/workflows)\/([a-zA-Z0-9_\-]+)/);
-      if (workflowMatch && workflowMatch[1] && workflowMatch[1] !== 'new') {
+      const workflowMatch = normalizedPath.match(/\/(?:workflow|rest\/workflows)\/([a-zA-Z0-9_\-]+)/);
+      if (workflowMatch && workflowMatch[1]) {
         const requestedId = workflowMatch[1];
+        if (requestedId === 'new') {
+          if (primaryWorkflowId) {
+            res.setHeader('X-Pc-Redirect-Workflow', primaryWorkflowId);
+            return {
+              valid: true,
+              userId: session.userId,
+              allowedWorkflowIds: session.allowedWorkflowIds,
+            };
+          }
+          res.status(403);
+          return { valid: false, error: 'Creating new workflows is blocked in embedded mode' };
+        }
         // If the requested workflow ID is not in the allowed list, deny access
         if (!session.allowedWorkflowIds.includes(requestedId)) {
           this.logger.warn(`User ${session.userId} attempted to access unauthorized workflow ${requestedId}`);
@@ -234,12 +245,22 @@ export class EditorController {
     }
 
     // Try to attach the n8n auto-login cookie so Nginx can proxy it to the iframe
-    const n8nCookie = await this.editorSessionService.getN8nAuthCookie();
+    let n8nCookie = session.n8nAuthCookie || null;
+    if (!n8nCookie) {
+      n8nCookie = await this.editorSessionService.getN8nAuthCookie();
+      if (n8nCookie) {
+        await this.editorSessionService.persistN8nAuthCookieForSession(token, n8nCookie);
+      }
+    }
     if (n8nCookie) {
       this.logger.debug(`Found n8n auth cookie: ${n8nCookie.substring(0, 20)}...`);
+      res.setHeader('X-Pc-Auth', n8nCookie);
+      res.setHeader('X-Pc-Auth-Cookie', n8nCookie);
       res.setHeader('X-N8n-Auth-Cookie', n8nCookie);
     } else {
-      this.logger.warn('Failed to retrieve n8n auth cookie');
+      this.logger.error('Failed to retrieve n8n auth cookie from n8n admin login');
+      res.status(401);
+      return { valid: false, error: 'Unable to establish n8n admin auto-login session' };
     }
 
     return {
@@ -277,5 +298,25 @@ export class EditorController {
     await this.editorSessionService.revokeSession(body.sessionToken);
 
     return { success: true, message: 'Session revoked' };
+  }
+
+  private getEditorBaseUrl(): string {
+    const embedUrl = this.configService.get<string>('N8N_EMBED_URL');
+    if (embedUrl) {
+      return embedUrl.replace(/\/$/, '');
+    }
+
+    const ngrokDomain = this.configService.get<string>('NGROK_DOMAIN');
+    if (ngrokDomain) {
+      const normalizedDomain = ngrokDomain.replace(/^https?:\/\//, '').replace(/\/$/, '');
+      return `https://${normalizedDomain}`;
+    }
+
+    const configuredEditorUrl = this.configService.get<string>('N8N_EDITOR_URL');
+    if (configuredEditorUrl) {
+      return configuredEditorUrl.replace(/\/$/, '');
+    }
+
+    return 'http://localhost:5679';
   }
 }

@@ -50,7 +50,7 @@ python-json-logger==2.0.7
 shap>=0.44.0,<0.46
 
 # Vector DB
-chromadb==0.4.18
+pinecone>=5.4.0
 
 # Chunking
 langchain-text-splitters>=0.0.1

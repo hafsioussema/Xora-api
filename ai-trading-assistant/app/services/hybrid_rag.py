@@ -1,8 +1,5 @@
 from __future__ import annotations
 
-import asyncio
-import time
-import uuid
 from datetime import datetime, timezone
 from math import exp
 from typing import Any
@@ -11,19 +8,17 @@ import structlog
 
 from app.config import settings
 from app.services.rag_reranker import RAGRerankerService
-from app.services.shadow_read_metrics import ShadowReadMetric, ShadowReadMetrics
 
 logger = structlog.get_logger(__name__)
 
 
 class HybridRAGService:
     def __init__(self, vector_store, embedding_service, db, pinecone_service=None, shadow_metrics=None):
-        self.vector_store = vector_store  # Chroma
+        self.vector_store = vector_store
         self.embedding_service = embedding_service
         self.db = db
         self.reranker = RAGRerankerService()
-        self.pinecone_service = pinecone_service  # Optional Pinecone service
-        self.shadow_metrics = shadow_metrics or ShadowReadMetrics()  # Metrics collector
+        _ = pinecone_service, shadow_metrics
 
     @staticmethod
     def _parse_dt(value: Any) -> datetime | None:
@@ -39,8 +34,8 @@ class HybridRAGService:
 
     @classmethod
     def _is_expired(cls, metadata: dict[str, Any] | None) -> bool:
-        exp = cls._parse_dt((metadata or {}).get("expires_at"))
-        return bool(exp and exp <= datetime.now(timezone.utc))
+        exp_dt = cls._parse_dt((metadata or {}).get("expires_at"))
+        return bool(exp_dt and exp_dt <= datetime.now(timezone.utc))
 
     async def retrieve_hybrid(
         self,
@@ -49,151 +44,9 @@ class HybridRAGService:
         top_k: int = 5,
         filters: dict[str, Any] | None = None,
     ) -> list[dict[str, Any]]:
-        """
-        Retrieve documents using hybrid (vector + keyword + freshness) scoring.
-        
-        Supports canary rollout:
-        - Primary backend: Chroma (always) or Pinecone (if rag_pinecone_primary_ratio > 0)
-        - Shadow read: Optional parallel read from Pinecone for metrics collection
-        - Feature flags: rag_pinecone_retrieval_enabled, rag_pinecone_primary_ratio, rag_pinecone_shadow_read_enabled
-        """
-        query_id = str(uuid.uuid4())
+        """Retrieve documents using hybrid (vector + keyword + freshness) scoring."""
         query_vector = await self.embedding_service.embed_text(query)
-        
-        # Decide which backend to use for primary retrieval
-        use_pinecone_primary = await self._should_use_pinecone(query)
-        
-        # Primary retrieval (Chroma)
-        chroma_results = None
-        chroma_latency_ms = 0.0
-        chroma_error = None
-        
-        if not use_pinecone_primary:
-            chroma_start = time.time()
-            try:
-                chroma_results = await self._retrieve_from_chroma(
-                    query,
-                    query_vector,
-                    collection,
-                    top_k,
-                    filters,
-                )
-                chroma_latency_ms = (time.time() - chroma_start) * 1000
-            except Exception as e:
-                chroma_latency_ms = (time.time() - chroma_start) * 1000
-                chroma_error = str(e)
-                logger.error("hybrid_rag_chroma_primary_failed", error=chroma_error, query_id=query_id)
-        
-        # Primary retrieval (Pinecone) if canary is active
-        pinecone_results = None
-        pinecone_latency_ms = 0.0
-        pinecone_error = None
-        
-        if use_pinecone_primary and self.pinecone_service:
-            pinecone_start = time.time()
-            try:
-                pinecone_results = await self._retrieve_from_pinecone(
-                    query_vector,
-                    collection,
-                    top_k,
-                    filters,
-                )
-                pinecone_latency_ms = (time.time() - pinecone_start) * 1000
-            except Exception as e:
-                pinecone_latency_ms = (time.time() - pinecone_start) * 1000
-                pinecone_error = str(e)
-                logger.warning("hybrid_rag_pinecone_primary_failed", error=pinecone_error, query_id=query_id)
-                # Fallback to Chroma
-                chroma_start = time.time()
-                try:
-                    chroma_results = await self._retrieve_from_chroma(
-                        query,
-                        query_vector,
-                        collection,
-                        top_k,
-                        filters,
-                    )
-                    chroma_latency_ms = (time.time() - chroma_start) * 1000
-                except Exception as e:
-                    chroma_error = str(e)
-                    logger.error("hybrid_rag_fallback_chroma_failed", error=chroma_error, query_id=query_id)
-        
-        # Determine which result to return
-        primary_result = pinecone_results if use_pinecone_primary and pinecone_results else chroma_results
-        
-        if not primary_result:
-            logger.warning("hybrid_rag_no_results", query_id=query_id, use_pinecone=use_pinecone_primary)
-            return []
-        
-        # Shadow-read: parallel read from non-primary backend for metrics
-        shadow_task = None
-        if settings.rag_pinecone_shadow_read_enabled and self.pinecone_service:
-            if use_pinecone_primary:
-                # Shadow-read from Chroma
-                shadow_task = asyncio.create_task(
-                    self._retrieve_from_chroma(query, query_vector, collection, top_k, filters)
-                )
-            else:
-                # Shadow-read from Pinecone
-                shadow_task = asyncio.create_task(
-                    self._retrieve_from_pinecone(query_vector, collection, top_k, filters)
-                )
-        
-        # Wait for shadow-read to complete (non-blocking failure)
-        shadow_result = None
-        if shadow_task:
-            try:
-                shadow_result = await asyncio.wait_for(shadow_task, timeout=5.0)
-            except asyncio.TimeoutError:
-                logger.debug("shadow_read_timeout", query_id=query_id)
-            except Exception as e:
-                logger.debug("shadow_read_failed", error=str(e), query_id=query_id)
-        
-        # Record metrics
-        if shadow_result:
-            await self._record_shadow_metric(
-                query_id,
-                chroma_results,
-                shadow_result,
-                chroma_latency_ms,
-                pinecone_latency_ms if use_pinecone_primary else 0,
-            )
-        
-        logger.info(
-            "hybrid_rag_complete",
-            query_id=query_id,
-            use_pinecone=use_pinecone_primary,
-            returned=len(primary_result),
-            chroma_latency_ms=chroma_latency_ms,
-            pinecone_latency_ms=pinecone_latency_ms,
-        )
-        
-        return primary_result
 
-    async def _should_use_pinecone(self) -> bool:
-        """Decide if Pinecone should be used for this query based on feature flags."""
-        if not settings.rag_pinecone_retrieval_enabled or not self.pinecone_service:
-            return False
-        
-        if settings.rag_pinecone_primary_ratio <= 0:
-            return False
-        
-        if settings.rag_pinecone_primary_ratio >= 100:
-            return True
-        
-        # Random canary rollout based on percentage
-        import random
-        return random.random() * 100 < settings.rag_pinecone_primary_ratio
-
-    async def _retrieve_from_chroma(
-        self,
-        query: str,
-        query_vector: list[float],
-        collection: str,
-        top_k: int,
-        filters: dict[str, Any] | None,
-    ) -> list[dict[str, Any]]:
-        """Retrieve from Chroma using existing hybrid logic."""
         vector_raw = await self.vector_store.search(
             collection_name=collection,
             query_vector=query_vector,
@@ -202,108 +55,20 @@ class HybridRAGService:
         )
         vector_results = self._normalize_vector_results(vector_raw, default_type=collection)
         keyword_results = await self._keyword_search(query, collection, top_k * 2, filters=filters)
+
         weights = self._resolve_weights(query)
-        combined = self._combine_scores(
-            vector_results,
-            keyword_results,
-            weights=weights,
-        )
+        combined = self._combine_scores(vector_results, keyword_results, weights=weights)
         ranked = sorted(combined, key=lambda x: x.get("combined_score", 0.0), reverse=True)
+
         rerank_pool = max(top_k, settings.rag_reranker_pool_size)
         rerank_candidates = ranked[:rerank_pool]
         reranked = await self.reranker.rerank(query, rerank_candidates)
         if reranked and any("rerank_score" in item for item in reranked):
             reranked = sorted(reranked, key=lambda x: x.get("rerank_score", 0.0), reverse=True)
-        return reranked[:top_k] if reranked else ranked[:top_k]
 
-    async def _retrieve_from_pinecone(
-        self,
-        query_vector: list[float],
-        collection: str,
-        top_k: int,
-        filters: dict[str, Any] | None,
-    ) -> list[dict[str, Any]]:
-        """Retrieve from Pinecone using vector similarity only."""
-        if not self.pinecone_service:
-            return []
-        
-        try:
-            # Convert metadata filters to Pinecone format
-            pinecone_filter = None
-            if filters:
-                pinecone_filter = {}
-                if filters.get("symbol"):
-                    pinecone_filter["symbol"] = str(filters["symbol"]).upper()
-                if filters.get("timeframe"):
-                    pinecone_filter["timeframe"] = str(filters["timeframe"])
-                if filters.get("source"):
-                    pinecone_filter["source"] = str(filters["source"])
-            
-            # Query Pinecone
-            matches = await self.pinecone_service.query(
-                vector=query_vector,
-                top_k=top_k,
-                filter_metadata=pinecone_filter,
-            )
-            
-            # Normalize to Chroma format
-            results = []
-            for match in matches:
-                metadata = match.get("metadata", {})
-                if self._is_expired(metadata):
-                    continue
-                results.append({
-                    "id": match.get("id"),
-                    "content": metadata.get("content", ""),
-                    "metadata": metadata,
-                    "timestamp": metadata.get("timestamp"),
-                    "type": metadata.get("type", collection),
-                    "similarity_score": match.get("score", 0.0),
-                })
-            
-            return results
-            
-        except Exception as e:
-            logger.error("pinecone_retrieval_failed", error=str(e))
-            return []
-
-    async def _record_shadow_metric(
-        self,
-        query_id: str,
-        chroma_result: list[dict[str, Any]],
-        shadow_result: list[dict[str, Any]],
-        chroma_latency_ms: float,
-        pinecone_latency_ms: float,
-    ) -> None:
-        """Compute and record shadow-read metrics."""
-        try:
-            # Top-k overlap
-            chroma_ids = {item.get("id") for item in chroma_result[:5]}
-            shadow_ids = {item.get("id") for item in shadow_result[:5]}
-            overlap = len(chroma_ids & shadow_ids) if chroma_ids and shadow_ids else 0
-            
-            # MRR (Mean Reciprocal Rank) delta
-            mrr_chroma = self._compute_mrr(chroma_result)
-            mrr_shadow = self._compute_mrr(shadow_result)
-            mrr_delta = mrr_chroma - mrr_shadow if mrr_chroma and mrr_shadow else 0
-            
-            metric = ShadowReadMetric(
-                query_id=query_id,
-                query_timestamp=time.time(),
-                chroma_latency_ms=chroma_latency_ms,
-                pinecone_latency_ms=pinecone_latency_ms,
-                chroma_doc_count=len(chroma_result),
-                pinecone_doc_count=len(shadow_result),
-                top_k_overlap_count=overlap,
-                chroma_top_doc_ids=[item.get("id") for item in chroma_result[:1]],
-                pinecone_top_doc_ids=[item.get("id") for item in shadow_result[:1]],
-                mrr_delta=mrr_delta,
-            )
-            
-            self.shadow_metrics.record(metric)
-            
-        except Exception as e:
-            logger.debug("shadow_metric_recording_failed", error=str(e))
+        output = reranked[:top_k] if reranked else ranked[:top_k]
+        logger.info("hybrid_rag_complete", collection=collection, returned=len(output))
+        return output
 
     async def _keyword_search(
         self,
@@ -421,7 +186,6 @@ class HybridRAGService:
             parsed_ts = self._parse_dt(ts)
             if parsed_ts is not None:
                 age_hours = max((now - parsed_ts).total_seconds() / 3600.0, 0.0)
-                # Exponential decay gives a smoother recency signal than hard buckets.
                 freshness = max(0.1, exp(-age_hours / 72.0))
             doc["freshness_score"] = freshness
             doc["combined_score"] = (
@@ -476,16 +240,3 @@ class HybridRAGService:
             out.append({"timestamp": date_filter})
 
         return out
-
-    @staticmethod
-    def _compute_mrr(results: list[dict[str, Any]]) -> float:
-        """
-        Compute Mean Reciprocal Rank (MRR) for a result set.
-        Assumes results are already ranked by relevance.
-        MRR = 1 / (rank of first relevant result)
-        Defaults to 0 if no results.
-        """
-        if not results:
-            return 0.0
-        # Rank starts at 1
-        return 1.0 / 1.0 if results else 0.0

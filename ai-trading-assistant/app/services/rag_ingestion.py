@@ -1,7 +1,6 @@
 """
 RAG ingestion service.
-Moves selected MongoDB documents into ChromaDB with embeddings.
-Supports dual-write to Chroma + Pinecone for P3 migration.
+Moves selected MongoDB documents into the configured vector store with embeddings.
 """
 from __future__ import annotations
 
@@ -25,12 +24,10 @@ class RAGIngestionService:
         db: AsyncIOMotorDatabase,
         vector_store: VectorStoreService,
         embedding_service: EmbeddingService,
-        dual_write_adapter: Any = None,  # Optional DualWriteVectorAdapter for P3
     ):
         self.db = db
         self.vector_store = vector_store
         self.embedding_service = embedding_service
-        self.dual_write_adapter = dual_write_adapter
         self.chunk_size = max(50, int(settings.rag_chunk_size_tokens))
         self.chunk_overlap = max(0, int(settings.rag_chunk_overlap_tokens))
         if self.chunk_overlap >= self.chunk_size:
@@ -66,49 +63,13 @@ class RAGIngestionService:
     def _build_expiry_iso(self) -> str:
         return (datetime.now(timezone.utc) + timedelta(days=self.retention_days)).isoformat()
 
-    async def _add_documents_with_dual_write(self, collection_name: str, docs: list[dict[str, Any]]) -> int:
-        """
-        Add documents to vector store(s) using dual-write if available.
-        
-        Strategy:
-        - If dual_write_adapter is available and P3 is enabled: write to both Chroma + Pinecone
-        - Otherwise: write to Chroma only
-        
-        Args:
-            collection_name: Collection name
-            docs: List of documents in Chroma format
-            
-        Returns:
-            Number of documents ingested
-        """
-        if self.dual_write_adapter and settings.rag_pinecone_retrieval_enabled:
-            # Dual-write to both backends
-            success, stats = await self.dual_write_adapter.add_documents(
-                collection_name,
-                docs,
-                write_to_pinecone=True,
-            )
-            if success:
-                count = stats.get("chroma_count", len(docs))
-                logger.info(
-                    "rag_ingestion_dual_write",
-                    collection=collection_name,
-                    chroma_count=stats.get("chroma_count", 0),
-                    pinecone_count=stats.get("pinecone_count", 0),
-                    error_chroma=stats.get("chroma_error"),
-                    error_pinecone=stats.get("pinecone_error"),
-                )
-                return count
-            else:
-                logger.error("rag_ingestion_dual_write_failed", collection=collection_name)
-                return 0
-        else:
-            # Chroma only
-            await self.vector_store.add_documents(collection_name, docs)
-            return len(docs)
+    async def _add_documents(self, collection_name: str, docs: list[dict[str, Any]]) -> int:
+        """Add documents to vector store and return inserted count."""
+        await self.vector_store.add_documents(collection_name, docs)
+        return len(docs)
 
     async def ingest_predictions(self, limit: int = 1000) -> int:
-        """Fetch predictions from MongoDB, embed, store in ChromaDB."""
+        """Fetch predictions from MongoDB, embed, and store in vector DB."""
         cursor = self.db.predictions.find().sort("timestamp", -1).limit(limit)
         predictions = await cursor.to_list(length=limit)
 
@@ -143,7 +104,7 @@ class RAGIngestionService:
                     }
                 )
 
-        count = await self._add_documents_with_dual_write("predictions", docs)
+        count = await self._add_documents("predictions", docs)
         logger.info("rag_ingestion", collection="predictions", ingested=count, limit=limit)
         return count
 
@@ -180,7 +141,7 @@ class RAGIngestionService:
                     }
                 )
 
-        count = await self._add_documents_with_dual_write("explanations", docs)
+        count = await self._add_documents("explanations", docs)
         logger.info("rag_ingestion", collection="explanations", ingested=count, limit=limit)
         return count
 
@@ -219,13 +180,13 @@ class RAGIngestionService:
                     }
                 )
 
-        count = await self._add_documents_with_dual_write("alerts", docs)
+        count = await self._add_documents("alerts", docs)
         logger.info("rag_ingestion", collection="alerts", ingested=count, limit=limit)
         return count
 
 
     async def ingest_historical_patterns(self, limit: int = 1000) -> int:
-        """Ingest risk signals as historical patterns into ChromaDB."""
+        """Ingest risk signals as historical patterns into vector DB."""
         cursor = self.db.risk_signals.find().sort("timestamp", -1).limit(limit)
         records = await cursor.to_list(length=limit)
 
@@ -262,7 +223,7 @@ class RAGIngestionService:
                     }
                 )
 
-        count = await self._add_documents_with_dual_write("historical_patterns", docs)
+        count = await self._add_documents("historical_patterns", docs)
         logger.info("rag_ingestion", collection="historical_patterns", ingested=count, limit=limit)
         return count
 
@@ -315,7 +276,7 @@ class RAGIngestionService:
                     }
                 )
 
-        count = await self._add_documents_with_dual_write("market_data", docs)
+        count = await self._add_documents("market_data", docs)
         logger.info("rag_ingestion", collection="market_data", ingested=count, limit=limit)
         return count
 
@@ -324,7 +285,7 @@ class RAGIngestionService:
         limit_per_collection: int = 1000,
         reset_collections: bool = False,
     ) -> dict[str, int]:
-        """Ingest all document types into ChromaDB."""
+        """Ingest all document types into vector DB."""
         if reset_collections:
             await self.vector_store.reset_collection("predictions")
             await self.vector_store.reset_collection("explanations")

@@ -36,6 +36,7 @@ export class EditorSessionService {
     userAgent?: string,
   ): Promise<{ sessionToken: string; expiresAt: Date }> {
     const sessionToken = this.generateSessionToken(userId, workflowIds);
+    const n8nAuthCookie = await this.getN8nAuthCookie();
 
     // Session expires in 24 hours
     const expiresAt = new Date();
@@ -49,6 +50,7 @@ export class EditorSessionService {
       isRevoked: false,
       ipAddress,
       userAgent,
+      n8nAuthCookie: n8nAuthCookie || undefined,
     });
 
     this.logger.log(`Editor session created for user ${userId} (${workflowIds.length} workflows)`);
@@ -63,7 +65,7 @@ export class EditorSessionService {
    */
   async validateSession(
     sessionToken: string,
-  ): Promise<{ userId: string; allowedWorkflowIds: string[] } | null> {
+  ): Promise<{ userId: string; allowedWorkflowIds: string[]; n8nAuthCookie?: string } | null> {
     try {
       // 1. Verify JWT signature
       const secret = this.configService.get<string>('JWT_SECRET');
@@ -89,6 +91,7 @@ export class EditorSessionService {
       return {
         userId: session.userId,
         allowedWorkflowIds: session.allowedWorkflowIds,
+        n8nAuthCookie: session.n8nAuthCookie,
       };
     } catch (error: unknown) {
       const message = error instanceof Error ? error.message : 'Unknown error';
@@ -187,6 +190,14 @@ export class EditorSessionService {
       this.logger.error(`Failed to fetch n8n cookie: ${error.message}`);
       return null;
     }
+  }
+
+  async persistN8nAuthCookieForSession(sessionToken: string, n8nAuthCookie: string): Promise<void> {
+    if (!sessionToken || !n8nAuthCookie) return;
+    await this.sessionModel.updateOne(
+      { sessionToken },
+      { $set: { n8nAuthCookie } },
+    );
   }
 
   /**

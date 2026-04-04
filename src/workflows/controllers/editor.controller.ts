@@ -237,7 +237,15 @@ export class EditorController {
         }
         // If the requested workflow ID is not in the allowed list, deny access
         if (!session.allowedWorkflowIds.includes(requestedId)) {
-          this.logger.warn(`User ${session.userId} attempted to access unauthorized workflow ${requestedId}`);
+          this.logger.warn(`User ${session.userId} attempted to access unauthorized workflow ${requestedId}; redirecting to ${primaryWorkflowId}`);
+          if (primaryWorkflowId) {
+            res.setHeader('X-Pc-Redirect-Workflow', primaryWorkflowId);
+            return {
+              valid: true,
+              userId: session.userId,
+              allowedWorkflowIds: session.allowedWorkflowIds,
+            };
+          }
           res.status(403);
           return { valid: false, error: 'Access denied to this workflow' };
         }

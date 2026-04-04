@@ -1,6 +1,70 @@
-version: '3.8'
-
 services:
+  n8n:
+    image: n8nio/n8n:latest
+    ports:
+      - "5678:5678"
+    environment:
+      - N8N_HOST=localhost
+      - N8N_PORT=5678
+      - N8N_PROTOCOL=http
+      - N8N_URL=http://localhost:5679
+      - NODE_ENV=production
+      - WEBHOOK_URL=${WEBHOOK_URL}
+      - GENERIC_TIMEZONE=Europe/Paris
+      - N8N_TRUST_PROXY=true
+      - NODE_FUNCTION_ALLOW_BUILTIN=*
+      - NODE_FUNCTION_ALLOW_EXTERNAL=*
+      - N8N_SECURE_COOKIE=true
+      - N8N_SAMESITE_COOKIE=none
+      - N8N_DISABLE_UI=false
+      - EXECUTIONS_DATA_MAX_AGE=87600
+      - EXECUTIONS_DATA_PRUNE_MAX_COUNT=0
+    volumes:
+      - n8n_data:/home/node/.n8n
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://localhost:5678/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+    dns:
+      - 8.8.8.8
+      - 8.8.4.4
+    networks:
+      - n8n_network
+
+  ngrok:
+    image: ngrok/ngrok:latest
+    command: http --url=https://${NGROK_DOMAIN} nginx-n8n:5679
+    environment:
+      - NGROK_AUTHTOKEN=${NGROK_AUTHTOKEN}
+    ports:
+      - "4040:4040"
+    restart: unless-stopped
+    depends_on:
+      nginx-n8n:
+        condition: service_started
+    networks:
+      - n8n_network
+
+  nginx-n8n:
+    image: nginx:alpine
+    ports:
+      - "5679:5679"
+    volumes:
+      - ./nginx-n8n.conf:/etc/nginx/conf.d/default.conf
+    restart: unless-stopped
+    depends_on:
+      n8n:
+        condition: service_healthy
+      promptchain-api:
+        condition: service_healthy
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    networks:
+      - n8n_network
+
   promptchain-api:
     build:
       context: .
@@ -10,7 +74,12 @@ services:
     environment:
       - NODE_ENV=development
       - PORT=3001
-      # Note: Mettre les vraies URI dans ton .env
+      - NODE_OPTIONS=--max-old-space-size=4096
+      - REDIS_HOST=redis
+      - OLLAMA_API_URL=http://ollama:11434
+      - MONGODB_URI=mongodb://host.docker.internal:27017/promptchain
+      - N8N_URL=http://n8n:5678/api/v1
+      - NEXT_PUBLIC_N8N_URL=http://n8n:5678
     env_file:
       - .env
     volumes:
@@ -24,6 +93,12 @@ services:
     depends_on:
       - redis
       - ollama
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://localhost:3001/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
 
   redis:
     image: redis:7-alpine
@@ -44,7 +119,32 @@ services:
     networks:
       - n8n_network
 
+  ai-trading-assistant:
+    build:
+      context: ./ai-trading-assistant
+      dockerfile: Dockerfile
+    ports:
+      - "8001:8001"
+    volumes:
+      - ./ai-trading-assistant:/app
+    environment:
+      - MONGODB_URI=mongodb://host.docker.internal:27017/promptchain
+      - REDIS_URL=redis://redis:6379/0
+      - OLLAMA_BASE_URL=http://ollama:11434
+      - AUTH_VALIDATE_URL=http://promptchain-api:3001/api/users/me
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    depends_on:
+      redis:
+        condition: service_healthy
+      ollama:
+        condition: service_started
+    restart: unless-stopped
+    networks:
+      - n8n_network
+
 volumes:
+  n8n_data:
   redis_data:
   ollama_data:
 

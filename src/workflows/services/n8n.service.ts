@@ -403,9 +403,14 @@ export class N8nService {
     /**
      * Deploys a workflow to the n8n instance and activates it.
      * @param workflowJson The complete n8n workflow JSON
+     * @param stripCredentials If true, remove node credentials before deploy (for restore/migration only)
      * @returns Object with the n8n workflow ID and active status
      */
-    async deployWorkflow(workflowJson: Record<string, any>, autoActivate = true): Promise<{ id: string; active: boolean }> {
+    async deployWorkflow(
+        workflowJson: Record<string, any>,
+        autoActivate = true,
+        stripCredentials = false,
+    ): Promise<{ id: string; active: boolean }> {
         if (!this.n8nApiKey) {
             this.logger.warn('N8N_API_KEY not set — skipping deployment');
             return { id: 'mock-n8n-id', active: false };
@@ -426,9 +431,9 @@ export class N8nService {
                 }
             }
 
-            // Strip stale credential IDs from restored JSON.
+            // Strip stale credential IDs from restored JSON when explicitly requested.
             // Those IDs are instance-specific and often invalid after n8n data reset.
-            if (Array.isArray(workflowPayload.nodes)) {
+            if (stripCredentials && Array.isArray(workflowPayload.nodes)) {
                 workflowPayload.nodes = workflowPayload.nodes.map((node: any) => {
                     if (node && typeof node === 'object' && 'credentials' in node) {
                         const { credentials, ...rest } = node;

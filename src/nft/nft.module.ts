@@ -1,12 +1,11 @@
 import { Module } from '@nestjs/common';
 import { MongooseModule } from '@nestjs/mongoose';
 import { ConfigModule } from '@nestjs/config';
+import { BullModule } from '@nestjs/bullmq';
 import { NFTController } from './nft.controller';
 import { NFTService } from './nft.service';
 import { NFT, NFTSchema } from './schemas/nft.schema';
 import { User, UserSchema } from '../users/schemas/user.schema';
-import { BullModule } from '@nestjs/bullmq';
-import { NFTProcessor } from './nft.processor';
 
 @Module({
   imports: [
@@ -20,7 +19,7 @@ import { NFTProcessor } from './nft.processor';
     }),
   ],
   controllers: [NFTController],
-  providers: [NFTService, NFTProcessor],
+  providers: [NFTService],
   exports: [NFTService],
 })
 export class NFTModule { }

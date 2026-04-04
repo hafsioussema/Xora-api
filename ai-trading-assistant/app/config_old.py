@@ -330,7 +330,7 @@ class Settings(BaseSettings):
     )
     rag_pinecone_retrieval_enabled: bool = Field(
         default=True,
-        description="Enable Pinecone as retrieval backend (false=Chroma only)",
+        description="Enable Pinecone as retrieval backend",
     )
     rag_pinecone_primary_ratio: int = Field(
         default=100,
@@ -338,7 +338,7 @@ class Settings(BaseSettings):
     )
     rag_pinecone_shadow_read_enabled: bool = Field(
         default=True,
-        description="Enable shadow-read metrics collection (Pinecone reads alongside Chroma)",
+        description="Enable shadow-read metrics collection",
     )
     rag_pinecone_shadow_read_ratio: int = Field(
         default=100,

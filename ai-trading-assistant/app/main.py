@@ -52,12 +52,12 @@ logger = logging.getLogger(__name__)
 async def lifespan(application: FastAPI):
     """Manage app startup and shutdown resources."""
     logger.info("Starting AI Trading Assistant API")
-        # Initialize distributed tracing (OpenTelemetry)
-        try:
-            initialize_tracing()
-            logger.info("✅ Distributed tracing initialized")
-        except Exception as exc:
-            logger.warning("OpenTelemetry initialization failed (non-fatal): %s", exc)
+    # Initialize distributed tracing (OpenTelemetry)
+    try:
+        initialize_tracing()
+        logger.info("✅ Distributed tracing initialized")
+    except Exception as exc:
+        logger.warning("OpenTelemetry initialization failed (non-fatal): %s", exc)
     
     
     # P0.5: Production security validation

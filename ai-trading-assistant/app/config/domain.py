@@ -13,6 +13,25 @@ class DecisionEngineConfig(BaseModel):
     recalibration_stale_hours: int = Field(default=6, ge=1, le=168)
     recalibration_min_closed_samples: int = Field(default=8, ge=1, le=2000)
     recalibration_min_group_samples: int = Field(default=8, ge=1, le=2000)
+    feedback_profile_lookback_days: int = Field(default=30, ge=1, le=365)
+    feedback_profile_stale_hours: int = Field(default=2, ge=1, le=168)
+    feedback_min_closed_samples: int = Field(default=6, ge=1, le=2000)
+    feedback_calibration_penalty_coeff: float = Field(default=0.35, ge=0.0, le=2.0)
+    feedback_action_win_rate_coeff: float = Field(default=0.20, ge=0.0, le=2.0)
+    feedback_threshold_wr_coeff: float = Field(default=0.10, ge=0.0, le=2.0)
+    feedback_threshold_calibration_coeff: float = Field(default=0.10, ge=0.0, le=2.0)
+    feedback_max_confidence_delta: float = Field(default=0.15, ge=0.0, le=0.5)
+    memory_rag_enabled: bool = Field(default=True)
+    memory_rag_lookback_days: int = Field(default=90, ge=1, le=3650)
+    memory_rag_min_samples: int = Field(default=6, ge=1, le=5000)
+    memory_rag_min_win_rate_for_trade: float = Field(default=0.42, ge=0.0, le=1.0)
+    memory_rag_confidence_coeff: float = Field(default=0.30, ge=0.0, le=2.0)
+    memory_rag_size_coeff: float = Field(default=0.80, ge=0.0, le=3.0)
+    memory_rag_max_confidence_delta: float = Field(default=0.12, ge=0.0, le=0.5)
+    memory_rag_size_multiplier_min: float = Field(default=0.50, ge=0.0, le=3.0)
+    memory_rag_size_multiplier_max: float = Field(default=1.50, ge=0.0, le=5.0)
+    memory_rag_similarity_threshold: float = Field(default=0.25, ge=0.0, le=1.0)
+    memory_rag_examples_limit: int = Field(default=5, ge=1, le=50)
 
     formula_base_prediction_weight: float = Field(default=0.75, ge=0.0, le=1.0)
     formula_win_rate_center: float = Field(default=0.50, ge=0.0, le=1.0)
@@ -69,6 +88,8 @@ class DecisionEngineConfig(BaseModel):
             raise ValueError("formula_size_min must be <= formula_size_max")
         if self.per_action_multiplier_min > self.per_action_multiplier_max:
             raise ValueError("per_action_multiplier_min must be <= per_action_multiplier_max")
+        if self.memory_rag_size_multiplier_min > self.memory_rag_size_multiplier_max:
+            raise ValueError("memory_rag_size_multiplier_min must be <= memory_rag_size_multiplier_max")
         if self.calibration_bins_min > self.calibration_bins_max:
             raise ValueError("calibration_bins_min must be <= calibration_bins_max")
         if self.drift_min_split_days > self.drift_min_total_days:

@@ -160,7 +160,7 @@ class Settings(BaseSettings):
     )
     rag_pinecone_retrieval_enabled: bool = Field(
         default=True,
-        description="Enable Pinecone as retrieval backend (false=Chroma only)",
+        description="Enable Pinecone as retrieval backend",
     )
     rag_pinecone_primary_ratio: int = Field(
         default=100,
@@ -168,7 +168,7 @@ class Settings(BaseSettings):
     )
     rag_pinecone_shadow_read_enabled: bool = Field(
         default=True,
-        description="Enable shadow-read metrics collection (Pinecone reads alongside Chroma)",
+        description="Enable shadow-read metrics collection",
     )
     rag_pinecone_shadow_read_ratio: int = Field(
         default=100,
@@ -244,6 +244,25 @@ class Settings(BaseSettings):
     decision_engine_recalibration_stale_hours: int = Field(default=6, ge=1, le=168)
     decision_engine_recalibration_min_closed_samples: int = Field(default=8, ge=1, le=2000)
     decision_engine_recalibration_min_group_samples: int = Field(default=8, ge=1, le=2000)
+    decision_engine_feedback_profile_lookback_days: int = Field(default=30, ge=1, le=365)
+    decision_engine_feedback_profile_stale_hours: int = Field(default=2, ge=1, le=168)
+    decision_engine_feedback_min_closed_samples: int = Field(default=6, ge=1, le=2000)
+    decision_engine_feedback_calibration_penalty_coeff: float = Field(default=0.35, ge=0.0, le=2.0)
+    decision_engine_feedback_action_win_rate_coeff: float = Field(default=0.20, ge=0.0, le=2.0)
+    decision_engine_feedback_threshold_wr_coeff: float = Field(default=0.10, ge=0.0, le=2.0)
+    decision_engine_feedback_threshold_calibration_coeff: float = Field(default=0.10, ge=0.0, le=2.0)
+    decision_engine_feedback_max_confidence_delta: float = Field(default=0.15, ge=0.0, le=0.5)
+    decision_engine_memory_rag_enabled: bool = Field(default=True)
+    decision_engine_memory_rag_lookback_days: int = Field(default=90, ge=1, le=3650)
+    decision_engine_memory_rag_min_samples: int = Field(default=6, ge=1, le=5000)
+    decision_engine_memory_rag_min_win_rate_for_trade: float = Field(default=0.42, ge=0.0, le=1.0)
+    decision_engine_memory_rag_confidence_coeff: float = Field(default=0.30, ge=0.0, le=2.0)
+    decision_engine_memory_rag_size_coeff: float = Field(default=0.80, ge=0.0, le=3.0)
+    decision_engine_memory_rag_max_confidence_delta: float = Field(default=0.12, ge=0.0, le=0.5)
+    decision_engine_memory_rag_size_multiplier_min: float = Field(default=0.50, ge=0.0, le=3.0)
+    decision_engine_memory_rag_size_multiplier_max: float = Field(default=1.50, ge=0.0, le=5.0)
+    decision_engine_memory_rag_similarity_threshold: float = Field(default=0.25, ge=0.0, le=1.0)
+    decision_engine_memory_rag_examples_limit: int = Field(default=5, ge=1, le=50)
 
     decision_engine_formula_base_prediction_weight: float = Field(default=0.75, ge=0.0, le=1.0)
     decision_engine_formula_win_rate_center: float = Field(default=0.50, ge=0.0, le=1.0)
@@ -466,6 +485,25 @@ class Settings(BaseSettings):
             recalibration_stale_hours=self.decision_engine_recalibration_stale_hours,
             recalibration_min_closed_samples=self.decision_engine_recalibration_min_closed_samples,
             recalibration_min_group_samples=self.decision_engine_recalibration_min_group_samples,
+            feedback_profile_lookback_days=self.decision_engine_feedback_profile_lookback_days,
+            feedback_profile_stale_hours=self.decision_engine_feedback_profile_stale_hours,
+            feedback_min_closed_samples=self.decision_engine_feedback_min_closed_samples,
+            feedback_calibration_penalty_coeff=self.decision_engine_feedback_calibration_penalty_coeff,
+            feedback_action_win_rate_coeff=self.decision_engine_feedback_action_win_rate_coeff,
+            feedback_threshold_wr_coeff=self.decision_engine_feedback_threshold_wr_coeff,
+            feedback_threshold_calibration_coeff=self.decision_engine_feedback_threshold_calibration_coeff,
+            feedback_max_confidence_delta=self.decision_engine_feedback_max_confidence_delta,
+            memory_rag_enabled=self.decision_engine_memory_rag_enabled,
+            memory_rag_lookback_days=self.decision_engine_memory_rag_lookback_days,
+            memory_rag_min_samples=self.decision_engine_memory_rag_min_samples,
+            memory_rag_min_win_rate_for_trade=self.decision_engine_memory_rag_min_win_rate_for_trade,
+            memory_rag_confidence_coeff=self.decision_engine_memory_rag_confidence_coeff,
+            memory_rag_size_coeff=self.decision_engine_memory_rag_size_coeff,
+            memory_rag_max_confidence_delta=self.decision_engine_memory_rag_max_confidence_delta,
+            memory_rag_size_multiplier_min=self.decision_engine_memory_rag_size_multiplier_min,
+            memory_rag_size_multiplier_max=self.decision_engine_memory_rag_size_multiplier_max,
+            memory_rag_similarity_threshold=self.decision_engine_memory_rag_similarity_threshold,
+            memory_rag_examples_limit=self.decision_engine_memory_rag_examples_limit,
             formula_base_prediction_weight=self.decision_engine_formula_base_prediction_weight,
             formula_win_rate_center=self.decision_engine_formula_win_rate_center,
             formula_prediction_gap_coeff=self.decision_engine_formula_prediction_gap_coeff,

@@ -24,6 +24,7 @@ from app.services.risk_management import RiskManagementService
 from app.services.shap_explainer import compute_shap_importance
 from app.services.ml.inference import load_model
 from app.services.indicator_predictor import IndicatorPredictor
+from app.services.multi_signal_consensus import MultiSignalConsensusService
 
 logger = logging.getLogger(__name__)
 
@@ -99,6 +100,7 @@ class PredictionOrchestrator:
         self.features_repo = FeaturesRepository(db)
         self.predictions_repo = PredictionsRepository(db)
         self.indicator_predictor = IndicatorPredictor(db)
+        self.consensus_service = MultiSignalConsensusService(db)
         self.tracer = get_tracer()
         self.error_metrics = {"retriable": 0, "fatal": 0}
 
@@ -125,92 +127,54 @@ class PredictionOrchestrator:
         try:
             logger.info("🤖 PredictionOrchestrator: predicting for %s (%s)", symbol, timeframe)
 
-            # Try ML Engine first (will return no_features/no_model when unavailable)
+            # Always attempt both ML and technical, then aggregate with trend + volume/momentum consensus.
             ml_result = await self.ml_engine.predict(symbol, timeframe, model_type)
+            indicator_result = await self.indicator_predictor.predict(symbol, timeframe)
 
-            indicator_result: dict | None = None
-            if ml_result.get("status") != "predicted":
-                logger.info(
-                    "  ℹ️  ML not available (%s), trying indicator fallback",
-                    ml_result.get("message", ml_result.get("status", "no model")),
-                )
-                indicator_result = await self.indicator_predictor.predict(symbol, timeframe)
-                if indicator_result.get("status") == "predicted":
-                    logger.info(
-                        "  ✅ Indicator Prediction: %s (conf=%.0f%%)",
-                        indicator_result["prediction"], indicator_result["confidence"] * 100,
-                    )
-                else:
-                    logger.warning("  ⚠️  Indicator prediction failed: %s", indicator_result.get("message", "unknown"))
-                return indicator_result
-
-            ml_prediction = ml_result.get("prediction", "neutral")
-            ml_conf = float(ml_result.get("confidence", 0.0) or 0.0)
-
-            should_cross_check = (
-                ml_prediction == "neutral"
-                or ml_conf < settings.decision_prediction_cross_check_confidence_threshold
-                or model_type == "ensemble"
+            consensus_result = await self.consensus_service.build_consensus(
+                symbol=symbol,
+                timeframe=timeframe,
+                ml_result=ml_result,
+                technical_result=indicator_result,
             )
 
-            if should_cross_check:
-                indicator_result = await self.indicator_predictor.predict(symbol, timeframe)
+            if consensus_result.get("status") == "predicted":
+                logger.info(
+                    "  ✅ Consensus Prediction: %s (conf=%.0f%%, signals=%s)",
+                    consensus_result.get("prediction", "neutral"),
+                    float(consensus_result.get("confidence", 0.0)) * 100,
+                    (consensus_result.get("consensus") or {}).get("signals_used", 0),
+                )
+                return consensus_result
 
-            if indicator_result and indicator_result.get("status") == "predicted":
-                ind_prediction = indicator_result.get("prediction", "neutral")
-                ind_conf = float(indicator_result.get("confidence", 0.0) or 0.0)
+            # Fallback sequence if consensus cannot be built.
+            if ml_result.get("status") == "predicted":
+                logger.info(
+                    "  ✅ ML fallback prediction: %s (conf=%.0f%%)",
+                    ml_result.get("prediction", "neutral"),
+                    float(ml_result.get("confidence", 0.0)) * 100,
+                )
+                return {**ml_result, "source": "ml_fallback"}
 
-                if (
-                    ml_prediction == "neutral"
-                    and ind_prediction in ("bullish", "bearish")
-                    and ind_conf >= settings.decision_prediction_indicator_override_min_confidence
-                ):
-                    chosen = {
-                        **indicator_result,
-                        "status": "predicted",
-                        "source": "indicator_override",
-                        "ml_prediction": ml_prediction,
-                        "ml_confidence": ml_conf,
-                    }
-                    logger.info(
-                        "  ✅ Override neutral ML with indicator %s (ind=%.0f%%, ml=%.0f%%)",
-                        ind_prediction, ind_conf * 100, ml_conf * 100,
-                    )
-                    return chosen
+            if indicator_result.get("status") == "predicted":
+                logger.info(
+                    "  ✅ Technical fallback prediction: %s (conf=%.0f%%)",
+                    indicator_result.get("prediction", "neutral"),
+                    float(indicator_result.get("confidence", 0.0)) * 100,
+                )
+                return {**indicator_result, "source": "technical_fallback"}
 
-                if ml_prediction in ("bullish", "bearish") and ind_prediction in ("bullish", "bearish"):
-                    if ml_prediction == ind_prediction:
-                        blend_total = settings.decision_prediction_ml_blend_weight + settings.decision_prediction_indicator_blend_weight
-                        ml_weight = settings.decision_prediction_ml_blend_weight / blend_total if blend_total > 0 else 0.5
-                        ind_weight = settings.decision_prediction_indicator_blend_weight / blend_total if blend_total > 0 else 0.5
-                        blended_conf = round(min(0.99, (ml_conf * ml_weight + ind_conf * ind_weight)), 4)
-                        chosen = {
-                            **ml_result,
-                            "confidence": blended_conf,
-                            "source": "ml_confirmed_by_indicators",
-                        }
-                        logger.info(
-                            "  ✅ ML confirmed by indicators: %s (%.0f%%)",
-                            ml_prediction, blended_conf * 100,
-                        )
-                        return chosen
-
-                    if ind_conf - ml_conf >= settings.decision_prediction_conflict_resolution_delta:
-                        chosen = {
-                            **indicator_result,
-                            "status": "predicted",
-                            "source": "indicator_stronger_conflict_resolution",
-                            "ml_prediction": ml_prediction,
-                            "ml_confidence": ml_conf,
-                        }
-                        logger.info(
-                            "  ✅ Conflict resolved to indicators: %s (ind=%.0f%% vs ml=%.0f%%)",
-                            ind_prediction, ind_conf * 100, ml_conf * 100,
-                        )
-                        return chosen
-
-            logger.info("  ✅ ML Prediction: %s (conf=%.0f%%)", ml_prediction, ml_conf * 100)
-            return {**ml_result, "source": "ml"}
+            return {
+                "status": "no_signal",
+                "symbol": symbol,
+                "timeframe": timeframe,
+                "message": "No signal available from ML, technical, or consensus engines",
+                "market_regime": {
+                    "volatility": "unknown",
+                    "trend": "unknown",
+                    "liquidity": "unknown",
+                },
+            }
 
         except Exception as exc:
             event = _emit_error_event(

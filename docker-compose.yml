@@ -1,84 +1,56 @@
+version: '3.8'
+
 services:
-  n8n:
-    image: n8nio/n8n:latest
-    ports:
-      - "5678:5678"
-    environment:
-      - N8N_HOST=localhost
-      - N8N_PORT=5678
-      - N8N_PROTOCOL=http
-      - N8N_URL=http://localhost:5679
-      - NODE_ENV=production
-      - WEBHOOK_URL=${WEBHOOK_URL}
-      - GENERIC_TIMEZONE=Europe/Paris
-      - N8N_TRUST_PROXY=true
-      - NODE_FUNCTION_ALLOW_BUILTIN=*
-      - NODE_FUNCTION_ALLOW_EXTERNAL=*
-      # Allow embedding the editor UI without strict cookie restrictions in HTTP
-      - N8N_SECURE_COOKIE=false
-      - N8N_DISABLE_UI=false
-      # Extended data retention with pruning
-      - EXECUTIONS_DATA_MAX_AGE=87600
-      - EXECUTIONS_DATA_PRUNE_MAX_COUNT=0
-    volumes:
-      - n8n_data:/home/node/.n8n
-    restart: unless-stopped
-    dns:
-      - 8.8.8.8
-      - 8.8.4.4
-    networks:
-      - n8n_network
-
-  ngrok:
-    image: ngrok/ngrok:latest
-    command: http --domain=${NGROK_DOMAIN} n8n:5678
-    environment:
-      - NGROK_AUTHTOKEN=${NGROK_AUTHTOKEN}
-    ports:
-      - "4040:4040"
-    restart: unless-stopped
-    depends_on:
-      - n8n
-
-  nginx-n8n:
-    image: nginx:alpine
-    ports:
-      - "5679:5679"
-    volumes:
-      - ./nginx-n8n.conf:/etc/nginx/conf.d/default.conf
-    restart: unless-stopped
-    depends_on:
-      - n8n
-    # Use host network for simple access to host.docker.internal (NestJS backend on 3001)
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
-    networks:
-      - n8n_network
-
-  ai-trading-assistant:
+  promptchain-api:
     build:
-      context: ./ai-trading-assistant
-      dockerfile: Dockerfile
+      context: .
+      dockerfile: Dockerfile.dev   # On utilise l'image adaptée pour le DEV
     ports:
-      - "8001:8001"
-    volumes:
-      - ./ai-trading-assistant:/app
+      - "3001:3001"
     environment:
+      - NODE_ENV=development
+      - PORT=3001
+      - NODE_OPTIONS=--max-old-space-size=4096
+      - REDIS_HOST=redis
+      - OLLAMA_API_URL=http://ollama:11434
       - MONGODB_URI=mongodb://host.docker.internal:27017/promptchain
-      - REDIS_URL=redis://host.docker.internal:6379/0
-      - OLLAMA_BASE_URL=http://host.docker.internal:11434
-      - AUTH_VALIDATE_URL=http://host.docker.internal:3001/api/users/me
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
-    restart: unless-stopped
+    env_file:
+      - .env
+    volumes:
+      # MAGIE DU DEV : Le dossier de ton ordi est synchronisé *en direct* dans le conteneur !
+      # Modifier un fichier dans VSCode mettra à jour l'API sans rebuild de l'image.
+      - ./:/app
+      # Cache les node_modules isolés dans le conteneur (évite les conflits mac/alpine)
+      - /app/node_modules
+    networks:
+      - n8n_network
+    depends_on:
+      - redis
+      - ollama
+
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+    command: redis-server --appendonly yes
+    volumes:
+      - redis_data:/data
     networks:
       - n8n_network
 
-# ✅ FIX 3: Définir network explicitement
-networks:
-  n8n_network:
-    driver: bridge
+  ollama:
+    image: ollama/ollama:latest
+    ports:
+      - "11434:11434"
+    volumes:
+      - ollama_data:/root/.ollama
+    networks:
+      - n8n_network
 
 volumes:
-  n8n_data:
+  redis_data:
+  ollama_data:
 
+networks:
+  n8n_network:
+    name: n8n_network

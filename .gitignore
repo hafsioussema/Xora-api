@@ -1,5 +1,6 @@
 .env
 .env.local
+.backups/
 node_modules/
 dist/
 package-lock.json
@@ -34,4 +35,4 @@ ai-trading-assistant/debug_output.txt
 ai-trading-assistant/test_binance_direct.py
 ai-trading-assistant/tests/
 *.md
-ai-trading-assistant
+START_LOCAL.sh

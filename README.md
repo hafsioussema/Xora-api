@@ -1,243 +1,68 @@
-# PromptChain API
+# 🐳 Guide de Développement Docker — PromptChain API
 
-Backend pour la plateforme PromptChain (IA + Blockchain)
+Ce guide vous accompagne pour coder efficacement avec Docker en profitant du **Hot-Reloading** (rechargement à chaud).
 
-## Installation
+---
 
-### Prérequis
-- Node.js v18+
-- MongoDB (local ou cloud)
-- npm ou yarn
+## 🚀 Lancement Rapide
 
-### Étapes
-
-1. **Cloner le repository**
+### 1. Démarrer l'infrastructure
+Placez-vous dans le dossier `PromptChain-api/` et lancez :
 ```bash
-git clone https://github.com/hafsioussema/PromptChain-api.git
-cd PromptChain-api
+docker compose up -d
 ```
 
-2. **Installer les dépendances**
+> [!IMPORTANT]
+> **Le flag `--build` :** Si vous modifiez `package.json` (ajout d'une dépendance) ou `docker-compose.yml`, vous DEVEZ forcer la reconstruction :
+> ```bash
+> docker compose up -d --build
+> ```
+
+### 2. Suivre les logs en direct
+Pour voir NestJS compiler votre code et afficher les erreurs :
 ```bash
-npm install
+docker logs -f promptchain-api
 ```
 
-3. **Configurer les variables d'environnement**
+---
+
+## 🛠️ Configuration & Magie du Dev
+
+### ✨ Rechargement à Chaud (Hot-Reload)
+Votre dossier local `src/` est synchronisé en temps réel avec le conteneur. 
+1. Modifiez un fichier `.ts` sur votre Mac.
+2. NestJS détecte le changement et redémarre instantanément **à l'intérieur** de Docker.
+
+### 🧠 Gestion de la Mémoire (RAM)
+Le projet étant conséquent, nous avons alloué **4 Go de RAM** au processus Node.js via la variable `NODE_OPTIONS=--max-old-space-size=4096` dans le `docker-compose.yml`. Cela évite les crashs intempestifs lors de la compilation "watch".
+
+### 🌐 Réseau & Connectivité
+Pour que l'API dockerisée puisse communiquer avec vos services :
+- **MongoDB :** Puisqu'il tourne sur votre Mac (localhost), Docker y accède via `host.docker.internal:27017`.
+- **Redis & Ollama :** Ces services tournent dans Docker ; on les contacte directement par leur nom de service (`redis` et `ollama`).
+
+---
+
+## 🆘 Résolution des Problèmes
+
+### ❌ Erreur `sh: nest: not found`
+Cela arrive si le volume des dépendances est désynchronisé.
+**Solution :**
 ```bash
-cp .env.example .env
+docker compose down -v
+docker compose up -d --build
 ```
 
-Éditer le fichier `.env` et ajouter:
-```env
-# PORT
-PORT=3001
+### ❌ Erreur `ECONNREFUSED` (Database)
+Vérifiez que votre MongoDB local autorise les connexions externes (pas seulement `127.0.0.1`). Si vous utilisez MongoDB Atlas, assurez-vous que votre adresse IP est autorisée dans le dashboard Atlas.
 
-# MONGODB
-MONGODB_URI=mongodb://localhost:27017/promptchain
-# Ou MongoDB Atlas:
-# MONGODB_URI=mongodb+srv://username:password@cluster.mongodb.net/promptchain
+---
 
-# JWT
-JWT_SECRET=your-super-secret-key-min-32-chars
-JWT_EXPIRATION=15m
-JWT_REFRESH_SECRET=your-refresh-secret-key
-JWT_REFRESH_EXPIRATION=7d
+## 🏗️ Architecture CI/CD (GitHub)
 
-# CORS
-CORS_ORIGIN=http://localhost:3000,http://localhost:3001
+- **Branche `main` :** Validation automatique (Compilation & Tests) via GitHub Actions.
+- **Branche `production` :** Build de l'image finale optimisée + Déploiement automatique sur la VM.
 
-# NODE_ENV
-NODE_ENV=development
-```
-
-4. **Démarrer le serveur**
-
-```bash
-# Mode développement (watch mode)
-npm run start:dev
-
-# Mode production
-npm run build
-npm run start:prod
-```
-
-Le serveur sera disponible sur `http://localhost:3001`
-
-## Structure du Projet
-
-```
-src/
-├── auth/              # Module d'authentification
-│   ├── auth.controller.ts
-│   ├── auth.service.ts
-│   ├── auth.module.ts
-│   ├── strategies/    # Stratégies Passport
-│   │   ├── jwt.strategy.ts
-│   │   └── local.strategy.ts
-│   └── guards/        # Guards de protection
-│       ├── jwt-auth.guard.ts
-│       ├── local-auth.guard.ts
-│       └── role.guard.ts
-├── users/             # Module utilisateurs
-│   ├── schemas/
-│   │   └── user.schema.ts
-│   ├── dto/
-│   │   └── user.dto.ts
-│   ├── users.service.ts
-│   ├── users.controller.ts
-│   └── users.module.ts
-├── app.module.ts
-├── app.controller.ts
-├── app.service.ts
-└── main.ts
-```
-
-## API Endpoints
-
-### Authentification
-
-#### Register
-```bash
-POST /api/auth/register
-Content-Type: application/json
-
-{
-  "email": "user@example.com",
-  "password": "SecurePassword123!",
-  "firstName": "John",
-  "lastName": "Doe",
-  "bio": "Developer",
-  "walletAddress": "0x..."
-}
-```
-
-#### Login
-```bash
-POST /api/auth/login
-Content-Type: application/json
-
-{
-  "email": "user@example.com",
-  "password": "SecurePassword123!"
-}
-```
-
-Réponse:
-```json
-{
-  "access_token": "eyJhbGciOiJIUzI1NiIs...",
-  "refresh_token": "eyJhbGciOiJIUzI1NiIs...",
-  "user": {
-    "id": "507f1f77bcf86cd799439011",
-    "email": "user@example.com",
-    "firstName": "John",
-    "lastName": "Doe",
-    "role": "user",
-    "bio": "Developer",
-    "walletAddress": "0x..."
-  }
-}
-```
-
-#### Refresh Token
-```bash
-POST /api/auth/refresh
-Content-Type: application/json
-
-{
-  "refresh_token": "eyJhbGciOiJIUzI1NiIs..."
-}
-```
-
-#### Logout
-```bash
-POST /api/auth/logout
-Authorization: Bearer {access_token}
-```
-
-### Users
-
-#### Get Current User Profile
-```bash
-GET /api/users/me
-Authorization: Bearer {access_token}
-```
-
-#### Update Profile
-```bash
-PUT /api/users/profile
-Authorization: Bearer {access_token}
-Content-Type: application/json
-
-{
-  "firstName": "Jane",
-  "lastName": "Smith",
-  "bio": "Updated bio",
-  "walletAddress": "0x..."
-}
-```
-
-#### Get All Users
-```bash
-GET /api/users
-```
-
-## Authentification
-
-L'API utilise **JWT (JSON Web Tokens)** pour l'authentification.
-
-### Headers requis
-```
-Authorization: Bearer {access_token}
-```
-
-### Types de Rôles
-- `user` - Utilisateur standard
-- `admin` - Administrateur
-- `developer` - Développeur
-
-## Sécurité
-
-- ✓ Mots de passe hashés avec bcrypt (10 rounds)
-- ✓ JWT avec expiration configurable
-- ✓ Refresh tokens pour renouvellement sécurisé
-- ✓ Protection des routes avec Guards
-- ✓ Validation des données entrantes
-- ✓ CORS configuré
-
-## Tests
-
-```bash
-npm test
-npm run test:watch
-npm run test:cov
-```
-
-## Variables d'Environnement (.env)
-
-| Variable | Description | Défaut |
-|----------|-------------|--------|
-| `PORT` | Port du serveur | `3001` |
-| `MONGODB_URI` | URI de connexion MongoDB | `mongodb://localhost:27017/promptchain` |
-| `JWT_SECRET` | Clé secrète pour JWT | `your-secret-key` |
-| `JWT_EXPIRATION` | Durée de vie du access token | `15m` |
-| `JWT_REFRESH_SECRET` | Clé secrète pour refresh token | `JWT_SECRET` |
-| `JWT_REFRESH_EXPIRATION` | Durée de vie du refresh token | `7d` |
-| `CORS_ORIGIN` | Origines CORS autorisées | `http://localhost:3000` |
-| `NODE_ENV` | Environnement (development/production) | `development` |
-
-## Contribution
-
-1. Fork le repository
-2. Créer une branche (`git checkout -b feature/AmazingFeature`)
-3. Commit vos changements (`git commit -m 'Add some AmazingFeature'`)
-4. Push vers la branche (`git push origin feature/AmazingFeature`)
-5. Ouvrir une Pull Request
-
-## License
-
-MIT
-
-## Auteur
-
-PromptChain Team
+---
+> [!TIP]
+> Gardez toujours un terminal ouvert sur `docker logs -f promptchain-api` pour debugger en temps réel comme si vous étiez en local !

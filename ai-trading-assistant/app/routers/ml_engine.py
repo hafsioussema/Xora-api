@@ -5,6 +5,7 @@ import asyncio
 import logging
 import re
 import time
+from datetime import datetime, timezone
 from fastapi import APIRouter, Depends, Query, HTTPException, Request
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
@@ -65,6 +66,39 @@ def _validate_model_type(raw_model_type: str) -> str:
     return model_type
 
 
+async def _persist_live_prediction(
+    *,
+    svc: MLEngineService,
+    symbol: str,
+    timeframe: str,
+    requested_model_type: str,
+    result: dict,
+) -> None:
+    """Persist orchestrated live prediction so stored-first stays consistent with latest returned signal."""
+    prediction = result.get("prediction")
+    if not prediction:
+        return
+
+    prediction_doc = {
+        "timestamp": datetime.now(timezone.utc),
+        "symbol": symbol,
+        "timeframe": timeframe,
+        "prediction": prediction,
+        "confidence": float(result.get("confidence", 0.0) or 0.0),
+        "probabilities": result.get("probabilities") or {},
+        "model_version": result.get("model_version") or "orchestrated_live",
+        "model_type": requested_model_type,
+        "resolved_model_type": result.get("model_type") or requested_model_type,
+        "source": result.get("source") or "live",
+        "reasons": result.get("reasons") or [],
+        "indicators": result.get("indicators") or {},
+        "consensus": result.get("consensus") or {},
+        "market_regime": result.get("market_regime") or {},
+        "created_at": datetime.now(timezone.utc),
+    }
+    await svc.predictions_repo.save_prediction(prediction_doc)
+
+
 # ── Training ─────────────────────────────────────────────────
 
 @router.post("/train")
@@ -80,6 +114,8 @@ async def train_models(
         test_size=body.test_size,
         lookback=body.lookback,
         threshold=body.threshold,
+        label_mode=body.label_mode,
+        neutral_zone_threshold=body.neutral_zone_threshold,
     )
 
 
@@ -109,6 +145,22 @@ async def predict(
             timeframe=timeframe,
             model_type=model_type,
         )
+        if result.get("status") == "predicted" and result.get("prediction"):
+            svc = MLEngineService(db)
+            try:
+                await _persist_live_prediction(
+                    svc=svc,
+                    symbol=symbol,
+                    timeframe=timeframe,
+                    requested_model_type=model_type,
+                    result=result,
+                )
+            except Exception:
+                logger.warning(
+                    "predict_live_persist_failed",
+                    exc_info=True,
+                    extra={"symbol": symbol, "timeframe": timeframe, "model_type": model_type},
+                )
         elapsed_ms = int((time.perf_counter() - started) * 1000)
         logger.info(
             "predict_request_completed",
@@ -197,6 +249,21 @@ async def get_latest_prediction(
         live_result = {"status": "error", "message": "Live prediction unavailable"}
 
     if live_result and live_result.get("status") == "predicted" and live_result.get("prediction"):
+        try:
+            await _persist_live_prediction(
+                svc=svc,
+                symbol=symbol_normalized,
+                timeframe=timeframe_validated,
+                requested_model_type=model_type_validated,
+                result=live_result,
+            )
+        except Exception:
+            logger.warning(
+                "latest_prediction_live_persist_failed",
+                exc_info=True,
+                extra={"symbol": symbol_normalized, "timeframe": timeframe_validated, "model_type": model_type_validated},
+            )
+
         elapsed_ms = int((time.perf_counter() - started) * 1000)
         logger.info(
             "latest_prediction_live_returned",

@@ -48,6 +48,8 @@ class MLEngineService:
         3. Save model metadata to model_versions collection
         4. Return training results
         """
+        label_mode: str = "ternary",
+        neutral_zone_threshold: float | None = None,
         model_types = model_types or ["xgboost", "lightgbm"]
 
         # Load feature docs (chronological order)
@@ -69,6 +71,8 @@ class MLEngineService:
         results = run_training_pipeline(
             feature_docs, symbol, timeframe,
             model_types, test_size, threshold,
+            label_mode=label_mode,
+            neutral_zone_threshold=neutral_zone_threshold,
         )
 
         # Save model metadata to MongoDB
@@ -84,10 +88,13 @@ class MLEngineService:
                 "model_type": result["model_type"],
                 "symbol": symbol,
                 "timeframe": timeframe,
-                "accuracy": result["accuracy"],
-                "f1_score": result["f1_score"],
-                "precision": result["precision"],
-                "recall": result["recall"],
+                "accuracy": float(result.get("accuracy") or 0.0),
+                "f1_score": float(result.get("f1_score") or 0.0),
+                "precision": float(result.get("precision") or 0.0),
+                "recall": float(result.get("recall") or 0.0),
+                "rmse": result.get("rmse"),
+                "mae": result.get("mae"),
+                "r2_score": result.get("r2_score"),
                 "training_samples": result["training_samples"],
                 "test_samples": result["test_samples"],
                 "feature_names": result["feature_names"],
@@ -105,6 +112,9 @@ class MLEngineService:
                 "evaluation_protocol": result.get("evaluation_protocol"),
                 "split_comparison": result.get("split_comparison"),
                 "training_profile": result.get("training_profile", {}),
+                "feature_selection_report": result.get("feature_selection_report", {}),
+                "probability_calibration": result.get("probability_calibration"),
+                "prediction_target": result.get("target_profile", {}),
                 "scaling_method": result.get("scaling_method", "standard"),
                 "scaling_stats": result.get("scaling_stats"),
                 "data_quality_report": result.get("data_quality_report"),
@@ -127,8 +137,10 @@ class MLEngineService:
                 {
                     "version_id": v["version_id"],
                     "model_type": v["model_type"],
-                    "accuracy": v["accuracy"],
-                    "f1_score": v["f1_score"],
+                    "accuracy": v.get("accuracy"),
+                    "f1_score": v.get("f1_score"),
+                    "rmse": v.get("rmse"),
+                    "mae": v.get("mae"),
                 }
                 for v in saved_versions
             ],
@@ -207,7 +219,14 @@ class MLEngineService:
             }
 
         model = load_model(version["model_path"], version["version_id"])
-        result = predict_single(model, features, version.get("feature_names", []))
+        result = predict_single(
+            model,
+            features,
+            version.get("feature_names", []),
+            calibration_profile=version.get("probability_calibration"),
+            prediction_target=version.get("prediction_target"),
+            apply_volatility_adjustment=True,
+        )
         result["model_version"] = version["version_id"]
         result["monitoring"] = self._compute_drift_alert(features, version)
         return result
@@ -218,7 +237,7 @@ class MLEngineService:
         """Predict using ensemble of all active models."""
         # Get all active model versions
         all_versions = await self.model_versions_repo.get_all_versions(
-            symbol=symbol, limit=10
+            symbol=symbol, limit=10,
         )
         active_versions = [v for v in all_versions if v.get("is_active") and v.get("timeframe") == timeframe]
 

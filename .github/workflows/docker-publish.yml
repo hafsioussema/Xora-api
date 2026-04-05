@@ -7,7 +7,7 @@ on:
 
 env:
   REGISTRY: ghcr.io
-  # On utilise le nom du repository pour tagger l'image
+  # Keep image name aligned with docker-compose.prod.yml defaults
   IMAGE_NAME: ${{ github.repository }}-api
 
 jobs:
@@ -33,7 +33,9 @@ jobs:
         uses: docker/metadata-action@v5
         with:
           images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
-          tags: type=raw,value=latest,enable={{is_default_branch}}
+          tags: |
+            type=raw,value=latest
+            type=sha,prefix=sha-
 
       - name: Build and push Docker image
         uses: docker/build-push-action@v5

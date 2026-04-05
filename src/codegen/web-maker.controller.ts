@@ -37,6 +37,11 @@ class ExportProjectDto {
   @IsString()
   @IsOptional()
   projectName?: string;
+
+  /** Aligné sur ALLOWED_WEBMAKER_CODEGEN_MODEL_IDS ; IDs invalides → résolution côté serveur (env / défaut). */
+  @IsString()
+  @IsOptional()
+  codegenModelId?: string;
 }
 
 class ProjectTreeDto {
@@ -99,7 +104,9 @@ export class WebMakerController {
 
   @Post('export-zip')
   async exportZip(@Body() dto: ExportProjectDto, @Res() res: Response) {
-    this.logger.log(`Exporting project as ZIP (stack: ${dto.stackTier}, arch: ${dto.architecture}, db: ${dto.dbType || 'n/a'})`);
+    this.logger.log(
+      `Exporting project as ZIP (stack: ${dto.stackTier}, arch: ${dto.architecture}, db: ${dto.dbType || 'n/a'}, model: ${dto.codegenModelId || 'default'})`,
+    );
 
     const zipBuffer = await this.projectExporter.generateZipBuffer(
       dto.code,
@@ -107,6 +114,7 @@ export class WebMakerController {
       dto.projectName || 'promptchain-app',
       dto.stackTier,
       dto.dbType || 'mongodb',
+      dto.codegenModelId,
     );
 
     const filename = `${dto.projectName || 'promptchain-app'}.zip`;

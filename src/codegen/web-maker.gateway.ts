@@ -184,7 +184,7 @@ export class WebMakerGateway implements OnGatewayInit, OnGatewayConnection, OnGa
       prompt, context, currentCode,
       (chunk) => client.emit('generation-chunk', chunk),
       async (completeCode) => {
-        let description = 'Composant généré avec succès.';
+        let description = 'Component generated successfully.';
         const prior = typeof currentCode === 'string' ? currentCode.trim() : '';
         try {
           description = await this.geminiService.generateDescription(prompt, completeCode, {

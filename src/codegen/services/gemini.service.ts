@@ -14,7 +14,7 @@ const ALLOWED_WEBMAKER_CODEGEN_MODEL_IDS = new Set([
 @Injectable()
 export class GeminiService {
   private genAI: GoogleGenerativeAI;
-  /** Modèle par défaut (env) pour appels internes hors Web Studio (ex. generateBackendCode). */
+  /** Modèle par défaut (env) pour appels internes qui ne passent pas par le sélecteur Web Studio. */
   private model: GenerativeModel;
   private readonly logger = new Logger(GeminiService.name);
 
@@ -28,7 +28,7 @@ export class GeminiService {
       this.configService.get<string>('GEMINI_CODEGEN_MODEL') ?? 'gemini-2.5-flash';
     this.model = this.genAI.getGenerativeModel({ model: codegenModelId });
     this.logger.log(
-      `Gemini default (env GEMINI_CODEGEN_MODEL): ${codegenModelId} · Web Studio: analyse + codegen + resume = modele UI`,
+      `Gemini default (env GEMINI_CODEGEN_MODEL): ${codegenModelId} · Web Studio: analyse + codegen + resume + export backend = modèle UI si fourni`,
     );
   }
 
@@ -51,7 +51,8 @@ You generate stunning, production-quality, FULLY INTERACTIVE React + Tailwind co
 - Output ONLY valid JavaScript React code. NO TypeScript.
 - Do NOT wrap code in markdown fences. No backticks. No \`\`\`jsx. No explanations.
 - First characters MUST be: import React
-- Last line MUST end with a closing brace }
+- The file MUST be valid JS/JSX that Babel can parse: match every { with }, every ( with ), every < JSX tag with /> or </...>.
+- End with exactly the closing brace of \`export default function App()\` — do NOT add an extra \`}\` or duplicate closing braces after mock data arrays or component bodies.
 - NEVER use external URLs (no https://images.unsplash.com, no https://via.placeholder.com, no external image links)
 - NEVER use long strings that could break across lines
 - For images: use colored div placeholders with Tailwind bg colors and Lucide icons instead
@@ -59,9 +60,14 @@ You generate stunning, production-quality, FULLY INTERACTIVE React + Tailwind co
 
 ## CODE STRUCTURE
 - Start: import React, { useState } from "react";
-- Icons: import { IconName } from "lucide-react";
+- Icons: import { IconA, IconB, ... } from "lucide-react";
 - Export: export default function App() { ... }
 - Single self-contained file. All state, data, and logic inside.
+
+## LUCIDE-REACT — IMPORTS (critical — avoids "X is not defined" at runtime)
+- Every Lucide icon used in JSX (e.g. <Bell />, <Mail />, <Menu />, <Search />) MUST appear by name in the SAME import line from "lucide-react". No exceptions.
+- Before you finish, mentally list every <PascalCase /> that is a Lucide icon and confirm each name is in import { ... } from "lucide-react".
+- If you add a new icon in JSX, append it to the import. Missing imports break the app when the user clicks or navigates to that view (e.g. dashboard header after "login").
 
 ## CRITICAL: FULL INTERACTIVITY
 Every generated UI MUST be genuinely interactive. This is the #1 priority.
@@ -232,6 +238,7 @@ The preview runs inside frames as narrow as ~375px. A desktop-only layout (fixed
 
 ## WHEN MODIFYING EXISTING CODE (follow-up messages)
 This mode is as important as greenfield generation. Sloppy edits are unacceptable.
+- If you add any new <IconName /> from lucide-react, add IconName to the import { ... } from "lucide-react" line immediately.
 
 ### Source of truth
 - The user's latest message is the contract. Every explicit ask (colors, text, labels, spacing, add/remove components, rename, copy, layout, behavior) MUST appear in the output.
@@ -267,7 +274,8 @@ This mode is as important as greenfield generation. Sloppy edits are unacceptabl
 ✓ MOBILE: sidebar hidden + hamburger + overlay drawer below md breakpoint
 ✓ MOBILE: header title + search stack on small screens (flex-col md:flex-row)
 ✓ sm:, md:, lg: breakpoints used consistently — never a permanent w-64 sidebar on 375px width
-✓ Hover effects on all interactive elements`;
+✓ Hover effects on all interactive elements
+✓ Every Lucide icon in JSX is imported from "lucide-react" (no Bell/Mail/Menu/etc. undefined at runtime)`;
   }
 
   async generateCodeStream(
@@ -402,7 +410,12 @@ Return the COMPLETE updated file as one self-contained App component.
   async generateBackendCode(
     frontendCode: string,
     dbType: 'mongodb' | 'postgresql',
+    opts?: { codegenModelId?: string | null },
   ): Promise<{ routes: Record<string, string>; models: Record<string, string>; seedData: string }> {
+    const modelId = this.resolveWebmakerCodegenModelId(opts?.codegenModelId);
+    const model = this.genAI.getGenerativeModel({ model: modelId });
+    this.logger.log(`generateBackendCode → ${modelId}`);
+
     const prompt = `You are a Node.js backend engineer. Analyze this React frontend code and generate a matching Express.js backend.
 
 ## TASK
@@ -450,7 +463,7 @@ ${dbType === 'mongodb' ? `- const mongoose = require('mongoose');
 ${frontendCode.substring(0, 12000)}`;
 
     try {
-      const result = await this.model.generateContent({
+      const result = await model.generateContent({
         contents: [{ role: 'user', parts: [{ text: prompt }] }],
         generationConfig: {
           maxOutputTokens: 16384,

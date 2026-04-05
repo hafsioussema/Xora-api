@@ -24,6 +24,7 @@ export class ProjectExporterService {
     stackTier: StackTier,
     dbType: DbType,
     projectName: string,
+    codegenModelId?: string | null,
   ): Promise<ProjectFile[]> {
     const baseName = projectName.toLowerCase().replace(/[^a-z0-9-]/g, '-') || 'my-app';
 
@@ -31,8 +32,10 @@ export class ProjectExporterService {
       return this.generateFrontendOnly(code, architecture, baseName);
     }
 
-    // For API and full-stack tiers, generate backend code with Gemini
-    const backendData = await this.geminiService.generateBackendCode(code, dbType);
+    // For API and full-stack tiers, generate backend code with Gemini (même modèle que le Web Studio si fourni)
+    const backendData = await this.geminiService.generateBackendCode(code, dbType, {
+      codegenModelId,
+    });
 
     const frontendFiles = this.getFrontendFiles(code, architecture, baseName);
     const backendFiles = this.getBackendFiles(backendData, stackTier, dbType, baseName);
@@ -47,8 +50,16 @@ export class ProjectExporterService {
     projectName: string,
     stackTier: StackTier = 'frontend',
     dbType: DbType = 'mongodb',
+    codegenModelId?: string | null,
   ): Promise<Buffer> {
-    const files = await this.generateFullProject(code, architecture, stackTier, dbType, projectName);
+    const files = await this.generateFullProject(
+      code,
+      architecture,
+      stackTier,
+      dbType,
+      projectName,
+      codegenModelId,
+    );
 
     return new Promise((resolve, reject) => {
       const archive = archiver('zip', { zlib: { level: 9 } });

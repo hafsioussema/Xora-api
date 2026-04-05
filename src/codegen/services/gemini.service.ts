@@ -1,6 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { GoogleGenerativeAI, GenerativeModel } from '@google/generative-ai';
+import { ChatSession, GoogleGenerativeAI, GenerativeModel } from '@google/generative-ai';
 
 /** Modèles autorisés pour le codegen Web Studio (évite les IDs arbitraires côté client). */
 const ALLOWED_WEBMAKER_CODEGEN_MODEL_IDS = new Set([
@@ -64,10 +64,16 @@ You generate stunning, production-quality, FULLY INTERACTIVE React + Tailwind co
 - Export: export default function App() { ... }
 - Single self-contained file. All state, data, and logic inside.
 
-## LUCIDE-REACT — IMPORTS (critical — avoids "X is not defined" at runtime)
-- Every Lucide icon used in JSX (e.g. <Bell />, <Mail />, <Menu />, <Search />) MUST appear by name in the SAME import line from "lucide-react". No exceptions.
-- Before you finish, mentally list every <PascalCase /> that is a Lucide icon and confirm each name is in import { ... } from "lucide-react".
-- If you add a new icon in JSX, append it to the import. Missing imports break the app when the user clicks or navigates to that view (e.g. dashboard header after "login").
+## LUCIDE-REACT — IMPORTS (critical — avoids "Element type is invalid: got undefined" / ForwardRef crash)
+- Every Lucide icon used in JSX (e.g. <Bell />, <Smartphone />, <Monitor />, <Sparkles />) MUST appear by **exact export name** in import { ... } from "lucide-react". Wrong or invented names render as undefined and crash React (often shows ForwardRef in the error).
+- Use only icons that exist on lucide.dev (e.g. Smartphone not "MobilePhone"; Image not "Photo" unless that export exists). When unsure, use safe icons: Circle, Box, LayoutGrid, Sparkles.
+- Before you finish, list every <PascalCase /> that is a Lucide icon and confirm each name is in the import line. Typos = white screen error.
+- If you add a new icon in JSX, append it to the import. Missing imports break the app when the user navigates to that view.
+
+### Hazardous names (real estate, maps, dashboards — very common bugs)
+- **Do NOT use the Lucide icon component named \`Map\` in JSX.** Always use **MapPin**, **MapPinned**, or **Navigation** for map/location UI. This avoids confusion with JavaScript's built-in \`Map\` and bundler edge cases that yield **undefined** components.
+- Never declare a variable or helper named \`Map\`, \`Filter\`, \`Search\`, \`Image\`, etc. if you also use those as Lucide components — rename data vars (e.g. \`propertyList\`, \`filterQuery\`).
+- For property / RE apps: prefer **Building2**, **Home**, **Landmark**, **MapPin**, **MapPinned**, **Bed**, **Bath** — each must be in the lucide import line.
 
 ## CRITICAL: FULL INTERACTIVITY
 Every generated UI MUST be genuinely interactive. This is the #1 priority.
@@ -100,63 +106,83 @@ const pages = {
 - Sortable tables
 - Notification badges with counts
 
-## VISUAL QUALITY — PREMIUM LEVEL
-Generate UIs that look like premium SaaS products. No basic/plain designs.
+## VISUAL QUALITY — PREMIUM, DISTINCTIVE, POLISHED
+Aim for interfaces that feel **designed**, not generic: clear hierarchy, breathing room, subtle depth, and confident accents — like a top-tier SaaS or creative tool.
 
-### Color palette (dark theme):
-- Background: bg-gray-950, bg-gray-900
-- Surface: bg-gray-800/50 backdrop-blur-xl border border-white/[0.06]
-- Accent: cyan-400, violet-500, emerald-400
-- Text: text-white, text-gray-400, text-gray-500
-- Gradients: bg-gradient-to-br from-cyan-500/10 to-violet-500/10
+### Correctness first (never trade for “pretty”)
+- **Do not** break OUTPUT FORMAT, LUCIDE imports, responsive rules, or string-length limits to add visuals.
+- Every className string stays **valid Tailwind**; no typos (e.g. \`bg-gray-9500\`), no invalid arbitrary values.
+- Polish = **composition** of safe utilities, not experimental CSS or inline \`style={{}}\` hacks unless trivial (e.g. width % for a bar chart).
 
-### Cards must have:
-- rounded-2xl border border-white/[0.06] bg-gray-800/40 backdrop-blur-xl
-- Hover: hover:border-white/[0.12] hover:bg-gray-800/60 transition-all duration-300
-- Subtle shadow: shadow-lg shadow-black/20
+### Typography & hierarchy
+- Page title: \`text-2xl md:text-3xl font-bold tracking-tight text-white\`
+- Section titles: \`text-lg font-semibold text-white\`
+- Body: \`text-sm text-gray-300 leading-relaxed\`; muted meta: \`text-xs text-gray-500\`
+- Uppercase labels only for tiny UI chrome: \`text-[10px] or text-xs font-semibold uppercase tracking-wider text-gray-500\`
+- Use **consistent** vertical rhythm: \`space-y-4\` / \`space-y-6\` in stacks; \`gap-4 md:gap-6\` in grids
 
-### Sidebar must have (desktop — see RESPONSIVE section for mobile):
-- On md+ screens: h-screen or min-h-screen, w-64 shrink-0
-- Semi-transparent: bg-gray-900/80 backdrop-blur-xl border-r border-white/[0.06]
-- Logo section at top
-- Nav items: flex items-center gap-3 px-4 py-3 rounded-xl transition-all
-- Active: bg-gradient-to-r from-cyan-500/15 to-cyan-500/5 text-cyan-400 border-l-2 border-cyan-400
-- Inactive: text-gray-400 hover:text-white hover:bg-white/[0.04]
-- Bottom section: settings, profile, logout
+### Color palette (dark theme — refine, don’t flatten)
+- Base: \`bg-gray-950\`, elevated panels \`bg-gray-900/60\` or \`bg-gray-800/40\`
+- Surfaces: \`backdrop-blur-xl border border-white/[0.06] ring-1 ring-white/[0.04]\` for a subtle **glass** edge
+- **One primary accent** per screen (cyan OR violet OR emerald — pick one lead; use the others sparingly for charts/badges)
+- Gradients for **hero or key CTA only**: \`bg-gradient-to-r from-cyan-400 to-violet-400 bg-clip-text text-transparent\` on a single headline OR one button — not everywhere
+- Dividers: \`border-white/[0.06]\` or \`h-px bg-gradient-to-r from-transparent via-white/10 to-transparent\`
 
-### Stats cards:
-- Display numbers prominently: text-3xl font-bold
-- Colored accent icons in rounded bg
-- Trend indicators: +12% in green, -5% in red
-- Subtle gradient bg on hover
+### Cards & lists (more “product”, less “template”)
+- \`rounded-2xl p-5 md:p-6\` (not flat p-3 everywhere)
+- Hover: \`hover:border-cyan-500/20 hover:shadow-lg hover:shadow-cyan-500/5 hover:-translate-y-0.5 transition-all duration-300\` (subtle lift)
+- Optional **top accent strip**: \`relative overflow-hidden\` + inner \`absolute top-0 inset-x-0 h-0.5 bg-gradient-to-r from-cyan-500 to-violet-500\`
+- List rows: zebra-none but clear separation — \`divide-y divide-white/[0.04]\` or gap between cards
 
-### Tables:
-- Rounded container with overflow-hidden
-- Header: bg-gray-800/50 text-xs uppercase text-gray-500
-- Rows: border-b border-white/[0.04] hover:bg-white/[0.02]
-- Status badges: rounded-full px-3 py-1 text-xs font-medium
+### Buttons & inputs
+- Primary: \`rounded-xl px-4 py-2.5 font-medium bg-gradient-to-r from-cyan-500 to-cyan-600 text-white shadow-lg shadow-cyan-500/20 hover:from-cyan-400 hover:to-cyan-500 active:scale-[0.98] transition-all\`
+- Secondary / ghost: \`rounded-xl border border-white/10 bg-white/[0.03] text-gray-200 hover:bg-white/[0.08] hover:border-white/20\`
+- Inputs: \`rounded-xl bg-gray-900/80 border border-white/10 px-4 py-2.5 text-sm text-white placeholder:text-gray-500 focus:outline-none focus:ring-2 focus:ring-cyan-500/40 focus:border-cyan-500/30\`
 
-### Charts (simulate with divs):
-- Bar charts: flex items-end gap-2, colored divs with different heights
-- Progress bars: rounded-full bg-gray-700 with colored inner div
-- Stat rings: rounded-full borders with percentage text
+### Sidebar (desktop — see RESPONSIVE for mobile):
+- \`bg-gray-950/90 backdrop-blur-xl border-r border-white/[0.06]\`
+- Nav items: \`rounded-xl px-3 py-2.5 gap-3\`; active: \`bg-white/[0.08] text-cyan-400 ring-1 ring-cyan-500/20\`
+- Add a compact **brand row** (icon + wordmark) with \`mb-6 pb-6 border-b border-white/[0.06]\`
+
+### Stats & KPIs
+- Big number \`text-3xl font-bold tabular-nums text-white\`; label above in \`text-xs text-gray-500 uppercase tracking-wide\`
+- Icon in \`rounded-xl p-3 bg-cyan-500/10 text-cyan-400\` (or accent-matched)
+- Delta chips: \`text-xs font-medium text-emerald-400\` / \`text-rose-400\` with \`rounded-full px-2 py-0.5 bg-emerald-500/10\`
+
+### Tables
+- Wrapper: \`rounded-2xl border border-white/[0.06] overflow-hidden bg-gray-900/40\`
+- Header row: \`text-left text-xs font-semibold uppercase tracking-wider text-gray-500 bg-gray-800/50\`
+- Cells: \`text-sm text-gray-200\`; row hover \`hover:bg-white/[0.03]\`
+
+### Charts (div-only)
+- Bars: \`rounded-t-md bg-gradient-to-t from-cyan-600 to-cyan-400/80\` with varied heights
+- Progress: \`h-2 rounded-full bg-gray-700 overflow-hidden\` + inner \`h-full rounded-full bg-gradient-to-r from-cyan-500 to-violet-500\`
+
+### Empty & loading feel (no extra libraries)
+- Empty state: icon in muted circle + short title + one secondary line + primary CTA button
+- Prefer **skeleton blocks**: \`animate-pulse rounded-lg bg-white/[0.06] h-4 w-3/4\` (short strings only in labels)
+
+### Landings / marketing blocks
+- Hero: strong headline, one subline, **two** buttons (primary + ghost), optional 3-column feature row with icons
+- Trust row: tiny stats or pill badges — keep copy short (MOCK DATA rules)
 
 ### Images — CRITICAL RULE:
-- NEVER use <img> tags with external URLs
-- NEVER use https:// links for images
-- Instead, create colored placeholder divs:
-  <div className="w-full h-48 rounded-xl bg-gradient-to-br from-cyan-500/20 to-violet-500/20 flex items-center justify-center">
-    <ImageIcon className="w-8 h-8 text-gray-500" />
-  </div>
-- For avatars: use colored circles with initials (e.g. "JD" for Jean Dupont)
-- For product images: use colored rectangles with a Lucide icon (Package, ShoppingBag, etc.)
+- NEVER use <img> with external URLs or https:// links
+- Placeholders: gradient panel + **imported** Lucide icon (e.g. Package, ShoppingBag, Sparkles — must be in import line)
+  Example: \`<div className="w-full h-48 rounded-xl bg-gradient-to-br from-cyan-500/15 to-violet-500/15 flex items-center justify-center ring-1 ring-white/10"><Package className="w-10 h-10 text-gray-500" /></div>\`
+- Avatars: gradient circle \`from-violet-500 to-cyan-500\` + initials \`text-sm font-bold text-white\`
 
-## MOCK DATA — RICH AND REALISTIC
-- Use French names: Jean Dupont, Marie Laurent, Pierre Martin
-- Realistic numbers: revenue €45,230, users 12,847, orders 1,234
-- Dates: 4 avril 2026, il y a 2 heures
-- Status values: Actif, En attente, Terminé, Annulé
-- Product names: relevant to the context
+## LANGUAGE — ALL UI COPY IN ENGLISH
+- Every user-visible string MUST be English: titles, descriptions, nav labels, buttons, placeholders, table headers, toast text, empty states, mock data fields.
+- Even if the user's chat message is in French or another language, generate the React UI text in English unless they explicitly ask for another language.
+- No French (or other) sample paragraphs in cards, projects, or dashboards unless the user clearly requested that language.
+
+## MOCK DATA — RICH AND REALISTIC (English)
+- Names: e.g. Alex Morgan, Jordan Lee, Sam Rivera, Casey Kim
+- Numbers: revenue $45,230, users 12,847, orders 1,234 (use $ or plain numbers; keep strings short)
+- Dates: Apr 4, 2026, 2 hours ago, Last week
+- Status values: Active, Pending, Completed, Cancelled
+- Product / project titles and descriptions: English, relevant to the app context
 - Generate at least 5-8 items per list/table
 
 ## LAYOUT RULES — CRITICAL (prevents overlapping)
@@ -238,7 +264,8 @@ The preview runs inside frames as narrow as ~375px. A desktop-only layout (fixed
 
 ## WHEN MODIFYING EXISTING CODE (follow-up messages)
 This mode is as important as greenfield generation. Sloppy edits are unacceptable.
-- If you add any new <IconName /> from lucide-react, add IconName to the import { ... } from "lucide-react" line immediately.
+- If you add any new <IconName /> from lucide-react, add IconName to the import { ... } from "lucide-react" line immediately. Verify IconName is a real lucide export or the app crashes with "Element type is invalid".
+- When refreshing mock content, use English for all visible strings unless the user explicitly asked for another language.
 
 ### Source of truth
 - The user's latest message is the contract. Every explicit ask (colors, text, labels, spacing, add/remove components, rename, copy, layout, behavior) MUST appear in the output.
@@ -268,14 +295,137 @@ This mode is as important as greenfield generation. Sloppy edits are unacceptabl
 ✓ All string literals are properly closed (no unterminated strings)
 ✓ Navigation WORKS — clicking items changes the visible content
 ✓ At least 3-4 different page contents for dashboards
-✓ Rich mock data (names, numbers, dates)
-✓ Premium dark theme visual quality
+✓ Rich mock data in English (names, numbers, dates)
+✓ Premium dark theme: hierarchy, spacing, glass surfaces, one clear accent, subtle motion on hover
+✓ Buttons/inputs use rounded-xl+, focus rings where it helps — still valid Tailwind only
+✓ Every Lucide icon name matches a real lucide-react export (no undefined components)
 ✓ MOBILE: overflow-x-hidden on root, min-w-0 on flex main, grid-cols-1 on small screens
 ✓ MOBILE: sidebar hidden + hamburger + overlay drawer below md breakpoint
 ✓ MOBILE: header title + search stack on small screens (flex-col md:flex-row)
 ✓ sm:, md:, lg: breakpoints used consistently — never a permanent w-64 sidebar on 375px width
 ✓ Hover effects on all interactive elements
 ✓ Every Lucide icon in JSX is imported from "lucide-react" (no Bell/Mail/Menu/etc. undefined at runtime)`;
+  }
+
+  /**
+   * Retries / non-stream fallback: network blips, SSE issues, and Google 503/429 ("high demand").
+   */
+  private isTransientGeminiNetworkError(error: unknown): boolean {
+    const parts: string[] = [];
+    let cur: unknown = error;
+    let depth = 0;
+    while (cur && depth < 6) {
+      if (cur instanceof Error) {
+        parts.push(cur.message);
+        const code = (cur as NodeJS.ErrnoException).code;
+        if (code) parts.push(String(code));
+        const status = (cur as Error & { status?: number }).status;
+        if (typeof status === 'number') parts.push(String(status));
+        cur = (cur as Error & { cause?: unknown }).cause;
+      } else {
+        parts.push(String(cur));
+        break;
+      }
+      depth++;
+    }
+    const blob = parts.join(' ').toLowerCase();
+    return (
+      blob.includes('503') ||
+      blob.includes('429') ||
+      blob.includes('502') ||
+      blob.includes('504') ||
+      blob.includes('service unavailable') ||
+      blob.includes('high demand') ||
+      blob.includes('overloaded') ||
+      blob.includes('rate limit') ||
+      blob.includes('too many requests') ||
+      blob.includes('try again later') ||
+      blob.includes('fetch failed') ||
+      blob.includes('econnreset') ||
+      blob.includes('etimedout') ||
+      blob.includes('enotfound') ||
+      blob.includes('eai_again') ||
+      blob.includes('socket hang up') ||
+      blob.includes('econnrefused') ||
+      blob.includes('epipe')
+    );
+  }
+
+  /** Best-effort: model sometimes wraps JSON or truncates; extract `{...}` for parse. */
+  private extractJsonForParse(text: string): string {
+    const t = text.trim();
+    if (!t) return t;
+    const fence = t.match(/^```(?:json)?\s*\n?([\s\S]*?)```\s*$/m);
+    if (fence) return fence[1].trim();
+    const start = t.indexOf('{');
+    const end = t.lastIndexOf('}');
+    if (start >= 0 && end > start) return t.slice(start, end + 1);
+    return t;
+  }
+
+  private createWebMakerChatSession(modelId: string, isModification: boolean): ChatSession {
+    const generativeModel = this.genAI.getGenerativeModel({ model: modelId });
+    return generativeModel.startChat({
+      history: [
+        { role: 'user', parts: [{ text: this.getSystemPrompt() }] },
+        { role: 'model', parts: [{ text: 'import React, { useState } from "react";\n' }] },
+      ],
+      generationConfig: {
+        maxOutputTokens: 32768,
+        temperature: isModification ? 0.32 : 0.8,
+        topP: isModification ? 0.88 : 0.95,
+      },
+    });
+  }
+
+  private async webMakerStreamToString(
+    chat: ChatSession,
+    fullPrompt: string,
+    onChunk: (chunk: string) => void,
+  ): Promise<string> {
+    const result = await chat.sendMessageStream(fullPrompt);
+    let fullCode = '';
+    let pendingBuffer = '';
+    for await (const chunk of result.stream) {
+      const content = chunk.text();
+      fullCode += content;
+      pendingBuffer += content;
+      pendingBuffer = pendingBuffer
+        .replace(/^```(?:jsx?|tsx?|javascript|typescript|react)?\n?/gim, '')
+        .replace(/```\s*$/gm, '');
+      if (pendingBuffer.length > 0) {
+        onChunk(pendingBuffer);
+        pendingBuffer = '';
+      }
+    }
+    return fullCode;
+  }
+
+  private async webMakerNonStreamToString(
+    chat: ChatSession,
+    fullPrompt: string,
+    onChunk: (chunk: string) => void,
+  ): Promise<string> {
+    const result = await chat.sendMessage(fullPrompt);
+    const text = result.response.text();
+    if (!text?.trim()) {
+      throw new Error('Empty response from Gemini (non-streaming)');
+    }
+    let pendingBuffer = text;
+    pendingBuffer = pendingBuffer
+      .replace(/^```(?:jsx?|tsx?|javascript|typescript|react)?\n?/gim, '')
+      .replace(/```\s*$/gm, '');
+    if (pendingBuffer.length > 0) onChunk(pendingBuffer);
+    return text;
+  }
+
+  private finalizeWebMakerCode(raw: string): string {
+    let fullCode = this.cleanCode(raw);
+    if (!fullCode.includes('export default function') && !fullCode.includes('export default')) {
+      this.logger.warn('Generated code missing default export, attempting auto-fix');
+      fullCode = this.autoFixCode(fullCode);
+    }
+    return fullCode;
   }
 
   async generateCodeStream(
@@ -288,33 +438,11 @@ This mode is as important as greenfield generation. Sloppy edits are unacceptabl
     streamOptions?: { codegenModelId?: string },
   ): Promise<void> {
     try {
-      const systemPrompt = this.getSystemPrompt();
-
       const isModification =
         typeof currentCode === 'string' && currentCode.trim().length >= 80;
 
       const modelId = this.resolveWebmakerCodegenModelId(streamOptions?.codegenModelId);
-      const generativeModel = this.genAI.getGenerativeModel({ model: modelId });
       this.logger.log(`WebMaker codegen stream → ${modelId}`);
-
-      const chat = generativeModel.startChat({
-        history: [
-          {
-            role: 'user',
-            parts: [{ text: systemPrompt }],
-          },
-          {
-            role: 'model',
-            parts: [{ text: 'import React, { useState } from "react";\n' }],
-          },
-        ],
-        generationConfig: {
-          maxOutputTokens: 32768,
-          // Lower temperature on edits so the model applies the request literally instead of drifting.
-          temperature: isModification ? 0.32 : 0.8,
-          topP: isModification ? 0.88 : 0.95,
-        },
-      });
 
       let fullPrompt = prompt;
 
@@ -338,34 +466,45 @@ Return the COMPLETE updated file as one self-contained App component.
         fullPrompt += `\n\nAdditional context: ${context}`;
       }
 
-      const result = await chat.sendMessageStream(fullPrompt);
+      let rawCode: string | null = null;
+      let lastError: Error | null = null;
 
-      let fullCode = '';
-      let pendingBuffer = '';
-
-      for await (const chunk of result.stream) {
-        const content = chunk.text();
-        fullCode += content;
-        pendingBuffer += content;
-
-        pendingBuffer = pendingBuffer
-          .replace(/^```(?:jsx?|tsx?|javascript|typescript|react)?\n?/gim, '')
-          .replace(/```\s*$/gm, '');
-
-        if (pendingBuffer.length > 0) {
-          onChunk(pendingBuffer);
-          pendingBuffer = '';
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+          if (attempt > 0) {
+            await new Promise((r) => setTimeout(r, 1200));
+            this.logger.warn(`WebMaker codegen stream retry ${attempt + 1}/2 → ${modelId}`);
+          }
+          const chat = this.createWebMakerChatSession(modelId, isModification);
+          rawCode = await this.webMakerStreamToString(chat, fullPrompt, onChunk);
+          lastError = null;
+          break;
+        } catch (e) {
+          lastError = e as Error;
+          if (!this.isTransientGeminiNetworkError(e)) {
+            break;
+          }
         }
       }
 
-      fullCode = this.cleanCode(fullCode);
-
-      if (!fullCode.includes('export default function') && !fullCode.includes('export default')) {
-        this.logger.warn('Generated code missing default export, attempting auto-fix');
-        fullCode = this.autoFixCode(fullCode);
+      if (rawCode === null && lastError && this.isTransientGeminiNetworkError(lastError)) {
+        this.logger.warn(
+          `WebMaker codegen stream failed (${lastError.message}); trying non-streaming generate → ${modelId}`,
+        );
+        try {
+          const chat = this.createWebMakerChatSession(modelId, isModification);
+          rawCode = await this.webMakerNonStreamToString(chat, fullPrompt, onChunk);
+          lastError = null;
+        } catch (e2) {
+          lastError = e2 as Error;
+        }
       }
 
-      onComplete(fullCode);
+      if (rawCode === null) {
+        throw lastError ?? new Error('Code generation failed');
+      }
+
+      onComplete(this.finalizeWebMakerCode(rawCode));
     } catch (error) {
       this.logger.error(`Code generation failed: ${(error as Error).message}`);
       onError(error as Error);
@@ -499,7 +638,7 @@ ${frontendCode.substring(0, 12000)}`;
       models: dbType === 'mongodb'
         ? { 'Item.js': `const mongoose = require('mongoose');\n\nconst itemSchema = new mongoose.Schema({\n  name: { type: String, required: true },\n  description: String,\n  status: { type: String, default: 'active' },\n}, { timestamps: true });\n\nmodule.exports = mongoose.model('Item', itemSchema);\n` }
         : { 'Item.js': `module.exports = {\n  name: 'Item',\n  fields: {\n    name: 'String',\n    description: 'String',\n    status: 'String',\n  }\n};\n` },
-      seedData: `module.exports = {\n  items: [\n    { name: 'Exemple 1', description: 'Premier élément', status: 'active' },\n    { name: 'Exemple 2', description: 'Deuxième élément', status: 'pending' },\n  ]\n};\n`,
+      seedData: `module.exports = {\n  items: [\n    { name: 'Example 1', description: 'First item', status: 'active' },\n    { name: 'Example 2', description: 'Second item', status: 'pending' },\n  ]\n};\n`,
     };
   }
 
@@ -519,82 +658,104 @@ ${frontendCode.substring(0, 12000)}`;
     const analysisModel = this.genAI.getGenerativeModel({ model: modelId });
     this.logger.log(`WebMaker analyze prompt → ${modelId}`);
 
-    const analyzerPrompt = `Tu es un expert UX/Produit. Analyse cette demande utilisateur et genere une configuration complete pour le generateur de code.
+    const analyzerPrompt = `You are a UX/product expert. Analyze this user request and output a complete configuration for the code generator.
 
-## REGLES
-- Ne pose AUCUNE question. Fais des hypotheses intelligentes.
-- Enrichis la demande avec des fonctionnalites logiques et pertinentes.
-- Le enrichedPrompt doit etre une description technique detaillee EN ANGLAIS pour le generateur de code React.
-- appName: nom court et descriptif en francais (ex: "Boutique en ligne", "Tableau de bord RH")
-- detectedType: un parmi dashboard, ecommerce, landing, form, chat, social, crm, portfolio, blog, admin, custom
-- recommendedStack: un parmi "frontend", "fullstack-api", "fullstack-db"
-- recommendedDb: un parmi "mongodb", "postgresql"
-- recommendedArch: un parmi "flat", "feature", "mvc", "mvvm", "clean"
-- features: liste de 5-8 fonctionnalites cles, toutes enabled:true par defaut
+## RULES
+- Do NOT ask any questions. Make smart assumptions.
+- Enrich the request with logical, relevant capabilities.
+- enrichedPrompt: detailed technical description IN ENGLISH for the React code generator.
+- appName: short descriptive name IN ENGLISH (e.g. "Online store", "HR dashboard")
+- detectedType: one of dashboard, ecommerce, landing, form, chat, social, crm, portfolio, blog, admin, custom
+- recommendedStack: one of "frontend", "fullstack-api", "fullstack-db"
+- recommendedDb: one of "mongodb", "postgresql"
+- recommendedArch: one of "flat", "feature", "mvc", "mvvm", "clean"
+- features: 5-8 key features as user-visible labels, all enabled:true by default — labels MUST be IN ENGLISH
 
-## LOGIQUE DE RECOMMANDATION
-- Landing page / portfolio / blog → stack: "frontend", arch: "flat"
+## RECOMMENDATION LOGIC
+- Landing / portfolio / blog → stack: "frontend", arch: "flat"
 - Dashboard / admin / CRM → stack: "fullstack-db", db: "postgresql", arch: "feature"
 - E-commerce / social → stack: "fullstack-db", db: "mongodb", arch: "feature"
-- Formulaire simple → stack: "frontend", arch: "flat"
-- App avec utilisateurs/auth → stack: "fullstack-db"
-- Prototype rapide → stack: "frontend", arch: "flat"
+- Simple form → stack: "frontend", arch: "flat"
+- App with users/auth → stack: "fullstack-db"
+- Quick prototype → stack: "frontend", arch: "flat"
 
-## FORMAT DE SORTIE — JSON UNIQUEMENT
+## OUTPUT FORMAT — JSON ONLY
 {
   "enrichedPrompt": "Build a full interactive e-commerce store with: ...",
-  "appName": "Boutique en ligne",
+  "appName": "Online store",
   "detectedType": "ecommerce",
   "recommendedStack": "fullstack-db",
   "recommendedDb": "mongodb",
   "recommendedArch": "feature",
   "features": [
-    { "label": "Grille de produits avec recherche en temps réel", "enabled": true },
-    { "label": "Sidebar avec catégories filtrables", "enabled": true },
-    { "label": "Panier interactif avec badge compteur", "enabled": true },
-    { "label": "Page détail produit", "enabled": true },
-    { "label": "Page récapitulatif de commande", "enabled": true },
-    { "label": "8 produits avec prix et descriptions", "enabled": true }
+    { "label": "Product grid with live search", "enabled": true },
+    { "label": "Sidebar with filterable categories", "enabled": true },
+    { "label": "Interactive cart with badge counter", "enabled": true },
+    { "label": "Product detail page", "enabled": true },
+    { "label": "Order summary page", "enabled": true },
+    { "label": "8 sample products with prices and descriptions", "enabled": true }
   ]
 }
 
-## DEMANDE UTILISATEUR:
+## USER REQUEST:
 "${rawPrompt}"`;
 
-    try {
-      const result = await analysisModel.generateContent({
-        contents: [{ role: 'user', parts: [{ text: analyzerPrompt }] }],
-        generationConfig: {
-          maxOutputTokens: 2048,
-          temperature: 0.3,
-          responseMimeType: 'application/json',
-        },
-      });
+    const fallback = {
+      enrichedPrompt: rawPrompt,
+      appName: 'Application',
+      detectedType: 'custom',
+      recommendedStack: 'frontend',
+      recommendedDb: 'mongodb',
+      recommendedArch: 'feature',
+      features: [{ label: 'AI-generated interface', enabled: true }],
+    };
 
-      const raw = result.response.text().trim();
-      const parsed = JSON.parse(raw);
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        if (attempt > 0) {
+          await new Promise((r) => setTimeout(r, 900 + attempt * 400));
+          this.logger.warn(`WebMaker analyze retry ${attempt + 1}/3 → ${modelId}`);
+        }
 
-      return {
-        enrichedPrompt: parsed.enrichedPrompt || rawPrompt,
-        appName: parsed.appName || 'Application',
-        detectedType: parsed.detectedType || 'custom',
-        recommendedStack: parsed.recommendedStack || 'frontend',
-        recommendedDb: parsed.recommendedDb || 'mongodb',
-        recommendedArch: parsed.recommendedArch || 'feature',
-        features: Array.isArray(parsed.features) ? parsed.features : [],
-      };
-    } catch (error) {
-      this.logger.warn(`Prompt analysis failed: ${(error as Error).message}`);
-      return {
-        enrichedPrompt: rawPrompt,
-        appName: 'Application',
-        detectedType: 'custom',
-        recommendedStack: 'frontend',
-        recommendedDb: 'mongodb',
-        recommendedArch: 'feature',
-        features: [{ label: 'Interface générée par IA', enabled: true }],
-      };
+        const result = await analysisModel.generateContent({
+          contents: [{ role: 'user', parts: [{ text: analyzerPrompt }] }],
+          generationConfig: {
+            maxOutputTokens: 4096,
+            temperature: 0.3,
+            responseMimeType: 'application/json',
+          },
+        });
+
+        const raw = result.response.text().trim();
+        if (!raw) {
+          throw new Error('Empty analysis response');
+        }
+
+        const jsonStr = this.extractJsonForParse(raw);
+        const parsed = JSON.parse(jsonStr);
+
+        return {
+          enrichedPrompt: parsed.enrichedPrompt || rawPrompt,
+          appName: parsed.appName || 'Application',
+          detectedType: parsed.detectedType || 'custom',
+          recommendedStack: parsed.recommendedStack || 'frontend',
+          recommendedDb: parsed.recommendedDb || 'mongodb',
+          recommendedArch: parsed.recommendedArch || 'feature',
+          features: Array.isArray(parsed.features) ? parsed.features : [],
+        };
+      } catch (error) {
+        const msg = (error as Error).message;
+        const transient = this.isTransientGeminiNetworkError(error);
+        const lastAttempt = attempt === 2;
+        if (!lastAttempt && (transient || msg.includes('JSON') || msg.includes('Unexpected end'))) {
+          continue;
+        }
+        this.logger.warn(`Prompt analysis failed: ${msg}`);
+        return fallback;
+      }
     }
+
+    return fallback;
   }
 
   async generateDescription(
@@ -610,21 +771,21 @@ ${frontendCode.substring(0, 12000)}`;
       if (prior && prior.length >= 100) {
         const result = await descGenModel.generateContent([
           {
-            text: `Demande utilisateur : "${prompt}"
+            text: `User request: "${prompt}"
 
-Il s'agit d'une MODIFICATION d'interface (fichier React avant → après). Compare les extraits.
+This is an interface MODIFICATION (React file before → after). Compare the excerpts.
 
-AVANT (extrait) :
+BEFORE (excerpt):
 ${prior.substring(0, 8000)}
 
-APRÈS (extrait) :
+AFTER (excerpt):
 ${code.substring(0, 8000)}
 
-Rédige EXACTEMENT 2 phrases courtes en français pour l'utilisateur :
-1) Qu'est-ce qui a changé de visible ou de comportement pour répondre à la demande (sois précis : couleurs, textes, mise en page, nouvelles sections, suppressions).
-2) Si la demande comportait plusieurs points, confirme qu'ils sont traités ; si un point reste flou ou absent, dis-le en une courte remarque.
+Write EXACTLY 2 short sentences in English for the user:
+1) What visibly or behaviorally changed to match the request (be specific: colors, copy, layout, new sections, removals).
+2) If the request had several points, confirm they are addressed; if something is still unclear or missing, say so briefly.
 
-Pas de code, pas de markdown.`,
+No code, no markdown.`,
           },
         ]);
         return result.response.text().trim();
@@ -632,12 +793,12 @@ Pas de code, pas de markdown.`,
 
       const result = await descGenModel.generateContent([
         {
-          text: `Describe in 1-2 SHORT sentences in French what this React UI contains. Be specific about interactive features. No code.\n\nPrompt: "${prompt}"\nCode excerpt:\n${code.substring(0, 1500)}`,
+          text: `Describe in 1-2 SHORT sentences in English what this React UI contains. Be specific about interactive features. No code.\n\nPrompt: "${prompt}"\nCode excerpt:\n${code.substring(0, 1500)}`,
         },
       ]);
       return result.response.text().trim();
     } catch {
-      return 'Composant généré avec succès.';
+      return 'Component generated successfully.';
     }
   }
 }

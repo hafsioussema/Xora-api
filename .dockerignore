@@ -1,0 +1,47 @@
+# Dependencies
+node_modules
+
+# Build output
+dist
+
+# Git
+.git
+.gitignore
+
+# Environment
+.env
+.env.*
+
+# IDE
+.vscode
+.idea
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Docker
+docker-compose.yml
+Dockerfile
+
+# Misc
+*.md
+*.log
+out.txt
+build_log.txt
+uploads/
+test/
+scripts/
+.backups/
+ai-trading-assistant/
+nginx-n8n.conf
+moondream_mock_server.py
+requirements-moondream.txt
+jest.config.js
+*.js
+!nest-cli.json
+.npmrc.tmp
+.pct-balances.json.migrated.bak
+.treasury-account.json

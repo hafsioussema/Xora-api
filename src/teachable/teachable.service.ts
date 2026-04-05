@@ -84,7 +84,7 @@ export class TeachableService {
         modality: string;
         modelTopology: string;
         modelWeightSpecs: string;
-        modelWeightData: string;
+        modelWeightData?: string;
         classLabels: { index: number; id: string; name: string }[];
         classes?: any[];
         hyperparameters?: any;

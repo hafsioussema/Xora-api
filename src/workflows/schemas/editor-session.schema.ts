@@ -31,6 +31,10 @@ export class EditorSession {
   @Prop({ default: false })
   isRevoked: boolean;
 
+  @ApiProperty({ description: 'Cached n8n auth cookie for this session' })
+  @Prop()
+  n8nAuthCookie: string;
+
   @ApiProperty({ description: 'IP address of the client that created this session' })
   @Prop()
   ipAddress: string;

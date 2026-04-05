@@ -345,4 +345,30 @@ export class NFTController {
   async getNFTById(@Param('id') id: string): Promise<any> {
     return this.nftService.getNFTById(id);
   }
+
+  @Post(':id/evm-mint')
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth('JWT')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Mint an NFT on EVM (server-side)' })
+  @ApiResponse({ status: 200, description: 'NFT minted successfully on EVM' })
+  @ApiResponse({ status: 400, description: 'Bad request — NFT not found or already minted' })
+  async mintOnEVM(
+    @Param('id') id: string,
+  ): Promise<any> {
+    return this.nftService.mintOnEVM(id);
+  }
+
+  @Post(':id/solana-server-mint')
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth('JWT')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Mint an NFT on Solana (server-side)' })
+  @ApiResponse({ status: 200, description: 'NFT minted successfully on Solana' })
+  @ApiResponse({ status: 400, description: 'Bad request — NFT not found or already minted' })
+  async mintOnSolanaServer(
+    @Param('id') id: string,
+  ): Promise<any> {
+    return this.nftService.mintOnSolanaServer(id);
+  }
 }

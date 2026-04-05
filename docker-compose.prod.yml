@@ -1,0 +1,21 @@
+services:
+  promptchain-api:
+    # Production image published by GitHub Actions
+    image: ${PROMPTCHAIN_API_IMAGE:-ghcr.io/${GITHUB_REPOSITORY_OWNER:-hafsioussema}/promptchain-api:latest}
+    build: !reset null
+    pull_policy: always
+    restart: always
+    ports:
+      - "3001:3001"
+    environment:
+      - NODE_ENV=production
+      - PORT=3001
+    env_file:
+      - .env
+    # Disable development bind mounts in production
+    volumes: !reset []
+    networks:
+      - n8n_network
+    depends_on:
+      - redis
+      - ollama

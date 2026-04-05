@@ -25,6 +25,6 @@ jobs:
           script: |
             cd /opt/promptchain/PromptChain-api
             echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u ${{ github.actor }} --password-stdin
-            docker compose pull promptchain-api
-            docker compose up -d promptchain-api
+            docker compose --env-file .env.prod -f docker-compose.yml -f docker-compose.prod.yml -f docker-compose.prod-vm.yml pull promptchain-api
+            docker compose --env-file .env.prod -f docker-compose.yml -f docker-compose.prod.yml -f docker-compose.prod-vm.yml up -d promptchain-api nginx-n8n n8n
             docker image prune -f

@@ -74,6 +74,9 @@ export class NFT {
 
   @Prop()
   solanaTxHash?: string;
+
+  @Prop({ default: true })
+  generatorDraft: boolean;
 }
 
 export const NFTSchema = SchemaFactory.createForClass(NFT);

@@ -2,6 +2,7 @@ import {
   Controller,
   Post,
   Get,
+  Delete,
   Param,
   Query,
   Res,
@@ -323,5 +324,35 @@ export class NFTController {
   })
   async getNFTById(@Param('id') id: string): Promise<any> {
     return this.nftService.getNFTById(id);
+  }
+
+  @Get('jobs/:jobId')
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth('JWT')
+  @ApiOperation({ summary: 'Get NFT generation job status by job ID' })
+  @ApiResponse({ status: 200, description: 'Job status retrieved successfully' })
+  @ApiResponse({ status: 404, description: 'Job not found' })
+  async getJobStatus(@Param('jobId') jobId: string): Promise<any> {
+    return this.nftService.getJobStatus(jobId);
+  }
+
+  @Delete(':id')
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth('JWT')
+  @ApiOperation({ summary: 'Delete an NFT' })
+  @ApiResponse({ status: 200, description: 'NFT deleted successfully' })
+  @ApiResponse({ status: 404, description: 'NFT not found' })
+  async deleteNFT(@Param('id') id: string): Promise<{ success: boolean }> {
+    return this.nftService.deleteNFT(id);
+  }
+
+  @Post(':id/transfer')
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth('JWT')
+  @ApiOperation({ summary: 'Transfer NFT from generator draft to collection' })
+  @ApiResponse({ status: 200, description: 'NFT transferred successfully' })
+  @ApiResponse({ status: 404, description: 'NFT not found' })
+  async transferToCollection(@Param('id') id: string): Promise<{ success: boolean }> {
+    return this.nftService.transferToCollection(id);
   }
 }

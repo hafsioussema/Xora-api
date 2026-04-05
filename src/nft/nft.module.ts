@@ -4,6 +4,7 @@ import { ConfigModule } from '@nestjs/config';
 import { BullModule } from '@nestjs/bullmq';
 import { NFTController } from './nft.controller';
 import { NFTService } from './nft.service';
+import { NFTProcessor } from './nft.processor';
 import { NFT, NFTSchema } from './schemas/nft.schema';
 import { User, UserSchema } from '../users/schemas/user.schema';
 
@@ -19,7 +20,7 @@ import { User, UserSchema } from '../users/schemas/user.schema';
     }),
   ],
   controllers: [NFTController],
-  providers: [NFTService],
+  providers: [NFTService, NFTProcessor],
   exports: [NFTService],
 })
 export class NFTModule { }

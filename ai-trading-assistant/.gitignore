@@ -33,6 +33,7 @@ nohup.out
 # ML Models (large files)
 models/*.pkl
 models/*.joblib
+models/**/*.joblib
 models/*.h5
 models/*.pt
 models/*.onnx

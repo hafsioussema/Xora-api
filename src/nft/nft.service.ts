@@ -191,7 +191,7 @@ export class NFTService {
       console.error('[NFTService] Failed to generate rich metadata with Gemini, falling back to simple text:', err);
     }
 
-    // 4) Save to DB
+    // 4) Save to DB (as draft - not in My NFTs yet)
     const nft = new this.nftModel({
       prompt,
       modelId,
@@ -202,6 +202,7 @@ export class NFTService {
       tokenURI,
       userId,
       creditsUsed,
+      generatorDraft: true,
       metadata: {
         name,
         description,
@@ -851,12 +852,12 @@ export class NFTService {
   // ═════════════════════ QUERIES ═════════════════════
 
   async getUserNFTs(userId: string): Promise<any[]> {
-    const nfts = await this.nftModel.find({ userId }).sort({ createdAt: -1 }).exec();
+    const nfts = await this.nftModel.find({ userId, generatorDraft: { $ne: true } }).sort({ createdAt: -1 }).exec();
     return nfts.map(nft => this.formatNFTResponse(nft));
   }
 
   async getUserNFTsByMultipleIds(userIds: string[]): Promise<any[]> {
-    const nfts = await this.nftModel.find({ userId: { $in: userIds } }).sort({ createdAt: -1 }).exec();
+    const nfts = await this.nftModel.find({ userId: { $in: userIds }, generatorDraft: { $ne: true } }).sort({ createdAt: -1 }).exec();
     return nfts.map(nft => this.formatNFTResponse(nft));
   }
 
@@ -885,6 +886,20 @@ export class NFTService {
     await this.nftModel.findByIdAndUpdate(nftId, { metadata: updatedMetadata });
     const updated = await this.nftModel.findById(nftId).exec();
     return this.formatNFTResponse(updated);
+  }
+
+  async deleteNFT(id: string): Promise<{ success: boolean }> {
+    const nft = await this.nftModel.findById(id).exec();
+    if (!nft) throw new BadRequestException('NFT not found');
+    await this.nftModel.findByIdAndDelete(id).exec();
+    return { success: true };
+  }
+
+  async transferToCollection(id: string): Promise<{ success: boolean }> {
+    const nft = await this.nftModel.findById(id).exec();
+    if (!nft) throw new BadRequestException('NFT not found');
+    await this.nftModel.findByIdAndUpdate(id, { generatorDraft: false });
+    return { success: true };
   }
 
   // ═════════════════════ HELPERS ═════════════════════

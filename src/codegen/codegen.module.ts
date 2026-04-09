@@ -12,6 +12,7 @@ import { VisualEditorService } from './services/visual-editor.service';
 import { WebMakerService } from './services/web-maker.service';
 import { ProjectExporterService } from './services/project-exporter.service';
 import { GeminiService } from './services/gemini.service';
+import { GithubPublisherService } from './services/github-publisher.service';
 import { WebMakerGateway } from './web-maker.gateway';
 
 @Module({
@@ -26,6 +27,7 @@ import { WebMakerGateway } from './web-maker.gateway';
         WebMakerService,
         ProjectExporterService,
         GeminiService,
+        GithubPublisherService,
         WebMakerGateway,
     ],
     exports: [AICodeGenerationOrchestratorService, HardhatCompilerService, GeminiService],

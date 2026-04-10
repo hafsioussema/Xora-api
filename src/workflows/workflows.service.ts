@@ -284,9 +284,9 @@ export class WorkflowsService {
         for (const local of localWorkflows) {
             if (local.n8nWorkflowId && !n8nIds.has(local.n8nWorkflowId) && local.n8nWorkflowJson) {
                 try {
-                    // Restore in INACTIVE mode to avoid publish-time failures when credentials are missing.
-                    // Credentials can be reattached manually in n8n editor after restore.
-                    const result = await this.n8nService.deployWorkflow(local.n8nWorkflowJson, false);
+                    // Restore in INACTIVE mode and strip credentials from historical JSON.
+                    // Stale credential IDs are instance-specific and can break restore.
+                    const result = await this.n8nService.deployWorkflow(local.n8nWorkflowJson, false, true);
                     await this.workflowModel.updateOne(
                         { _id: local._id },
                         {

@@ -30,7 +30,7 @@ services:
     environment:
       - MONGODB_URI=${MONGODB_URI}
       - FRONTEND_URL=${FRONTEND_URL}
-      - N8N_URL=http://n8n:5678/api/v1
+      - N8N_URL=${N8N_URL:-http://n8n:5678/api/v1}
       - N8N_EMBED_URL=${N8N_EMBED_URL}
       - N8N_EDITOR_URL=${N8N_EMBED_URL}
       - NEXT_PUBLIC_N8N_URL=${N8N_EMBED_URL}

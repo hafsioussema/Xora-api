@@ -5,13 +5,13 @@ import { RAGWorkflowGeneratorService } from '../services/rag-workflow-generator.
 import { GenerateWorkflowDto, GenerateWorkflowResponseDto } from '../dto/generate-workflow.dto';
 import { AIScreenshotOrchestratorService } from '../services/ai-screenshot-orchestrator.service';
 import {
-  ScreenshotUploadDto,
-  WorkflowStructureAnalysis,
-  WorkflowCorrectionDto,
-  WorkflowPreviewDto,
-  ApplyScreenshotWorkflowDto,
-  ApplyScreenshotResponseDto,
-  QualityReport,
+    ScreenshotUploadDto,
+    WorkflowStructureAnalysis,
+    WorkflowCorrectionDto,
+    WorkflowPreviewDto,
+    ApplyScreenshotWorkflowDto,
+    ApplyScreenshotResponseDto,
+    QualityReport,
 } from '../dto/screenshot-analysis.dto';
 import { ApiTags, ApiOperation, ApiResponse, ApiBearerAuth } from '@nestjs/swagger';
 import { WorkflowsService } from '../../workflows/workflows.service';
@@ -24,7 +24,7 @@ type WorkflowBillableFeature = 'workflow-generation' | 'screenshot-analysis' | '
  * Screenshot/Sketch flow uses single-agent Gemini vision with RAG context.
  */
 @ApiTags('AI Workflows')
-@ApiBearerAuth()
+@ApiBearerAuth('JWT')
 @Controller('ai')
 export class AIWorkflowController {
     private readonly logger = new Logger(AIWorkflowController.name);
@@ -36,7 +36,7 @@ export class AIWorkflowController {
         private readonly pctBillingService: PctBillingService,
     ) { }
 
-    
+
     /**
      * Handle API errors with proper HTTP status codes
      */
@@ -46,7 +46,7 @@ export class AIWorkflowController {
         }
 
         const errorMessage = error?.message || error?.toString() || 'Unknown error';
-        
+
         // Check for Gemini API quota error
         if (error?.status === 429 || errorMessage.includes('Too Many Requests') || errorMessage.includes('quota')) {
             this.logger.error(`❌ API Quota Exceeded: ${errorMessage}`);
@@ -60,7 +60,7 @@ export class AIWorkflowController {
                 HttpStatus.TOO_MANY_REQUESTS,
             );
         }
-        
+
         // Check for authentication errors
         if (error?.status === 401 || errorMessage.includes('Invalid API key') || errorMessage.includes('unauthorized')) {
             this.logger.error(`❌ Authentication Error: ${errorMessage}`);
@@ -73,7 +73,7 @@ export class AIWorkflowController {
                 HttpStatus.UNAUTHORIZED,
             );
         }
-        
+
         // Check for rate limiting
         if (error?.status === 403 || errorMessage.includes('rate limit') || errorMessage.includes('Rate limit')) {
             this.logger.error(`❌ Rate Limited: ${errorMessage}`);
@@ -87,7 +87,7 @@ export class AIWorkflowController {
                 HttpStatus.FORBIDDEN,
             );
         }
-        
+
         // Generic API error
         this.logger.error(`❌ API Error: ${errorMessage}`);
         throw new HttpException(
@@ -148,9 +148,9 @@ export class AIWorkflowController {
         };
     }
 
-/**
-     * Generate a new n8n workflow using RAG (Retrieval-Augmented Generation)
-     */
+    /**
+         * Generate a new n8n workflow using RAG (Retrieval-Augmented Generation)
+         */
     @Post('generate')
     @UseGuards(JwtAuthGuard)
     @ApiOperation({

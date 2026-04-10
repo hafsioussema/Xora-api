@@ -8,7 +8,7 @@ on:
 env:
   REGISTRY: ghcr.io
   # Keep image name aligned with docker-compose.prod.yml defaults
-  IMAGE_NAME: ${{ github.repository }}-api
+  IMAGE_NAME: ${{ github.repository_owner }}/promptchain-api
 
 jobs:
   build-and-push-image:

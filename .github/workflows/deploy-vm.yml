@@ -23,8 +23,17 @@ jobs:
           username: ${{ secrets.SERVER_USERNAME }}
           key: ${{ secrets.SERVER_SSH_KEY }}
           script: |
+            set -euo pipefail
             cd /opt/promptchain/PromptChain-api
+
+            CURRENT_BRANCH=$(git rev-parse --abbrev-ref HEAD)
+            if [ "$CURRENT_BRANCH" != "production" ]; then
+              git checkout production
+            fi
+            git pull --ff-only origin production
+
             echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u ${{ github.actor }} --password-stdin
-            docker compose --env-file .env.prod -f docker-compose.yml -f docker-compose.prod.yml -f docker-compose.prod-vm.yml pull promptchain-api
+            docker compose --env-file .env.prod -f docker-compose.yml -f docker-compose.prod.yml -f docker-compose.prod-vm.yml config > /tmp/promptchain-compose-config.yaml
+            docker compose --env-file .env.prod -f docker-compose.yml -f docker-compose.prod.yml -f docker-compose.prod-vm.yml pull promptchain-api n8n nginx-n8n
             docker compose --env-file .env.prod -f docker-compose.yml -f docker-compose.prod.yml -f docker-compose.prod-vm.yml up -d promptchain-api nginx-n8n n8n
             docker image prune -f

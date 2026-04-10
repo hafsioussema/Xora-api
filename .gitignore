@@ -37,4 +37,5 @@ ai-trading-assistant/debug_output.txt
 ai-trading-assistant/test_binance_direct.py
 ai-trading-assistant/tests/
 *.md
+!DEPLOY_VM_PROD_GUIDE.md
 START_LOCAL.sh

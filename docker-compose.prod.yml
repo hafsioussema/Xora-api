@@ -3,6 +3,7 @@ services:
     # Production image published by GitHub Actions
     image: ${PROMPTCHAIN_API_IMAGE:-ghcr.io/${GITHUB_REPOSITORY_OWNER:-hafsioussema}/promptchain-api:latest}
     build: !reset null
+    command: !reset null
     pull_policy: always
     restart: always
     ports:

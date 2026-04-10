@@ -3,22 +3,31 @@ import { ConfigModule } from '@nestjs/config';
 import { UsersModule } from '../users/users.module';
 import { CodegenController } from './codegen.controller';
 import { VisualEditorController } from './visual-editor.controller';
+import { WebMakerController } from './web-maker.controller';
 import { AICodeGenerationOrchestratorService } from './services/ai-codegen-orchestrator.service';
 import { BlueprintGeneratorService } from './services/blueprint-generator.service';
 import { SolidityCodeGeneratorService } from './services/solidity-generator.service';
 import { HardhatCompilerService } from './services/hardhat-compiler.service';
 import { VisualEditorService } from './services/visual-editor.service';
+import { WebMakerService } from './services/web-maker.service';
+import { ProjectExporterService } from './services/project-exporter.service';
+import { GeminiService } from './services/gemini.service';
+import { WebMakerGateway } from './web-maker.gateway';
 
 @Module({
     imports: [ConfigModule, UsersModule],
-    controllers: [CodegenController, VisualEditorController],
+    controllers: [CodegenController, VisualEditorController, WebMakerController],
     providers: [
         AICodeGenerationOrchestratorService,
         BlueprintGeneratorService,
         SolidityCodeGeneratorService,
         HardhatCompilerService,
         VisualEditorService,
+        WebMakerService,
+        ProjectExporterService,
+        GeminiService,
+        WebMakerGateway,
     ],
-    exports: [AICodeGenerationOrchestratorService, HardhatCompilerService],
+    exports: [AICodeGenerationOrchestratorService, HardhatCompilerService, GeminiService],
 })
 export class CodegenModule { }

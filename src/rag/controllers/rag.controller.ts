@@ -18,6 +18,7 @@ import { KnowledgeBaseService } from '../services/knowledge-base.service';
 import * as path from 'path';
 import * as crypto from 'crypto';
 import * as fs from 'fs';
+import { ApiBearerAuth } from '@nestjs/swagger';
 
 // Assurez-vous que le répertoire existe
 const uploadDir = './uploads/knowledge-bases';
@@ -26,6 +27,7 @@ if (!fs.existsSync(uploadDir)) {
 }
 
 @Controller('rag')
+@ApiBearerAuth('JWT')
 @UseGuards(JwtAuthGuard)
 export class RAGController {
 

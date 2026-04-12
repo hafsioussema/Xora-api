@@ -35,5 +35,5 @@ jobs:
             echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u ${{ github.actor }} --password-stdin
             docker compose --env-file .env.prod -f docker-compose.yml -f docker-compose.prod.yml -f docker-compose.prod-vm.yml config > /tmp/promptchain-compose-config.yaml
             docker compose --env-file .env.prod -f docker-compose.yml -f docker-compose.prod.yml -f docker-compose.prod-vm.yml pull promptchain-api n8n nginx-n8n
-            docker compose --env-file .env.prod -f docker-compose.yml -f docker-compose.prod.yml -f docker-compose.prod-vm.yml up -d promptchain-api nginx-n8n n8n
+            docker compose --env-file .env.prod -f docker-compose.yml -f docker-compose.prod.yml -f docker-compose.prod-vm.yml up -d --force-recreate promptchain-api nginx-n8n n8n
             docker image prune -f

@@ -89,7 +89,7 @@ services:
     environment:
       - NODE_ENV=development
       - PORT=3001
-      - NODE_OPTIONS=--max-old-space-size=4096
+      - NODE_OPTIONS=${PROMPTCHAIN_API_NODE_OPTIONS:---max-old-space-size=3072}
       - REDIS_HOST=redis
       - OLLAMA_API_URL=http://ollama:11434
       - MONGODB_URI=mongodb://host.docker.internal:27017/promptchain
@@ -98,7 +98,9 @@ services:
       - NEXT_PUBLIC_N8N_URL=http://n8n:5678
     env_file:
       - .env
-    command: sh -c "npm install --ignore-scripts --no-audit --no-fund && npm run start:dev"
+    command: sh -c "if [ ! -d /app/node_modules/@nestjs ]; then npm install --ignore-scripts --no-audit --no-fund; fi && npm run start:dev"
+    mem_limit: ${PROMPTCHAIN_API_MEM_LIMIT:-4g}
+    mem_reservation: ${PROMPTCHAIN_API_MEM_RESERVATION:-1500m}
     volumes:
       # MAGIE DU DEV : Le dossier de ton ordi est synchronisé *en direct* dans le conteneur !
       # Modifier un fichier dans VSCode mettra à jour l'API sans rebuild de l'image.
@@ -143,6 +145,8 @@ services:
       - n8n_network
 
   ai-trading-assistant:
+    profiles:
+      - ai-assistant
     build:
       context: ./ai-trading-assistant
       dockerfile: Dockerfile

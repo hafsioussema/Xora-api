@@ -1,8 +1,9 @@
-import { Controller, Post, Body, Logger, UseGuards, Req, Res, HttpException, HttpStatus } from '@nestjs/common';
+import { Controller, Post, Body, Logger, UseGuards, Req, Res, HttpException, HttpStatus, Get, Query } from '@nestjs/common';
 import { Response } from 'express';
 import { UsersService } from '../users/users.service';
 import { WebMakerService } from './services/web-maker.service';
 import { ProjectExporterService, Architecture, StackTier, DbType } from './services/project-exporter.service';
+import { GithubPublisherService } from './services/github-publisher.service';
 import { IsString, IsNotEmpty, IsOptional, IsIn } from 'class-validator';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { ApiBearerAuth } from '@nestjs/swagger';
@@ -38,6 +39,14 @@ class ExportProjectDto {
   @IsOptional()
   projectName?: string;
 
+  @IsOptional()
+  @IsIn(['public', 'private'])
+  repositoryVisibility?: 'public' | 'private';
+
+  @IsString()
+  @IsOptional()
+  repositoryDescription?: string;
+
   /** Aligné sur ALLOWED_WEBMAKER_CODEGEN_MODEL_IDS ; IDs invalides → résolution côté serveur (env / défaut). */
   @IsString()
   @IsOptional()
@@ -64,6 +73,8 @@ class ProjectTreeDto {
   dbType?: DbType;
 }
 
+class GithubAuthorizeDto extends ExportProjectDto {}
+
 @Controller('codegen/web-maker')
 export class WebMakerController {
   private readonly logger = new Logger(WebMakerController.name);
@@ -72,6 +83,7 @@ export class WebMakerController {
     private readonly webMakerService: WebMakerService,
     private readonly usersService: UsersService,
     private readonly projectExporter: ProjectExporterService,
+    private readonly githubPublisher: GithubPublisherService,
   ) {}
 
   @Post('generate')
@@ -135,5 +147,53 @@ export class WebMakerController {
       dto.dbType || 'mongodb',
     );
     return { files: files.map(f => ({ path: f.path, size: f.content.length })) };
+  }
+
+  @Post('github/authorize')
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth('JWT')
+  async authorizeGithubPush(@Req() req: any, @Body() dto: GithubAuthorizeDto) {
+    const userId = req.user.sub || req.user.userId;
+    const authUrl = this.githubPublisher.getAuthUrl(userId, {
+      code: dto.code,
+      architecture: dto.architecture,
+      stackTier: dto.stackTier,
+      dbType: dto.dbType || 'mongodb',
+      projectName: dto.projectName || 'promptchain-app',
+      codegenModelId: dto.codegenModelId,
+      repositoryVisibility: dto.repositoryVisibility || 'public',
+      repositoryDescription: dto.repositoryDescription,
+    });
+    return { authUrl };
+  }
+
+  @Get('github/callback')
+  async githubCallback(
+    @Query('code') code: string,
+    @Query('state') state: string,
+    @Res() res: Response,
+  ) {
+    if (!code || !state) {
+      const redirect = this.githubPublisher.getCallbackRedirectUrl(false, { error: 'missing_params' });
+      return res.redirect(redirect);
+    }
+
+    try {
+      const { repositoryUrl, repositoryName, repositoryVisibility, defaultBranch } =
+        await this.githubPublisher.handleOAuthCallback(code, state);
+      const redirect = this.githubPublisher.getCallbackRedirectUrl(true, {
+        github_repo_url: repositoryUrl,
+        github_repo_name: repositoryName,
+        github_repo_visibility: repositoryVisibility,
+        github_repo_branch: defaultBranch,
+      });
+      return res.redirect(redirect);
+    } catch (error: any) {
+      this.logger.error(`GitHub push failed in callback: ${error.message}`, error.stack);
+      const redirect = this.githubPublisher.getCallbackRedirectUrl(false, {
+        error: 'github_push_failed',
+      });
+      return res.redirect(redirect);
+    }
   }
 }

@@ -7,17 +7,23 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { TeachableProject, TeachableProjectDocument } from './schemas/teachable-project.schema';
 import { DatasetListing, DatasetListingDocument } from './schemas/dataset-marketplace.schema';
+import { UsersService } from '../users/users.service';
 
 // Directory for dataset sample files
 const DATASETS_DIR = path.join(process.cwd(), 'uploads', 'datasets');
 
 @Injectable()
 export class TeachableService {
+    // ── PCT Pricing Constants ──
+    private static readonly PCT_COST_ADVANCED_TRAINING = 50;
+    private static readonly PCT_COST_API_DEPLOYMENT = 100;
+
     constructor(
         @InjectModel(TeachableProject.name)
         private projectModel: Model<TeachableProjectDocument>,
         @InjectModel(DatasetListing.name)
         private datasetModel: Model<DatasetListingDocument>,
+        private readonly usersService: UsersService,
     ) {
         // Ensure uploads directory exists
         if (!fs.existsSync(DATASETS_DIR)) {
@@ -90,6 +96,16 @@ export class TeachableService {
         return project;
     }
 
+    // ── Advanced Training PCT Deduction ──
+
+    async deductForAdvancedTraining(userId: string): Promise<{ success: boolean; pctBalance: number; error?: string }> {
+        const result = await this.usersService.deductPctBalanceById(userId, TeachableService.PCT_COST_ADVANCED_TRAINING);
+        if (!result.success) {
+            return { success: false, pctBalance: result.newBalance, error: result.error || `Insufficient PCT balance: ${TeachableService.PCT_COST_ADVANCED_TRAINING} PCT required` };
+        }
+        return { success: true, pctBalance: result.newBalance };
+    }
+
     // ── API Deployment ──
 
     async deployAsApi(userId: string, data: {
@@ -103,35 +119,48 @@ export class TeachableService {
         hyperparameters?: any;
         modelWeights?: string;
     }) {
-        const apiKey = `tm_${randomBytes(24).toString('hex')}`;
+        // ── Backend PCT deduction ──
+        const deductResult = await this.usersService.deductPctBalanceById(userId, TeachableService.PCT_COST_API_DEPLOYMENT);
+        if (!deductResult.success) {
+            throw new BadRequestException(deductResult.error || `Insufficient PCT balance: ${TeachableService.PCT_COST_API_DEPLOYMENT} PCT required for deployment`);
+        }
 
-        // Create a new project (or could update existing)
-        const project = new this.projectModel({
-            userId: new Types.ObjectId(userId),
-            name: data.name || 'API Model',
-            modality: data.modality || 'image',
-            classes: data.classes || data.classLabels.map(l => ({ id: l.id, name: l.name, sampleCount: 0 })),
-            modelWeights: data.modelWeights || '{}',
-            hyperparameters: data.hyperparameters || { epochs: 50, learningRate: 0.001, batchSize: 16 },
-            shareToken: randomBytes(16).toString('hex'),
-            isPublic: false,
-            apiKey,
-            isDeployed: true,
-            deployedModelTopology: data.modelTopology,
-            deployedModelWeightSpecs: data.modelWeightSpecs,
-            deployedModelWeightData: data.modelWeightData,
-            deployedClassLabels: data.classLabels,
-            apiCallCount: 0,
-        });
+        try {
+            const apiKey = `tm_${randomBytes(24).toString('hex')}`;
 
-        await project.save();
+            // Create a new project (or could update existing)
+            const project = new this.projectModel({
+                userId: new Types.ObjectId(userId),
+                name: data.name || 'API Model',
+                modality: data.modality || 'image',
+                classes: data.classes || data.classLabels.map(l => ({ id: l.id, name: l.name, sampleCount: 0 })),
+                modelWeights: data.modelWeights || '{}',
+                hyperparameters: data.hyperparameters || { epochs: 50, learningRate: 0.001, batchSize: 16 },
+                shareToken: randomBytes(16).toString('hex'),
+                isPublic: false,
+                apiKey,
+                isDeployed: true,
+                deployedModelTopology: data.modelTopology,
+                deployedModelWeightSpecs: data.modelWeightSpecs,
+                deployedModelWeightData: data.modelWeightData,
+                deployedClassLabels: data.classLabels,
+                apiCallCount: 0,
+            });
 
-        return {
-            apiKey,
-            projectId: project._id.toString(),
-            endpoint: `/teachable/api/predict`,
-            classLabels: data.classLabels,
-        };
+            await project.save();
+
+            return {
+                apiKey,
+                projectId: project._id.toString(),
+                endpoint: `/teachable/api/predict`,
+                classLabels: data.classLabels,
+                pctBalance: deductResult.newBalance,
+            };
+        } catch (error: any) {
+            // Refund PCT on deployment failure
+            try { await this.usersService.creditPctBalanceById(userId, TeachableService.PCT_COST_API_DEPLOYMENT); } catch (_) {}
+            throw new InternalServerErrorException(`Deployment failed: ${error.message}`);
+        }
     }
 
     async predictWithApiKey(apiKey: string, inputData: number[]) {
@@ -422,6 +451,12 @@ export class TeachableService {
             throw new BadRequestException('Already purchased.');
         }
 
+        // ── Backend PCT deduction ──
+        const deductResult = await this.usersService.deductPctBalanceById(userId, dataset.price);
+        if (!deductResult.success) {
+            throw new BadRequestException(deductResult.error || `Insufficient PCT balance: ${dataset.price} PCT required`);
+        }
+
         // Record the purchase
         dataset.purchasedBy.push(userObjId);
         dataset.downloads = (dataset.downloads || 0) + 1;
@@ -442,6 +477,7 @@ export class TeachableService {
             classes: sampleData,
             commission: Math.round(dataset.price * this.PLATFORM_COMMISSION_RATE),
             creatorEarnings: Math.round(dataset.price * (1 - this.PLATFORM_COMMISSION_RATE)),
+            pctBalance: deductResult.newBalance,
         };
     }
 

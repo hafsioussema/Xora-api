@@ -13,6 +13,7 @@ logger = logging.getLogger(__name__)
 router = APIRouter(
     prefix="/api/v1/data",
     tags=["Data Collector"],
+    dependencies=[Depends(get_authenticated_user_id)],
 )
 
 
@@ -24,7 +25,7 @@ def _service(db: AsyncIOMotorDatabase = Depends(get_database)) -> DataCollectorS
 
 # ── Collection triggers ─────────────────────────────────────
 
-@router.post("/collect", dependencies=[Depends(get_authenticated_user_id)])
+@router.post("/collect")
 async def collect_all_data(
     symbol: str = Query(default="HBAR/USDT"),
     svc: DataCollectorService = Depends(_service),
@@ -33,7 +34,7 @@ async def collect_all_data(
     return await svc.collect_all(symbol)
 
 
-@router.post("/collect/market", dependencies=[Depends(get_authenticated_user_id)])
+@router.post("/collect/market")
 async def collect_market(
     symbol: str = Query(default="HBAR/USDT"),
     timeframe: str = Query(default="1h"),
@@ -51,7 +52,7 @@ async def collect_market(
         raise HTTPException(status_code=500, detail=f"Failed to collect market data: {str(exc)}")
 
 
-@router.post("/collect/onchain", dependencies=[Depends(get_authenticated_user_id)])
+@router.post("/collect/onchain")
 async def collect_onchain(
     symbol: str = Query(default="HBAR"),
     svc: DataCollectorService = Depends(_service),
@@ -60,7 +61,7 @@ async def collect_onchain(
     return await svc.collect_onchain_metrics(symbol)
 
 
-@router.post("/collect/fear-greed", dependencies=[Depends(get_authenticated_user_id)])
+@router.post("/collect/fear-greed")
 async def collect_fear_greed(
     svc: DataCollectorService = Depends(_service),
 ):
@@ -68,7 +69,7 @@ async def collect_fear_greed(
     return await svc.collect_fear_greed()
 
 
-@router.post("/collect/news", dependencies=[Depends(get_authenticated_user_id)])
+@router.post("/collect/news")
 async def collect_news(
     symbol: str = Query(default="HBAR"),
     svc: DataCollectorService = Depends(_service),
@@ -77,23 +78,7 @@ async def collect_news(
     return await svc.collect_news_sentiment(symbol)
 
 
-@router.post("/collect/btc-dominance", dependencies=[Depends(get_authenticated_user_id)])
-async def collect_btc_dominance(
-    svc: DataCollectorService = Depends(_service),
-):
-    """Collect BTC dominance from CoinGecko."""
-    return await svc.collect_btc_dominance()
-
-
-@router.post("/collect/macro", dependencies=[Depends(get_authenticated_user_id)])
-async def collect_macro_signals(
-    svc: DataCollectorService = Depends(_service),
-):
-    """Collect macro proxy signals from public FRED endpoints."""
-    return await svc.collect_macro_signals()
-
-
-@router.post("/refresh", dependencies=[Depends(get_authenticated_user_id)])
+@router.post("/refresh")
 async def refresh_market_data(
     symbol: str = Query(default="HBAR/USDT"),
     timeframe: str = Query(default="1h"),
@@ -142,14 +127,3 @@ async def get_sentiment_data(
 ):
     """Query stored sentiment data."""
     return await svc.get_sentiment_data(symbol, limit)
-
-
-@router.get("/external/{symbol:path}")
-async def get_external_signals(
-    symbol: str,
-    signal_type: str | None = Query(default=None),
-    limit: int = Query(default=100, le=1000),
-    svc: DataCollectorService = Depends(_service),
-):
-    """Query stored external signals."""
-    return await svc.get_external_signals(symbol, signal_type=signal_type, limit=limit)

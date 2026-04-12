@@ -1,5 +1,5 @@
 """
-Repository wrapper for vector collections.
+Repository wrapper for ChromaDB vector collections.
 """
 from __future__ import annotations
 

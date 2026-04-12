@@ -4,7 +4,7 @@ Phase 3: Event-driven pipeline triggering with < 100ms updates.
 """
 import logging
 import asyncio
-from typing import Optional, Dict, Any, Coroutine
+from typing import Optional, Dict
 from datetime import datetime, timezone, timedelta
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
@@ -54,36 +54,6 @@ class RealTimeOrchestrator:
             'HBAR/USDT': 5.0,  # Alert on > 5% price move
         }
         self.enabled = True
-        self._background_tasks: set[asyncio.Task[Any]] = set()
-        self._background_task_metrics: dict[str, int] = {
-            "created": 0,
-            "completed": 0,
-            "failed": 0,
-            "cancelled": 0,
-        }
-
-    def _create_tracked_task(self, coro: Coroutine[Any, Any, Any], task_name: str) -> asyncio.Task[Any]:
-        task = asyncio.create_task(coro, name=task_name)
-        self._background_tasks.add(task)
-        self._background_task_metrics["created"] += 1
-        task.add_done_callback(self._on_tracked_task_done)
-        return task
-
-    def _on_tracked_task_done(self, task: asyncio.Task[Any]) -> None:
-        self._background_tasks.discard(task)
-
-        if task.cancelled():
-            self._background_task_metrics["cancelled"] += 1
-            logger.debug("🔹 Background task cancelled: %s", task.get_name())
-            return
-
-        exc = task.exception()
-        if exc is not None:
-            self._background_task_metrics["failed"] += 1
-            logger.error("❌ Background task failed: %s", task.get_name(), exc_info=exc)
-            return
-
-        self._background_task_metrics["completed"] += 1
 
     @staticmethod
     def _parse_timeframe_seconds(timeframe: str) -> int:
@@ -238,10 +208,7 @@ class RealTimeOrchestrator:
         try:
             # Start price streaming
             def price_callback(price_data):
-                self._create_tracked_task(
-                    self._on_price_update(symbol, price_data),
-                    f"realtime_price_update:{symbol}",
-                )
+                asyncio.create_task(self._on_price_update(symbol, price_data))
             
             await self.ws_manager.start_streaming(symbol, callback=price_callback)
             logger.info(f"✅ Monitoring started for {symbol}")
@@ -411,26 +378,17 @@ class RealTimeOrchestrator:
             'monitored_symbols': list(self.ws_manager.watchers.keys()) if self.ws_manager else [],
             'latest_prices': self.ws_manager.get_all_prices() if self.ws_manager else {},
             'thresholds': self.price_thresholds,
-            'background_tasks': len(self._background_tasks),
-            'background_task_metrics': dict(self._background_task_metrics),
         }
 
     async def shutdown(self):
         """Gracefully shutdown real-time monitoring."""
         logger.info("🛑 Shutting down real-time orchestrator...")
-        self.enabled = False
-
-        pending_tasks = [task for task in self._background_tasks if not task.done()]
-        if pending_tasks:
-            logger.info("🧹 Cancelling %d background task(s)", len(pending_tasks))
-            for task in pending_tasks:
-                task.cancel()
-            await asyncio.gather(*pending_tasks, return_exceptions=True)
         
         if self.ws_manager:
             await self.ws_manager.stop_all_streams()
             await self.ws_manager.close()
-
+        
+        self.enabled = False
         logger.info("✅ Real-time orchestrator shutdown complete")
 
 

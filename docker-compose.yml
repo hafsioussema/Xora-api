@@ -14,15 +14,20 @@ services:
       - N8N_TRUST_PROXY=true
       - NODE_FUNCTION_ALLOW_BUILTIN=*
       - NODE_FUNCTION_ALLOW_EXTERNAL=*
-      # Allow embedding the editor UI without strict cookie restrictions in HTTP
-      - N8N_SECURE_COOKIE=false
+      - N8N_SECURE_COOKIE=true
+      - N8N_SAMESITE_COOKIE=none
       - N8N_DISABLE_UI=false
-      # Extended data retention with pruning
       - EXECUTIONS_DATA_MAX_AGE=87600
       - EXECUTIONS_DATA_PRUNE_MAX_COUNT=0
     volumes:
       - n8n_data:/home/node/.n8n
     restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://localhost:5678/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
     dns:
       - 8.8.8.8
       - 8.8.4.4
@@ -31,14 +36,31 @@ services:
 
   ngrok:
     image: ngrok/ngrok:latest
-    command: http --domain=${NGROK_DOMAIN} n8n:5678
+    command: http nginx-n8n:5679
+    profiles:
+      - tunnel
     environment:
       - NGROK_AUTHTOKEN=${NGROK_AUTHTOKEN}
     ports:
       - "4040:4040"
     restart: unless-stopped
     depends_on:
-      - n8n
+      nginx-n8n:
+        condition: service_started
+    networks:
+      - n8n_network
+
+  nginx-browser-proxy:
+    image: nginx:alpine
+    ports:
+      - "5680:5680"
+    volumes:
+      - ./nginx-browser-proxy.conf.template:/etc/nginx/templates/default.conf.template:ro
+    environment:
+      - NGROK_DOMAIN=${NGROK_DOMAIN}
+    restart: unless-stopped
+    networks:
+      - n8n_network
 
   nginx-n8n:
     image: nginx:alpine
@@ -48,18 +70,130 @@ services:
       - ./nginx-n8n.conf:/etc/nginx/conf.d/default.conf
     restart: unless-stopped
     depends_on:
-      - n8n
-    # Use host network for simple access to host.docker.internal (NestJS backend on 3001)
+      n8n:
+        condition: service_healthy
+      promptchain-api:
+        condition: service_healthy
     extra_hosts:
       - "host.docker.internal:host-gateway"
     networks:
       - n8n_network
 
+  promptchain-api:
+    build:
+      context: .
+      dockerfile: Dockerfile.dev   # On utilise l'image adaptée pour le DEV
+    ports:
+      - "3001:3001"
+    environment:
+      - NODE_ENV=development
+      - PORT=3001
+      - NODE_OPTIONS=--max-old-space-size=4096
+      - REDIS_HOST=redis
+      - OLLAMA_API_URL=http://ollama:11434
+      - MONGODB_URI=mongodb://mongodb:27017/promptchain
+      - N8N_URL=http://n8n:5678/api/v1
+      - N8N_EMBED_URL=http://localhost:5680
+      - NEXT_PUBLIC_N8N_URL=http://n8n:5678
+      - WALLET_ANALYSIS_INTERNAL_SECRET=
+    env_file:
+      - .env
+    volumes:
+      # MAGIE DU DEV : Le dossier de ton ordi est synchronisé *en direct* dans le conteneur !
+      # Modifier un fichier dans VSCode mettra à jour l'API sans rebuild de l'image.
+      - ./:/app
+      # Cache les node_modules isolés dans le conteneur (évite les conflits mac/alpine)
+      - /app/node_modules
+    networks:
+      - n8n_network
+    depends_on:
+      - redis
+      - ollama
+      - mongodb
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://localhost:3001/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
 
-# ✅ FIX 3: Définir network explicitement
-networks:
-  n8n_network:
-    driver: bridge
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+    command: redis-server --appendonly yes
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+    volumes:
+      - redis_data:/data
+    networks:
+      - n8n_network
+
+  mongodb:
+    image: mongo:7
+    ports:
+      - "27017:27017"
+    volumes:
+      - mongodb_data:/data/db
+    healthcheck:
+      test: ["CMD", "mongosh", "--eval", "db.adminCommand('ping')"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 15s
+    networks:
+      - n8n_network
+
+  ollama:
+    image: ollama/ollama:latest
+    ports:
+      - "11434:11434"
+    volumes:
+      - ollama_data:/root/.ollama
+    networks:
+      - n8n_network
+
+  ai-trading-assistant:
+    build:
+      context: ./ai-trading-assistant
+      dockerfile: Dockerfile
+    ports:
+      - "8001:8001"
+    volumes:
+      - ./ai-trading-assistant:/app
+    environment:
+      - MONGODB_URI=mongodb://mongodb:27017/promptchain
+      - REDIS_URL=redis://redis:6379/0
+      - OLLAMA_BASE_URL=http://ollama:11434
+      - AUTH_VALIDATE_URL=http://promptchain-api:3001/api/users/me
+      - WALLET_ANALYSIS_INTERNAL_TOKEN=
+      - WALLET_ANALYSIS_INTERNAL_SECRET=
+      - AI_TRADING_ASSISTANT_URL=http://ai-trading-assistant:8001
+      - WALLET_PROFILE_SYNC_URL=http://promptchain-api:3001/api/users/internal/profile-sync
+    command: ["python", "-m", "uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8001"]
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    depends_on:
+      mongodb:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      ollama:
+        condition: service_started
+    restart: unless-stopped
+    networks:
+      - n8n_network
 
 volumes:
   n8n_data:
+  redis_data:
+  ollama_data:
+  mongodb_data:
+
+networks:
+  n8n_network:
+    name: n8n_network

@@ -4,12 +4,8 @@ Handles feature→prediction→explanation→risk→alerts flow automatically.
 """
 import logging
 from datetime import datetime, timezone
-from typing import Any
 
 from motor.motor_asyncio import AsyncIOMotorDatabase
-
-from opentelemetry import trace
-from app.core.tracing import get_tracer, set_trace_symbol, set_trace_timeframe
 
 from app.repositories.features_repo import FeaturesRepository
 from app.repositories.predictions_repo import PredictionsRepository
@@ -24,67 +20,8 @@ from app.services.risk_management import RiskManagementService
 from app.services.shap_explainer import compute_shap_importance
 from app.services.ml.inference import load_model
 from app.services.indicator_predictor import IndicatorPredictor
-from app.services.multi_signal_consensus import MultiSignalConsensusService
 
 logger = logging.getLogger(__name__)
-
-_RETRIABLE_EXCEPTIONS = (
-    TimeoutError,
-    ConnectionError,
-)
-
-
-class OrchestratorExecutionError(RuntimeError):
-    """Raised when a critical orchestrator step must fail closed."""
-
-    def __init__(
-        self,
-        message: str,
-        *,
-        orchestrator: str,
-        operation: str,
-        retriable: bool,
-        event: dict[str, Any],
-    ):
-        super().__init__(message)
-        self.orchestrator = orchestrator
-        self.operation = operation
-        self.retriable = retriable
-        self.event = event
-
-
-def _classify_error(exc: Exception) -> tuple[str, bool]:
-    if isinstance(exc, _RETRIABLE_EXCEPTIONS):
-        return "retriable", True
-    return "fatal", False
-
-
-def _emit_error_event(
-    *,
-    orchestrator: str,
-    operation: str,
-    symbol: str,
-    timeframe: str,
-    exc: Exception,
-    metrics: dict[str, int],
-) -> dict[str, Any]:
-    error_class, retriable = _classify_error(exc)
-    metrics[error_class] = int(metrics.get(error_class, 0) or 0) + 1
-
-    event = {
-        "type": "orchestrator_error",
-        "orchestrator": orchestrator,
-        "operation": operation,
-        "symbol": symbol,
-        "timeframe": timeframe,
-        "error_class": error_class,
-        "retriable": retriable,
-        "error_type": type(exc).__name__,
-        "message": str(exc),
-        "timestamp": datetime.now(timezone.utc).isoformat(),
-    }
-    logger.error("orchestrator_error_event", extra={"event": event}, exc_info=True)
-    return event
 
 
 # ─────────────────────────────────────────────────────────────
@@ -100,9 +37,6 @@ class PredictionOrchestrator:
         self.features_repo = FeaturesRepository(db)
         self.predictions_repo = PredictionsRepository(db)
         self.indicator_predictor = IndicatorPredictor(db)
-        self.consensus_service = MultiSignalConsensusService(db)
-        self.tracer = get_tracer()
-        self.error_metrics = {"retriable": 0, "fatal": 0}
 
     async def predict(
         self,
@@ -115,83 +49,99 @@ class PredictionOrchestrator:
         1. Try ML Engine (trained models)
         2. Fallback to technical indicators (RSI, MACD, Bollinger)
         """
-        # P0.6: Distributed tracing
-        set_trace_symbol(symbol)
-        set_trace_timeframe(timeframe)
-        span = trace.get_current_span()
-        span.set_attribute("orchestrator", "prediction")
-        span.set_attribute("symbol", symbol)
-        span.set_attribute("timeframe", timeframe)
-        span.set_attribute("model_type", model_type)
-        
         try:
             logger.info("🤖 PredictionOrchestrator: predicting for %s (%s)", symbol, timeframe)
 
-            # Always attempt both ML and technical, then aggregate with trend + volume/momentum consensus.
+            # Try ML Engine first (will return no_features/no_model when unavailable)
             ml_result = await self.ml_engine.predict(symbol, timeframe, model_type)
-            indicator_result = await self.indicator_predictor.predict(symbol, timeframe)
 
-            consensus_result = await self.consensus_service.build_consensus(
-                symbol=symbol,
-                timeframe=timeframe,
-                ml_result=ml_result,
-                technical_result=indicator_result,
+            indicator_result: dict | None = None
+            if ml_result.get("status") != "predicted":
+                logger.info(
+                    "  ℹ️  ML not available (%s), trying indicator fallback",
+                    ml_result.get("message", ml_result.get("status", "no model")),
+                )
+                indicator_result = await self.indicator_predictor.predict(symbol, timeframe)
+                if indicator_result.get("status") == "predicted":
+                    logger.info(
+                        "  ✅ Indicator Prediction: %s (conf=%.0f%%)",
+                        indicator_result["prediction"], indicator_result["confidence"] * 100,
+                    )
+                else:
+                    logger.warning("  ⚠️  Indicator prediction failed: %s", indicator_result.get("message", "unknown"))
+                return indicator_result
+
+            ml_prediction = ml_result.get("prediction", "neutral")
+            ml_conf = float(ml_result.get("confidence", 0.0) or 0.0)
+
+            should_cross_check = (
+                ml_prediction == "neutral"
+                or ml_conf < settings.decision_prediction_cross_check_confidence_threshold
+                or model_type == "ensemble"
             )
 
-            if consensus_result.get("status") == "predicted":
-                logger.info(
-                    "  ✅ Consensus Prediction: %s (conf=%.0f%%, signals=%s)",
-                    consensus_result.get("prediction", "neutral"),
-                    float(consensus_result.get("confidence", 0.0)) * 100,
-                    (consensus_result.get("consensus") or {}).get("signals_used", 0),
-                )
-                return consensus_result
+            if should_cross_check:
+                indicator_result = await self.indicator_predictor.predict(symbol, timeframe)
 
-            # Fallback sequence if consensus cannot be built.
-            if ml_result.get("status") == "predicted":
-                logger.info(
-                    "  ✅ ML fallback prediction: %s (conf=%.0f%%)",
-                    ml_result.get("prediction", "neutral"),
-                    float(ml_result.get("confidence", 0.0)) * 100,
-                )
-                return {**ml_result, "source": "ml_fallback"}
+            if indicator_result and indicator_result.get("status") == "predicted":
+                ind_prediction = indicator_result.get("prediction", "neutral")
+                ind_conf = float(indicator_result.get("confidence", 0.0) or 0.0)
 
-            if indicator_result.get("status") == "predicted":
-                logger.info(
-                    "  ✅ Technical fallback prediction: %s (conf=%.0f%%)",
-                    indicator_result.get("prediction", "neutral"),
-                    float(indicator_result.get("confidence", 0.0)) * 100,
-                )
-                return {**indicator_result, "source": "technical_fallback"}
+                if (
+                    ml_prediction == "neutral"
+                    and ind_prediction in ("bullish", "bearish")
+                    and ind_conf >= settings.decision_prediction_indicator_override_min_confidence
+                ):
+                    chosen = {
+                        **indicator_result,
+                        "status": "predicted",
+                        "source": "indicator_override",
+                        "ml_prediction": ml_prediction,
+                        "ml_confidence": ml_conf,
+                    }
+                    logger.info(
+                        "  ✅ Override neutral ML with indicator %s (ind=%.0f%%, ml=%.0f%%)",
+                        ind_prediction, ind_conf * 100, ml_conf * 100,
+                    )
+                    return chosen
 
-            return {
-                "status": "no_signal",
-                "symbol": symbol,
-                "timeframe": timeframe,
-                "message": "No signal available from ML, technical, or consensus engines",
-                "market_regime": {
-                    "volatility": "unknown",
-                    "trend": "unknown",
-                    "liquidity": "unknown",
-                },
-            }
+                if ml_prediction in ("bullish", "bearish") and ind_prediction in ("bullish", "bearish"):
+                    if ml_prediction == ind_prediction:
+                        blend_total = settings.decision_prediction_ml_blend_weight + settings.decision_prediction_indicator_blend_weight
+                        ml_weight = settings.decision_prediction_ml_blend_weight / blend_total if blend_total > 0 else 0.5
+                        ind_weight = settings.decision_prediction_indicator_blend_weight / blend_total if blend_total > 0 else 0.5
+                        blended_conf = round(min(0.99, (ml_conf * ml_weight + ind_conf * ind_weight)), 4)
+                        chosen = {
+                            **ml_result,
+                            "confidence": blended_conf,
+                            "source": "ml_confirmed_by_indicators",
+                        }
+                        logger.info(
+                            "  ✅ ML confirmed by indicators: %s (%.0f%%)",
+                            ml_prediction, blended_conf * 100,
+                        )
+                        return chosen
+
+                    if ind_conf - ml_conf >= settings.decision_prediction_conflict_resolution_delta:
+                        chosen = {
+                            **indicator_result,
+                            "status": "predicted",
+                            "source": "indicator_stronger_conflict_resolution",
+                            "ml_prediction": ml_prediction,
+                            "ml_confidence": ml_conf,
+                        }
+                        logger.info(
+                            "  ✅ Conflict resolved to indicators: %s (ind=%.0f%% vs ml=%.0f%%)",
+                            ind_prediction, ind_conf * 100, ml_conf * 100,
+                        )
+                        return chosen
+
+            logger.info("  ✅ ML Prediction: %s (conf=%.0f%%)", ml_prediction, ml_conf * 100)
+            return {**ml_result, "source": "ml"}
 
         except Exception as exc:
-            event = _emit_error_event(
-                orchestrator="prediction",
-                operation="predict",
-                symbol=symbol,
-                timeframe=timeframe,
-                exc=exc,
-                metrics=self.error_metrics,
-            )
-            raise OrchestratorExecutionError(
-                "Prediction orchestrator failed closed",
-                orchestrator="prediction",
-                operation="predict",
-                retriable=bool(event.get("retriable")),
-                event=event,
-            ) from exc
+            logger.error("  ❌ PredictionOrchestrator failed: %s", exc, exc_info=True)
+            return {"status": "error", "message": str(exc)}
 
 
 # ─────────────────────────────────────────────────────────────
@@ -204,9 +154,7 @@ class ExplanationOrchestrator:
     def __init__(self, db: AsyncIOMotorDatabase):
         self.explanation_svc = ExplanationService(db)
         self.explanations_repo = ExplanationsRepository(db)
-        self.tracer = get_tracer()
         self.predictions_repo = PredictionsRepository(db)
-        self.error_metrics = {"retriable": 0, "fatal": 0}
 
     async def explain(
         self,
@@ -219,16 +167,6 @@ class ExplanationOrchestrator:
         Triggered automatically after prediction is created.
         Non-blocking — if SHAP fails, still returns cached data.
         """
-        # P0.6: Distributed tracing
-        set_trace_symbol(symbol)
-        set_trace_timeframe(timeframe)
-        span = trace.get_current_span()
-        span.set_attribute("orchestrator", "explanation")
-        span.set_attribute("symbol", symbol)
-        span.set_attribute("timeframe", timeframe)
-        span.set_attribute("use_shap", use_shap)
-        span.set_attribute("use_llm", use_llm)
-
         try:
             logger.info("📊 ExplanationOrchestrator: explaining %s (%s)", symbol, timeframe)
 
@@ -252,19 +190,8 @@ class ExplanationOrchestrator:
             return result
 
         except Exception as exc:
-            event = _emit_error_event(
-                orchestrator="explanation",
-                operation="explain",
-                symbol=symbol,
-                timeframe=timeframe,
-                exc=exc,
-                metrics=self.error_metrics,
-            )
-            return {
-                "status": "error",
-                "message": str(exc),
-                "error": event,
-            }
+            logger.error("  ❌ ExplanationOrchestrator failed: %s", exc, exc_info=True)
+            return {"status": "error", "message": str(exc)}
 
 
 # ─────────────────────────────────────────────────────────────
@@ -276,10 +203,8 @@ class RiskOrchestrator:
 
     def __init__(self, db: AsyncIOMotorDatabase):
         self.risk_svc = RiskManagementService(db)
-        self.tracer = get_tracer()
         self.predictions_repo = PredictionsRepository(db)
         self.features_repo = FeaturesRepository(db)
-        self.error_metrics = {"retriable": 0, "fatal": 0}
 
     async def evaluate(
         self,
@@ -298,16 +223,6 @@ class RiskOrchestrator:
         Evaluates position sizing, stop loss, drawdown, and risk score.
         Creates alerts if thresholds breached.
         """
-        # P0.6: Distributed tracing
-        set_trace_symbol(symbol)
-        set_trace_timeframe(timeframe)
-        span = trace.get_current_span()
-        span.set_attribute("orchestrator", "risk")
-        span.set_attribute("symbol", symbol)
-        span.set_attribute("timeframe", timeframe)
-        span.set_attribute("portfolio_value", portfolio_value)
-        span.set_attribute("max_exposure_pct", max_exposure_pct)
-
         try:
             logger.info("🛡️  RiskOrchestrator: evaluating %s (%s)", symbol, timeframe)
 
@@ -347,21 +262,8 @@ class RiskOrchestrator:
             return result
 
         except Exception as exc:
-            event = _emit_error_event(
-                orchestrator="risk",
-                operation="evaluate",
-                symbol=symbol,
-                timeframe=timeframe,
-                exc=exc,
-                metrics=self.error_metrics,
-            )
-            raise OrchestratorExecutionError(
-                "Risk orchestrator failed closed",
-                orchestrator="risk",
-                operation="evaluate",
-                retriable=bool(event.get("retriable")),
-                event=event,
-            ) from exc
+            logger.error("  ❌ RiskOrchestrator failed: %s", exc, exc_info=True)
+            return {"status": "error", "message": str(exc)}
 
 
 # ─────────────────────────────────────────────────────────────
@@ -376,7 +278,6 @@ class AlertOrchestrator:
         self.features_repo = FeaturesRepository(db)
         self.alerts_repo = AlertsRepository(db)
         self.risk_signals_repo = RiskSignalsRepository(db)
-        self.error_metrics = {"retriable": 0, "fatal": 0}
 
     async def check_and_broadcast(
         self,
@@ -422,20 +323,8 @@ class AlertOrchestrator:
             }
 
         except Exception as exc:
-            event = _emit_error_event(
-                orchestrator="alerts",
-                operation="check_and_broadcast",
-                symbol=symbol,
-                timeframe=timeframe,
-                exc=exc,
-                metrics=self.error_metrics,
-            )
-            return {
-                "status": "error",
-                "message": str(exc),
-                "alerts_created": [],
-                "error": event,
-            }
+            logger.error("  ❌ AlertOrchestrator failed: %s", exc, exc_info=True)
+            return {"status": "error", "message": str(exc)}
 
     async def _detect_prediction_change(self, symbol: str, timeframe: str) -> list[str]:
         """

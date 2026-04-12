@@ -5,16 +5,14 @@ Combines prediction + risk + portfolio context into actionable recommendations.
 import logging
 import uuid
 import asyncio
+import smtplib
 import math
-from dataclasses import dataclass
+from email.message import EmailMessage
 from collections import defaultdict
 from datetime import datetime, timezone, timedelta
 
+import httpx
 from motor.motor_asyncio import AsyncIOMotorDatabase
-
-from opentelemetry import trace
-
-from app.core.tracing import get_tracer, set_trace_user_id, set_trace_symbol, set_trace_timeframe, set_trace_decision_id
 
 from app.models.decisions import (
     ConfidenceAlertItem,
@@ -36,56 +34,11 @@ from app.services.decision_event_bus import get_decision_event_bus
 from app.repositories.market_data_repo import MarketDataRepository
 from app.repositories.decision_history_repo import DecisionHistoryRepository
 from app.services.orchestrators import PredictionOrchestrator, RiskOrchestrator
-from app.services.strategy_engine import StrategyService
 
 logger = logging.getLogger(__name__)
 
 _RECALIBRATION_LOCKS: dict[str, asyncio.Lock] = {}
 _RECALIBRATION_LOCKS_GUARD = asyncio.Lock()
-
-
-@dataclass
-class PredictionStageResult:
-    prediction_result: dict
-
-
-@dataclass
-class PreDecisionStageResult:
-    recommendation: DecisionRecommendation | None
-    details: dict
-
-
-@dataclass
-class RiskStageResult:
-    risk_result: dict
-    risk_error: str | None
-
-
-@dataclass
-class RiskGateStageResult:
-    recommendation: DecisionRecommendation | None
-    risk_result: dict
-
-
-@dataclass
-class SizingStageResult:
-    recommendation: DecisionRecommendation
-    strategy_consensus: dict
-
-
-@dataclass
-class PersistenceStageResult:
-    recommendation: DecisionRecommendation
-
-
-@dataclass
-class AlertsStageResult:
-    dispatched: int
-
-
-@dataclass
-class PublishStageResult:
-    published: bool
 
 
 class DecisionEngineService:
@@ -97,9 +50,7 @@ class DecisionEngineService:
         self.market_repo = MarketDataRepository(db)
         self.prediction_orchestrator = PredictionOrchestrator(db)
         self.risk_orchestrator = RiskOrchestrator(db)
-        self.strategy_service = StrategyService(db)
         self.history_repo = DecisionHistoryRepository(db)
-        self.tracer = get_tracer()
 
     async def _publish_realtime_event(self, user_id: str, event_type: str, payload: dict) -> None:
         try:
@@ -214,648 +165,6 @@ class DecisionEngineService:
             },
         }
 
-    async def _stage_prediction(self, body: DecisionRecommendRequest) -> PredictionStageResult:
-        with self.tracer.start_as_current_span("decision.predict"):
-            prediction_result = await self.prediction_orchestrator.predict(
-                symbol=body.symbol,
-                timeframe=body.timeframe,
-                model_type="ensemble",
-            )
-        return PredictionStageResult(prediction_result=prediction_result)
-
-    @staticmethod
-    def _signal_type_from_direction(direction: str) -> str:
-        normalized = str(direction or "neutral").lower()
-        if normalized == "bullish":
-            return "buy"
-        if normalized == "bearish":
-            return "sell"
-        return "wait"
-
-    async def _compute_and_store_feedback_profile(
-        self,
-        user_id: str,
-        symbol: str,
-        timeframe: str,
-        rows: list[dict],
-        lookback_days: int,
-        trigger: str,
-    ) -> dict:
-        now = datetime.now(timezone.utc)
-        by_signal: dict[str, dict] = {
-            "buy": {"closed": 0, "wins": 0, "avg_confidence": 0.0},
-            "sell": {"closed": 0, "wins": 0, "avg_confidence": 0.0},
-            "wait": {"closed": 0, "wins": 0, "avg_confidence": 0.0},
-        }
-
-        total_closed = 0
-        total_wins = 0
-        total_conf = 0.0
-        ece_acc = 0.0
-
-        for row in rows:
-            outcome = str(row.get("outcome") or "pending")
-            if outcome not in {"profit", "loss", "neutral"}:
-                continue
-            rec = row.get("recommendation") or {}
-            action = str(rec.get("action") or "wait").lower()
-            if action not in by_signal:
-                action = "wait"
-            confidence = max(0.0, min(1.0, float(rec.get("confidence", 0.0) or 0.0)))
-
-            bucket = by_signal[action]
-            bucket["closed"] += 1
-            bucket["avg_confidence"] += confidence
-            if outcome == "profit":
-                bucket["wins"] += 1
-                total_wins += 1
-
-            total_closed += 1
-            total_conf += confidence
-
-        global_win_rate = (total_wins / total_closed) if total_closed > 0 else 0.0
-        avg_confidence = (total_conf / total_closed) if total_closed > 0 else 0.0
-
-        by_signal_output: dict[str, dict] = {}
-        for action, bucket in by_signal.items():
-            closed = int(bucket["closed"])
-            wins = int(bucket["wins"])
-            avg_conf = (bucket["avg_confidence"] / closed) if closed > 0 else 0.0
-            win_rate = (wins / closed) if closed > 0 else global_win_rate
-            gap = abs(avg_conf - win_rate) if closed > 0 else 0.0
-            ece_acc += gap * (closed / total_closed) if total_closed > 0 else 0.0
-            by_signal_output[action] = {
-                "closed": closed,
-                "wins": wins,
-                "win_rate": round(win_rate, 4),
-                "avg_confidence": round(avg_conf, 4),
-                "calibration_gap": round(gap, 4),
-            }
-
-        profile = {
-            "user_id": user_id,
-            "symbol": symbol,
-            "timeframe": timeframe,
-            "sample_size_closed": int(total_closed),
-            "global_win_rate": round(global_win_rate, 4),
-            "avg_confidence": round(avg_confidence, 4),
-            "global_calibration_gap": round(abs(avg_confidence - global_win_rate), 4),
-            "expected_calibration_error": round(float(ece_acc), 4),
-            "by_signal_type": by_signal_output,
-            "lookback_days": int(max(1, lookback_days)),
-            "updated_at": now,
-            "trigger": trigger,
-        }
-        await self.db["decision_pre_signal_feedback"].update_one(
-            {
-                "user_id": user_id,
-                "symbol": symbol,
-                "timeframe": timeframe,
-            },
-            {"$set": profile},
-            upsert=True,
-        )
-        return profile
-
-    async def _get_pre_decision_feedback_profile(
-        self,
-        user_id: str,
-        symbol: str,
-        timeframe: str,
-    ) -> dict:
-        defaults = {
-            "sample_size_closed": 0,
-            "global_win_rate": 0.5,
-            "avg_confidence": 0.5,
-            "global_calibration_gap": 0.0,
-            "expected_calibration_error": 0.0,
-            "by_signal_type": {
-                "buy": {"closed": 0, "wins": 0, "win_rate": 0.5, "avg_confidence": 0.5, "calibration_gap": 0.0},
-                "sell": {"closed": 0, "wins": 0, "win_rate": 0.5, "avg_confidence": 0.5, "calibration_gap": 0.0},
-                "wait": {"closed": 0, "wins": 0, "win_rate": 0.5, "avg_confidence": 0.5, "calibration_gap": 0.0},
-            },
-            "lookback_days": int(max(1, self.config.feedback_profile_lookback_days)),
-            "updated_at": None,
-        }
-        doc = await self.db["decision_pre_signal_feedback"].find_one(
-            {
-                "user_id": user_id,
-                "symbol": symbol,
-                "timeframe": timeframe,
-            },
-            {"_id": 0},
-        )
-        if not doc:
-            return defaults
-        return {
-            **defaults,
-            **doc,
-            "by_signal_type": {
-                **defaults["by_signal_type"],
-                **(doc.get("by_signal_type") or {}),
-            },
-        }
-
-    async def _stage_risk(self, body: DecisionRecommendRequest) -> RiskStageResult:
-        risk_error: str | None = None
-        try:
-            with self.tracer.start_as_current_span("decision.risk_evaluate"):
-                risk_result = await self.risk_orchestrator.evaluate(
-                    symbol=body.symbol,
-                    timeframe=body.timeframe,
-                    portfolio_value=body.portfolio_value,
-                    current_exposure_pct=body.current_exposure_pct,
-                    peak_portfolio_value=body.peak_portfolio_value,
-                    current_portfolio_value=body.current_portfolio_value,
-                    risk_per_trade_pct=body.risk_per_trade_pct,
-                    max_exposure_pct=body.max_exposure_pct,
-                    max_drawdown_pct=body.max_drawdown_pct,
-                )
-        except Exception as exc:
-            risk_result = {}
-            risk_error = str(exc)
-
-        return RiskStageResult(risk_result=risk_result, risk_error=risk_error)
-
-    async def _stage_pre_decision_abstention(
-        self,
-        user_id: str,
-        body: DecisionRecommendRequest,
-        prediction_result: dict,
-    ) -> PreDecisionStageResult:
-        prediction = str(prediction_result.get("prediction", "neutral") or "neutral")
-        confidence = float(prediction_result.get("confidence", 0.0) or 0.0)
-        meta_signal = prediction_result.get("meta_signal") or {}
-        consensus = prediction_result.get("consensus") or {}
-        uncertainty = prediction_result.get("uncertainty") or {}
-        execution_costs = prediction_result.get("execution_costs") or {}
-
-        meta_score = float(meta_signal.get("score", consensus.get("score", 0.0)) or consensus.get("score", 0.0) or 0.0)
-        meta_confidence = float(meta_signal.get("confidence", confidence) or confidence)
-        meta_direction = str(meta_signal.get("direction", prediction) or prediction)
-        signal_type = self._signal_type_from_direction(meta_direction)
-        agreement = float(consensus.get("agreement", 1.0) or 1.0)
-        uncertainty_score = float(uncertainty.get("score", 0.0) or 0.0)
-        signal_disagreement = float((uncertainty.get("components") or {}).get("signal_disagreement", 0.0) or 0.0)
-        net_edge_bps = float(execution_costs.get("net_edge_bps", 0.0) or 0.0)
-        cost_pressure = float(execution_costs.get("cost_pressure", 0.0) or 0.0)
-
-        feedback_profile = await self._get_pre_decision_feedback_profile(
-            user_id=user_id,
-            symbol=body.symbol,
-            timeframe=body.timeframe,
-        )
-        action_feedback = (feedback_profile.get("by_signal_type") or {}).get(signal_type, {})
-        action_closed = int(action_feedback.get("closed", 0) or 0)
-        action_win_rate = float(action_feedback.get("win_rate", feedback_profile.get("global_win_rate", 0.5)) or 0.5)
-        global_win_rate = float(feedback_profile.get("global_win_rate", 0.5) or 0.5)
-        calib_gap = float(
-            action_feedback.get(
-                "calibration_gap",
-                feedback_profile.get("global_calibration_gap", 0.0),
-            )
-            or 0.0
-        )
-
-        confidence_delta = 0.0
-        dynamic_threshold_addon = 0.0
-        feedback_applied = action_closed >= int(self.config.feedback_min_closed_samples)
-        if feedback_applied:
-            confidence_delta = self._clamp(
-                ((action_win_rate - global_win_rate) * self.config.feedback_action_win_rate_coeff)
-                - (calib_gap * self.config.feedback_calibration_penalty_coeff),
-                -self.config.feedback_max_confidence_delta,
-                self.config.feedback_max_confidence_delta,
-            )
-            meta_confidence = self._clamp(meta_confidence + confidence_delta, 0.0, 1.0)
-            dynamic_threshold_addon = (
-                ((0.5 - action_win_rate) * self.config.feedback_threshold_wr_coeff)
-                + (calib_gap * self.config.feedback_threshold_calibration_coeff)
-            )
-
-        low_confidence_threshold = max(
-            self.config.default_buy_sell_confidence_threshold,
-            self.config.risk_gate_low_confidence_wait_threshold,
-        )
-        low_confidence_threshold = self._clamp(low_confidence_threshold + dynamic_threshold_addon, 0.30, 0.85)
-        low_confidence = meta_confidence < low_confidence_threshold
-        conflicting_signals = agreement < 0.55 or signal_disagreement >= 0.45
-        high_uncertainty = uncertainty_score >= 0.55 or str(uncertainty.get("level", "low")) == "high"
-        cost_unfavorable = meta_direction != "neutral" and (net_edge_bps <= 0.0 or cost_pressure >= 0.85)
-        meta_weak = abs(meta_score) < 0.15
-
-        if not (low_confidence or conflicting_signals or high_uncertainty or cost_unfavorable or meta_weak):
-            return PreDecisionStageResult(
-                recommendation=None,
-                details={
-                    "filtered": 0.0,
-                    "low_confidence": 0.0,
-                    "conflicting_signals": 0.0,
-                    "high_uncertainty": 0.0,
-                    "cost_unfavorable": 0.0,
-                    "meta_weak": 0.0,
-                    "feedback_applied": 1.0 if feedback_applied else 0.0,
-                    "signal_type": signal_type,
-                    "signal_type_closed": float(action_closed),
-                    "signal_type_win_rate": round(action_win_rate, 4),
-                    "dynamic_confidence_delta": round(confidence_delta, 4),
-                    "dynamic_threshold": round(low_confidence_threshold, 4),
-                },
-            )
-
-        reasons = [
-            f"Meta-signal={meta_direction} (score={meta_score:.2f}, confidence={meta_confidence:.2f})",
-            "Pre-decision abstention filter triggered",
-        ]
-        if low_confidence:
-            reasons.append(f"Low confidence: {meta_confidence:.2f} < {low_confidence_threshold:.2f}")
-        if feedback_applied:
-            reasons.append(
-                "Feedback loop applied: "
-                f"signal_type={signal_type}, closed={action_closed}, win_rate={action_win_rate:.2f}, "
-                f"calib_gap={calib_gap:.2f}, conf_delta={confidence_delta:+.2f}"
-            )
-        if conflicting_signals:
-            reasons.append(
-                "Signal conflict detected: "
-                f"agreement={agreement:.2f}, disagreement={signal_disagreement:.2f}"
-            )
-        if high_uncertainty:
-            reasons.append(
-                "High uncertainty detected: "
-                f"score={uncertainty_score:.2f}, level={uncertainty.get('level', 'unknown')}"
-            )
-        if cost_unfavorable:
-            reasons.append(
-                "Execution costs not favorable pre-signal: "
-                f"net_edge_bps={net_edge_bps:.2f}, cost_pressure={cost_pressure:.2f}"
-            )
-        if meta_weak:
-            reasons.append(f"Meta-signal too weak: |score|={abs(meta_score):.2f} < 0.15")
-
-        recommendation = DecisionRecommendation(
-            signal_id=f"sig_dec_{uuid.uuid4().hex[:10]}",
-            timestamp=datetime.now(timezone.utc),
-            symbol=body.symbol,
-            timeframe=body.timeframe,
-            action="wait",
-            confidence=round(max(0.0, min(1.0, meta_confidence)), 4),
-            position_size_pct=0.0,
-            stop_loss=None,
-            take_profit=None,
-            reasons=reasons,
-            risk_gate=DecisionRiskGate(
-                status="adjusted",
-                blocked_reasons=[],
-                adjusted_fields={
-                    "forced_action": "wait",
-                    "prefilter_low_confidence": 1.0 if low_confidence else 0.0,
-                    "prefilter_conflicting_signals": 1.0 if conflicting_signals else 0.0,
-                    "prefilter_high_uncertainty": 1.0 if high_uncertainty else 0.0,
-                    "prefilter_cost_unfavorable": 1.0 if cost_unfavorable else 0.0,
-                    "prefilter_meta_weak": 1.0 if meta_weak else 0.0,
-                },
-            ),
-        )
-        return PreDecisionStageResult(
-            recommendation=recommendation,
-            details={
-                "filtered": 1.0,
-                "low_confidence": 1.0 if low_confidence else 0.0,
-                "conflicting_signals": 1.0 if conflicting_signals else 0.0,
-                "high_uncertainty": 1.0 if high_uncertainty else 0.0,
-                "cost_unfavorable": 1.0 if cost_unfavorable else 0.0,
-                "meta_weak": 1.0 if meta_weak else 0.0,
-                "feedback_applied": 1.0 if feedback_applied else 0.0,
-                "signal_type": signal_type,
-                "signal_type_closed": float(action_closed),
-                "signal_type_win_rate": round(action_win_rate, 4),
-                "dynamic_confidence_delta": round(confidence_delta, 4),
-                "dynamic_threshold": round(low_confidence_threshold, 4),
-            },
-        )
-
-    def _stage_risk_gate(
-        self,
-        body: DecisionRecommendRequest,
-        prediction_result: dict,
-        risk_result: dict,
-        risk_error: str | None,
-    ) -> RiskGateStageResult:
-        risk_status = str(risk_result.get("status", "signal") or "signal")
-        risk_has_core_fields = ("risk_score" in risk_result) and ("risk_level" in risk_result)
-        risk_degraded_reason: str | None = None
-
-        if risk_error:
-            risk_degraded_reason = f"risk_eval_exception:{risk_error}"
-        elif risk_status in ("error", "degraded", "unavailable"):
-            risk_degraded_reason = str(risk_result.get("message") or f"risk_eval_status_{risk_status}")
-        elif not risk_has_core_fields:
-            risk_degraded_reason = "risk_eval_missing_core_fields"
-
-        if not risk_degraded_reason:
-            return RiskGateStageResult(recommendation=None, risk_result=risk_result)
-
-        pred = str(prediction_result.get("prediction", "neutral"))
-        pred_conf = float(prediction_result.get("confidence", 0.0) or 0.0)
-        reason = f"Risk evaluation degraded ({risk_degraded_reason}); fail-closed wait policy applied"
-        recommendation = DecisionRecommendation(
-            signal_id=f"sig_dec_{uuid.uuid4().hex[:10]}",
-            timestamp=datetime.now(timezone.utc),
-            symbol=body.symbol,
-            timeframe=body.timeframe,
-            action="wait",
-            confidence=round(max(0.0, min(1.0, pred_conf)), 4),
-            position_size_pct=0.0,
-            stop_loss=None,
-            take_profit=None,
-            reasons=[
-                f"Prediction={pred} (source={prediction_result.get('source', 'unknown')}, confidence={pred_conf:.2f})",
-                reason,
-            ],
-            risk_gate=DecisionRiskGate(
-                status="blocked",
-                blocked_reasons=["Risk evaluation unavailable"],
-                adjusted_fields={
-                    "forced_action": "wait",
-                    "degraded_reason": risk_degraded_reason,
-                },
-            ),
-        )
-        next_risk_result = {
-            **risk_result,
-            "status": "degraded",
-            "degraded_reason": risk_degraded_reason,
-        }
-        return RiskGateStageResult(recommendation=recommendation, risk_result=next_risk_result)
-
-    async def _stage_sizing_and_overlays(
-        self,
-        user_id: str,
-        body: DecisionRecommendRequest,
-        prediction_result: dict,
-        risk_result: dict,
-    ) -> SizingStageResult:
-        strategy_consensus = await self._get_strategy_consensus_feature(
-            user_id=user_id,
-            symbol=body.symbol,
-            timeframe=body.timeframe,
-        )
-        with self.tracer.start_as_current_span("decision.build_recommendation"):
-            recommendation = await self._build_recommendation(
-                user_id=user_id,
-                body=body,
-                prediction_result=prediction_result,
-                risk_result=risk_result,
-                strategy_consensus=strategy_consensus,
-            )
-        return SizingStageResult(
-            recommendation=recommendation,
-            strategy_consensus=strategy_consensus,
-        )
-
-    async def _stage_persistence(self, user_id: str, recommendation: DecisionRecommendation) -> PersistenceStageResult:
-        return await self._stage_persistence_with_context(
-            user_id=user_id,
-            recommendation=recommendation,
-            context_snapshot={},
-            rag_memory_snapshot={},
-        )
-
-    async def _stage_persistence_with_context(
-        self,
-        user_id: str,
-        recommendation: DecisionRecommendation,
-        context_snapshot: dict,
-        rag_memory_snapshot: dict,
-    ) -> PersistenceStageResult:
-        history_doc = DecisionHistoryDocument(
-            user_id=user_id,
-            recommendation=recommendation,
-            context_snapshot=context_snapshot,
-            rag_memory_snapshot=rag_memory_snapshot,
-        )
-        with self.tracer.start_as_current_span("decision.persist_history"):
-            await self.history_repo.create_entry(history_doc.model_dump(mode="python"))
-        return PersistenceStageResult(recommendation=recommendation)
-
-    async def _retrieve_similar_trade_memory(
-        self,
-        user_id: str,
-        symbol: str,
-        timeframe: str,
-        action: str,
-        confidence: float,
-        prediction: str,
-        risk_score: float,
-    ) -> dict:
-        if not self.config.memory_rag_enabled:
-            return {
-                "enabled": False,
-                "reason": "memory_rag_disabled",
-                "closed": 0,
-                "examples": [],
-            }
-
-        now = datetime.now(timezone.utc)
-        since = now - timedelta(days=max(1, int(self.config.memory_rag_lookback_days)))
-        rows = await self.history_repo.find_many(
-            {
-                "user_id": user_id,
-                "recommendation.symbol": symbol,
-                "recommendation.timeframe": timeframe,
-                "outcome": {"$in": ["profit", "loss", "neutral"]},
-                "created_at": {"$gte": since},
-            },
-            sort=[("created_at", -1)],
-            limit=1200,
-        )
-
-        similar: list[dict] = []
-        for row in rows:
-            rec = row.get("recommendation") or {}
-            hist_action = str(rec.get("action") or "wait")
-            hist_conf = float(rec.get("confidence", 0.0) or 0.0)
-            hist_outcome = str(row.get("outcome") or "pending")
-            if hist_outcome not in {"profit", "loss", "neutral"}:
-                continue
-
-            score = 0.0
-            if hist_action == action:
-                score += 0.45
-            elif action == "wait" or hist_action == "wait":
-                score += 0.10
-
-            conf_gap = abs(hist_conf - confidence)
-            score += max(0.0, 0.35 - (conf_gap * 1.10))
-
-            context = row.get("context_snapshot") or {}
-            hist_prediction = str(context.get("prediction") or "")
-            if hist_prediction and hist_prediction == prediction:
-                score += 0.12
-
-            hist_risk = context.get("risk_score")
-            if isinstance(hist_risk, (int, float)):
-                risk_gap = abs(float(hist_risk) - risk_score)
-                score += max(0.0, 0.08 - (risk_gap / 100.0) * 0.08)
-
-            if score < float(self.config.memory_rag_similarity_threshold):
-                continue
-
-            similar.append(
-                {
-                    "decision_id": str(rec.get("signal_id") or ""),
-                    "timestamp": row.get("created_at"),
-                    "action": hist_action,
-                    "confidence": round(hist_conf, 4),
-                    "outcome": hist_outcome,
-                    "similarity": round(score, 4),
-                }
-            )
-
-        similar = sorted(similar, key=lambda item: item.get("similarity", 0.0), reverse=True)
-        limit = int(self.config.memory_rag_examples_limit)
-        selected = similar[:limit]
-        closed = len(selected)
-        wins = sum(1 for item in selected if item["outcome"] == "profit")
-        losses = sum(1 for item in selected if item["outcome"] == "loss")
-        neutral = sum(1 for item in selected if item["outcome"] == "neutral")
-        win_rate = (wins / closed) if closed > 0 else 0.0
-        avg_similarity = sum(float(item["similarity"]) for item in selected) / closed if closed > 0 else 0.0
-
-        return {
-            "enabled": True,
-            "lookback_days": int(self.config.memory_rag_lookback_days),
-            "closed": closed,
-            "wins": wins,
-            "losses": losses,
-            "neutral": neutral,
-            "win_rate": round(win_rate, 4),
-            "avg_similarity": round(avg_similarity, 4),
-            "examples": selected,
-        }
-
-    def _apply_memory_rag_overlay(
-        self,
-        recommendation: DecisionRecommendation,
-        memory: dict,
-    ) -> tuple[DecisionRecommendation, dict]:
-        applied = {
-            "applied": False,
-            "forced_wait": False,
-            "confidence_delta": 0.0,
-            "size_multiplier": 1.0,
-        }
-        if not memory.get("enabled", False):
-            return recommendation, {**applied, "reason": memory.get("reason", "disabled")}
-
-        closed = int(memory.get("closed", 0) or 0)
-        if closed < int(self.config.memory_rag_min_samples):
-            return recommendation, {**applied, "reason": "insufficient_similar_samples", "closed": closed}
-
-        win_rate = float(memory.get("win_rate", 0.0) or 0.0)
-        confidence_delta = self._clamp(
-            (win_rate - 0.5) * float(self.config.memory_rag_confidence_coeff),
-            -float(self.config.memory_rag_max_confidence_delta),
-            float(self.config.memory_rag_max_confidence_delta),
-        )
-        recommendation.confidence = round(self._clamp(float(recommendation.confidence) + confidence_delta, 0.0, 1.0), 4)
-
-        size_multiplier = self._clamp(
-            1.0 + ((win_rate - 0.5) * float(self.config.memory_rag_size_coeff)),
-            float(self.config.memory_rag_size_multiplier_min),
-            float(self.config.memory_rag_size_multiplier_max),
-        )
-        if recommendation.action in ("buy", "sell"):
-            recommendation.position_size_pct = round(
-                self._clamp(float(recommendation.position_size_pct) * size_multiplier, 0.0, 100.0),
-                4,
-            )
-
-        if recommendation.action in ("buy", "sell") and win_rate < float(self.config.memory_rag_min_win_rate_for_trade):
-            recommendation.action = "wait"
-            recommendation.position_size_pct = 0.0
-            recommendation.stop_loss = None
-            recommendation.take_profit = None
-            recommendation.risk_gate.status = "adjusted"
-            recommendation.risk_gate.adjusted_fields["memory_forced_wait"] = 1.0
-            recommendation.risk_gate.adjusted_fields["memory_win_rate"] = round(win_rate, 4)
-            recommendation.reasons.append(
-                "Historical memory gate forced wait: "
-                f"similar_win_rate={win_rate:.2f} < {float(self.config.memory_rag_min_win_rate_for_trade):.2f}"
-            )
-            forced_wait = True
-        else:
-            recommendation.reasons.append(
-                "Memory/RAG adjustment applied: "
-                f"similar_closed={closed}, win_rate={win_rate:.2f}, "
-                f"conf_delta={confidence_delta:+.2f}, size_mult={size_multiplier:.2f}"
-            )
-            forced_wait = False
-
-        applied.update(
-            {
-                "applied": True,
-                "forced_wait": forced_wait,
-                "confidence_delta": round(confidence_delta, 4),
-                "size_multiplier": round(size_multiplier, 4),
-                "closed": closed,
-                "win_rate": round(win_rate, 4),
-            }
-        )
-        return recommendation, applied
-
-    async def _stage_alerts(self, user_id: str, recommendation: DecisionRecommendation) -> AlertsStageResult:
-        # Explicit alerts stage contract for future channel dispatch expansion.
-        _ = (user_id, recommendation)
-        return AlertsStageResult(dispatched=0)
-
-    async def _stage_publish(
-        self,
-        user_id: str,
-        body: DecisionRecommendRequest,
-        recommendation: DecisionRecommendation,
-        strategy_consensus: dict,
-    ) -> PublishStageResult:
-        with self.tracer.start_as_current_span("decision.publish_realtime_event"):
-            await self._publish_realtime_event(
-                user_id=user_id,
-                event_type="decision_recommendation",
-                payload={
-                    "symbol": body.symbol,
-                    "timeframe": body.timeframe,
-                    "recommendation": recommendation.model_dump(mode="json"),
-                    "risk_gate": recommendation.risk_gate.model_dump(mode="json"),
-                    "strategy_consensus": strategy_consensus,
-                },
-            )
-        return PublishStageResult(published=True)
-
-    async def _get_strategy_consensus_feature(self, user_id: str, symbol: str, timeframe: str) -> dict:
-        try:
-            return await self.strategy_service.get_signal_consensus(
-                user_id=user_id,
-                symbol=symbol,
-                timeframe=timeframe,
-                lookback_minutes=180,
-                limit=200,
-            )
-        except Exception:
-            logger.warning("decision_strategy_consensus_unavailable", exc_info=True)
-            return {
-                "feature": "strategy_consensus",
-                "status": "unavailable",
-                "symbol": symbol,
-                "timeframe": timeframe,
-                "signal_count": 0,
-                "confirmed_count": 0,
-                "pending_count": 0,
-                "consensus_direction": "neutral",
-                "consensus_strength": 0.0,
-                "net_score": 0.0,
-                "lookback_minutes": 180,
-            }
-
     async def _continuous_recalibration_if_needed(self, user_id: str, symbol: str, timeframe: str) -> None:
         profile = await self._get_adaptive_profile(user_id=user_id, symbol=symbol, timeframe=timeframe)
         updated_at = self._to_utc(profile.get("updated_at"))
@@ -920,14 +229,6 @@ class DecisionEngineService:
             updated_profiles: list[dict] = []
             for (sym, tf), group_rows in groups.items():
                 closed_count = len(group_rows)
-                await self._compute_and_store_feedback_profile(
-                    user_id=user_id,
-                    symbol=sym,
-                    timeframe=tf,
-                    rows=group_rows,
-                    lookback_days=max(1, int(lookback_days)),
-                    trigger=trigger,
-                )
                 if closed_count < self.config.recalibration_min_group_samples:
                     continue
 
@@ -1071,31 +372,6 @@ class DecisionEngineService:
                 pattern = str(reason).strip()
                 if not pattern:
                     continue
-                
-                # Sanitize highly specific log strings into categorical recurring patterns
-                lower_p = pattern.lower()
-                if lower_p.startswith("prediction="):
-                    if "bullish" in lower_p:
-                        pattern = "Bullish Prediction"
-                    elif "bearish" in lower_p:
-                        pattern = "Bearish Prediction"
-                    else:
-                        pattern = "Neutral Prediction"
-                elif lower_p.startswith("risk score="):
-                    if "(high" in lower_p or "(extreme" in lower_p:
-                        pattern = "High Risk Environment"
-                    elif "(low" in lower_p:
-                        pattern = "Low Risk Environment"
-                    else:
-                        pattern = "Moderate Risk Environment"
-                elif lower_p.startswith("portfolio drawdown=") or \
-                     lower_p.startswith("blended decision confidence=") or \
-                     lower_p.startswith("adaptive weights:") or \
-                     "correlation overlay" in lower_p:
-                    continue
-                elif lower_p.startswith("risk gate blocked") or lower_p.startswith("risk gate adjustments"):
-                    pattern = "Restricted By Risk Constraints"
-
                 bucket = pattern_stats.setdefault(
                     pattern,
                     {
@@ -1137,12 +413,12 @@ class DecisionEngineService:
             )
 
         worked = sorted(
-            [p for p in patterns if p["occurrences"] >= 2 and p["win_rate_closed"] > 0.5],
+            [p for p in patterns if p["occurrences"] >= 2],
             key=lambda p: (p["win_rate_closed"], p["occurrences"]),
             reverse=True,
         )[: max(1, int(limit))]
         failed = sorted(
-            [p for p in patterns if p["occurrences"] >= 2 and p["win_rate_closed"] < 0.5],
+            [p for p in patterns if p["occurrences"] >= 2],
             key=lambda p: (p["win_rate_closed"], -p["occurrences"]),
         )[: max(1, int(limit))]
 
@@ -1169,15 +445,6 @@ class DecisionEngineService:
         Build a recommendation from prediction + risk + portfolio context,
         then persist decision history for audit/feedback.
         """
-        set_trace_user_id(user_id)
-        set_trace_symbol(body.symbol)
-        set_trace_timeframe(body.timeframe)
-
-        span = trace.get_current_span()
-        span.set_attribute("user_id", user_id)
-        span.set_attribute("symbol", body.symbol)
-        span.set_attribute("timeframe", body.timeframe)
-
         await self._continuous_recalibration_if_needed(
             user_id=user_id,
             symbol=body.symbol,
@@ -1191,129 +458,59 @@ class DecisionEngineService:
             body.peak_portfolio_value = float(server_portfolio["peak_portfolio_value"])
             body.current_portfolio_value = float(server_portfolio["current_portfolio_value"])
 
-        prediction_stage = await self._stage_prediction(body)
-        pre_decision_stage = await self._stage_pre_decision_abstention(
+        prediction_result = await self.prediction_orchestrator.predict(
+            symbol=body.symbol,
+            timeframe=body.timeframe,
+            model_type="ensemble",
+        )
+
+        risk_result = await self.risk_orchestrator.evaluate(
+            symbol=body.symbol,
+            timeframe=body.timeframe,
+            portfolio_value=body.portfolio_value,
+            current_exposure_pct=body.current_exposure_pct,
+            peak_portfolio_value=body.peak_portfolio_value,
+            current_portfolio_value=body.current_portfolio_value,
+            risk_per_trade_pct=body.risk_per_trade_pct,
+            max_exposure_pct=body.max_exposure_pct,
+            max_drawdown_pct=body.max_drawdown_pct,
+        )
+
+        recommendation = await self._build_recommendation(
             user_id=user_id,
             body=body,
-            prediction_result=prediction_stage.prediction_result,
+            prediction_result=prediction_result,
+            risk_result=risk_result,
         )
-        rag_memory_context: dict = {
-            "enabled": bool(self.config.memory_rag_enabled),
-            "applied": False,
-            "closed": 0,
-            "examples": [],
-        }
 
-        if pre_decision_stage.recommendation is not None:
-            recommendation = pre_decision_stage.recommendation
-            risk_result = {
-                "status": "not_evaluated",
-                "message": "Risk evaluation skipped due to pre-decision abstention",
-            }
-            strategy_consensus = {
-                "feature": "strategy_consensus",
-                "status": "not_applied",
-                "symbol": body.symbol,
-                "timeframe": body.timeframe,
-                "signal_count": 0,
-                "confirmed_count": 0,
-                "pending_count": 0,
-                "consensus_direction": "neutral",
-                "consensus_strength": 0.0,
-                "net_score": 0.0,
-                "lookback_minutes": 180,
-            }
-        else:
-            risk_stage = await self._stage_risk(body)
-            risk_gate_stage = self._stage_risk_gate(
-                body=body,
-                prediction_result=prediction_stage.prediction_result,
-                risk_result=risk_stage.risk_result,
-                risk_error=risk_stage.risk_error,
-            )
-
-            risk_result = risk_gate_stage.risk_result
-            strategy_consensus = {
-                "feature": "strategy_consensus",
-                "status": "not_applied",
-                "symbol": body.symbol,
-                "timeframe": body.timeframe,
-                "signal_count": 0,
-                "confirmed_count": 0,
-                "pending_count": 0,
-                "consensus_direction": "neutral",
-                "consensus_strength": 0.0,
-                "net_score": 0.0,
-                "lookback_minutes": 180,
-            }
-            if risk_gate_stage.recommendation is not None:
-                recommendation = risk_gate_stage.recommendation
-            else:
-                sizing_stage = await self._stage_sizing_and_overlays(
-                    user_id=user_id,
-                    body=body,
-                    prediction_result=prediction_stage.prediction_result,
-                    risk_result=risk_result,
-                )
-                recommendation = sizing_stage.recommendation
-                strategy_consensus = sizing_stage.strategy_consensus
-
-                rag_memory_context = await self._retrieve_similar_trade_memory(
-                    user_id=user_id,
-                    symbol=body.symbol,
-                    timeframe=body.timeframe,
-                    action=recommendation.action,
-                    confidence=float(recommendation.confidence),
-                    prediction=str(prediction_stage.prediction_result.get("prediction", "neutral")),
-                    risk_score=float(risk_result.get("risk_score", 50.0) or 50.0),
-                )
-                recommendation, rag_overlay = self._apply_memory_rag_overlay(recommendation, rag_memory_context)
-                rag_memory_context["overlay"] = rag_overlay
-
-        set_trace_decision_id(recommendation.signal_id)
-        span.set_attribute("decision_id", recommendation.signal_id)
-
-        context_snapshot = {
-            "prediction": str(prediction_stage.prediction_result.get("prediction", "neutral")),
-            "prediction_confidence": float(prediction_stage.prediction_result.get("confidence", 0.0) or 0.0),
-            "prediction_source": str(prediction_stage.prediction_result.get("source", "unknown") or "unknown"),
-            "meta_signal": prediction_stage.prediction_result.get("meta_signal") or {},
-            "risk_score": float(risk_result.get("risk_score", 50.0) or 50.0),
-            "risk_level": str(risk_result.get("risk_level", "unknown") or "unknown"),
-            "pre_decision_filter": pre_decision_stage.details,
-            "strategy_consensus": strategy_consensus,
-        }
-        await self._stage_persistence_with_context(
+        history_doc = DecisionHistoryDocument(
             user_id=user_id,
             recommendation=recommendation,
-            context_snapshot=context_snapshot,
-            rag_memory_snapshot=rag_memory_context,
         )
-        await self._stage_alerts(user_id=user_id, recommendation=recommendation)
-        await self._stage_publish(
+        await self.history_repo.create_entry(history_doc.model_dump(mode="python"))
+
+        await self._publish_realtime_event(
             user_id=user_id,
-            body=body,
-            recommendation=recommendation,
-            strategy_consensus=strategy_consensus,
+            event_type="decision_recommendation",
+            payload={
+                "symbol": body.symbol,
+                "timeframe": body.timeframe,
+                "recommendation": recommendation.model_dump(mode="json"),
+                "risk_gate": recommendation.risk_gate.model_dump(mode="json"),
+            },
         )
 
         return {
             "status": "recommended",
             "recommendation": recommendation.model_dump(mode="json"),
             "prediction_context": {
-                "status": prediction_stage.prediction_result.get("status"),
-                "source": prediction_stage.prediction_result.get("source", "unknown"),
-                "pre_decision_filter": pre_decision_stage.details,
-                "meta_signal": prediction_stage.prediction_result.get("meta_signal"),
-                "rag_memory": rag_memory_context,
+                "status": prediction_result.get("status"),
+                "source": prediction_result.get("source", "unknown"),
             },
             "risk_context": {
                 "risk_score": risk_result.get("risk_score"),
                 "risk_level": risk_result.get("risk_level"),
-                "status": risk_result.get("status", "signal"),
-                "degraded_reason": risk_result.get("degraded_reason"),
             },
-            "strategy_consensus": strategy_consensus,
         }
 
     async def list_history(
@@ -1338,14 +535,7 @@ class DecisionEngineService:
         decision_id: str,
         payload: DecisionOutcomeUpdateRequest,
     ) -> dict:
-        # P0.6: Distributed tracing - record decision outcome
-        set_trace_user_id(user_id)
-        set_trace_decision_id(decision_id)
-        with self.tracer.start_as_current_span("decision.record_outcome") as span:
-            span.set_attribute("user_id", user_id)
-            span.set_attribute("decision_id", decision_id)
-            span.set_attribute("outcome", str(payload.outcome))
-            existing = await self.history_repo.get_by_signal_id(decision_id, user_id=user_id)
+        existing = await self.history_repo.get_by_signal_id(decision_id, user_id=user_id)
         if not existing:
             return {
                 "status": "not_found",
@@ -1434,29 +624,9 @@ class DecisionEngineService:
             buckets=buckets,
         )
 
-        feedback_payload: dict | list[dict]
-        if symbol and timeframe:
-            feedback_payload = await self._get_pre_decision_feedback_profile(
-                user_id=user_id,
-                symbol=symbol,
-                timeframe=timeframe,
-            )
-        else:
-            profile_query: dict = {"user_id": user_id}
-            if symbol:
-                profile_query["symbol"] = symbol
-            if timeframe:
-                profile_query["timeframe"] = timeframe
-            profile_rows = await self.db["decision_pre_signal_feedback"].find(
-                profile_query,
-                {"_id": 0},
-            ).sort("updated_at", -1).limit(20).to_list(length=20)
-            feedback_payload = profile_rows
-
         return {
             "status": "ok",
             "report": report.model_dump(mode="json"),
-            "feedback_profile": feedback_payload,
         }
 
     def _build_calibration_report_from_rows(self, rows: list[dict], bins: int) -> ConfidenceCalibrationReport:
@@ -1799,37 +969,16 @@ class DecisionEngineService:
     def _pearson_corr(x: list[float], y: list[float]) -> float | None:
         if len(x) < 3 or len(x) != len(y):
             return None
-
-        # Two-pass centered accumulation with math.fsum is more stable than
-        # naive single-pass sums for large-offset price series.
-        pairs: list[tuple[float, float]] = []
-        for a, b in zip(x, y):
-            ax = float(a)
-            by = float(b)
-            if not (math.isfinite(ax) and math.isfinite(by)):
-                continue
-            pairs.append((ax, by))
-
-        if len(pairs) < 3:
+        n = len(x)
+        mean_x = sum(x) / n
+        mean_y = sum(y) / n
+        num = sum((a - mean_x) * (b - mean_y) for a, b in zip(x, y))
+        den_x = math.sqrt(sum((a - mean_x) ** 2 for a in x))
+        den_y = math.sqrt(sum((b - mean_y) ** 2 for b in y))
+        den = den_x * den_y
+        if den <= 0:
             return None
-
-        n = len(pairs)
-        mean_x = math.fsum(a for a, _ in pairs) / n
-        mean_y = math.fsum(b for _, b in pairs) / n
-
-        centered_x = [a - mean_x for a, _ in pairs]
-        centered_y = [b - mean_y for _, b in pairs]
-        num = math.fsum(dx * dy for dx, dy in zip(centered_x, centered_y))
-        den_x_sq = math.fsum(dx * dx for dx in centered_x)
-        den_y_sq = math.fsum(dy * dy for dy in centered_y)
-        den = math.sqrt(den_x_sq * den_y_sq)
-
-        if den <= 0.0 or not math.isfinite(den):
-            return None
-
         corr = num / den
-        if not math.isfinite(corr):
-            return None
         return max(-1.0, min(1.0, float(corr)))
 
     async def _get_correlation_overlay(self, symbol: str, timeframe: str) -> dict:
@@ -1950,6 +1099,181 @@ class DecisionEngineService:
             lines.append("; ".join(rationale_bits))
         return lines
 
+    async def _send_email_alert(self, recipient: str, subject: str, body: str) -> str:
+        if not settings.decision_alert_email_enabled:
+            raise RuntimeError("email_adapter_disabled")
+        if not settings.decision_alert_email_smtp_host or not settings.decision_alert_email_from:
+            raise RuntimeError("email_adapter_not_configured")
+
+        msg = EmailMessage()
+        msg["From"] = settings.decision_alert_email_from
+        msg["To"] = recipient
+        msg["Subject"] = subject
+        msg.set_content(body)
+
+        def _send() -> None:
+            if settings.decision_alert_email_use_ssl:
+                with smtplib.SMTP_SSL(
+                    settings.decision_alert_email_smtp_host,
+                    settings.decision_alert_email_smtp_port,
+                    timeout=15,
+                ) as server:
+                    if settings.decision_alert_email_smtp_username:
+                        server.login(settings.decision_alert_email_smtp_username, settings.decision_alert_email_smtp_password)
+                    server.send_message(msg)
+                return
+
+            with smtplib.SMTP(
+                settings.decision_alert_email_smtp_host,
+                settings.decision_alert_email_smtp_port,
+                timeout=15,
+            ) as server:
+                if settings.decision_alert_email_use_starttls:
+                    server.starttls()
+                if settings.decision_alert_email_smtp_username:
+                    server.login(settings.decision_alert_email_smtp_username, settings.decision_alert_email_smtp_password)
+                server.send_message(msg)
+
+        await asyncio.to_thread(_send)
+        return "smtp_sent"
+
+    async def _deliver_alert_channel(
+        self,
+        *,
+        user_id: str,
+        alert_id: str,
+        decision_id: str,
+        symbol: str,
+        timeframe: str,
+        confidence: float,
+        threshold: float,
+        message: str,
+        channel: str,
+        prefs: dict,
+    ) -> dict[str, str]:
+        now = datetime.now(timezone.utc)
+        transitions: list[dict] = [{"status": "pending", "at": now}]
+
+        existing_sent = await self.db["decision_alert_delivery_log"].find_one(
+            {
+                "user_id": user_id,
+                "alert_id": alert_id,
+                "channel": channel,
+                "status": "sent",
+            },
+            {"_id": 1},
+        )
+        if existing_sent:
+            status = "skipped"
+            reason = "already_sent"
+            transitions.append({"status": status, "at": datetime.now(timezone.utc), "reason": reason})
+            await self.db["decision_alert_delivery_log"].insert_one(
+                {
+                    "alert_id": alert_id,
+                    "decision_id": decision_id,
+                    "user_id": user_id,
+                    "channel": channel,
+                    "status": status,
+                    "reason": reason,
+                    "symbol": symbol,
+                    "timeframe": timeframe,
+                    "confidence": round(confidence, 4),
+                    "threshold": threshold,
+                    "attempt_count": 0,
+                    "transitions": transitions,
+                    "created_at": datetime.now(timezone.utc),
+                }
+            )
+            return {"channel": channel, "status": status, "reason": reason}
+
+        status = "failed"
+        reason = "delivery_failed"
+        attempt_count = 0
+        response_summary = ""
+        max_attempts = max(1, int(settings.decision_alert_delivery_retry_max_attempts))
+
+        for attempt in range(1, max_attempts + 1):
+            attempt_count = attempt
+            try:
+                if channel == "in_app":
+                    response_summary = "in_app_published"
+                elif channel == "email":
+                    recipient = str(prefs.get("email") or "").strip()
+                    if not recipient:
+                        raise RuntimeError("missing_email")
+                    response_summary = await self._send_email_alert(
+                        recipient=recipient,
+                        subject=f"Trading Alert: {symbol} {timeframe}",
+                        body=message,
+                    )
+                elif channel == "webhook":
+                    webhook_url = str(prefs.get("webhook_url") or "").strip()
+                    if not webhook_url:
+                        raise RuntimeError("missing_webhook_url")
+                    payload = {
+                        "alert_id": alert_id,
+                        "decision_id": decision_id,
+                        "user_id": user_id,
+                        "symbol": symbol,
+                        "timeframe": timeframe,
+                        "confidence": round(confidence, 4),
+                        "threshold": threshold,
+                        "message": message,
+                        "channel": channel,
+                        "sent_at": datetime.now(timezone.utc).isoformat(),
+                    }
+                    async with httpx.AsyncClient(timeout=settings.decision_alert_webhook_timeout_seconds) as client:
+                        webhook_response = await client.post(webhook_url, json=payload)
+                        webhook_response.raise_for_status()
+                        response_summary = f"http_{webhook_response.status_code}"
+                else:
+                    raise RuntimeError("unsupported_channel")
+
+                status = "sent"
+                reason = "ok"
+                transitions.append(
+                    {
+                        "status": status,
+                        "at": datetime.now(timezone.utc),
+                        "attempt": attempt,
+                        "provider": response_summary,
+                    }
+                )
+                break
+            except Exception as exc:
+                reason = str(exc)
+                transitions.append(
+                    {
+                        "status": "retrying" if attempt < max_attempts else "failed",
+                        "at": datetime.now(timezone.utc),
+                        "attempt": attempt,
+                        "reason": reason,
+                    }
+                )
+                if attempt < max_attempts:
+                    await asyncio.sleep(float(settings.decision_alert_delivery_retry_backoff_seconds) * attempt)
+
+        await self.db["decision_alert_delivery_log"].insert_one(
+            {
+                "alert_id": alert_id,
+                "decision_id": decision_id,
+                "user_id": user_id,
+                "channel": channel,
+                "status": status,
+                "reason": reason,
+                "symbol": symbol,
+                "timeframe": timeframe,
+                "confidence": round(confidence, 4),
+                "threshold": threshold,
+                "attempt_count": attempt_count,
+                "provider_response": response_summary,
+                "transitions": transitions,
+                "created_at": datetime.now(timezone.utc),
+            }
+        )
+
+        return {"channel": channel, "status": status, "reason": reason}
+
     async def get_confidence_alerts(
         self,
         user_id: str,
@@ -1964,7 +1288,6 @@ class DecisionEngineService:
                 "count": 0,
                 "items": [],
                 "preferences": prefs,
-                "message": "alerts_disabled",
             }
 
         comparator = str(prefs.get("comparator", "gte"))
@@ -1991,6 +1314,7 @@ class DecisionEngineService:
 
         items: list[ConfidenceAlertItem] = []
         op = ">=" if comparator == "gte" else "<="
+        channels = [str(c) for c in (prefs.get("delivery_channels") or ["in_app"])]
         for row in rows:
             rec = row.get("recommendation") or {}
             confidence = float(rec.get("confidence", 0.0) or 0.0)
@@ -1998,7 +1322,46 @@ class DecisionEngineService:
             symbol = str(rec.get("symbol", "UNKNOWN/USDT"))
             timeframe = str(rec.get("timeframe", "1h"))
             decision_id = str(rec.get("signal_id", ""))
-            message = f"{action.upper()} confidence {confidence:.2f} {op} threshold {threshold:.2f}"
+            message = (
+                f"{action.upper()} confidence {confidence:.2f} {op} threshold {threshold:.2f}"
+            )
+
+            decision_updated_at = (
+                self._to_utc(row.get("updated_at"))
+                or self._to_utc(row.get("created_at"))
+                or datetime.now(timezone.utc)
+            )
+            alert_id = f"al_{decision_id or 'unknown'}_{int(decision_updated_at.timestamp())}"
+            delivery_status: list[dict[str, str | float]] = []
+            for channel in channels:
+                try:
+                    delivery = await self._deliver_alert_channel(
+                        user_id=user_id,
+                        alert_id=alert_id,
+                        decision_id=decision_id,
+                        symbol=symbol,
+                        timeframe=timeframe,
+                        confidence=confidence,
+                        threshold=threshold,
+                        message=message,
+                        channel=channel,
+                        prefs=prefs,
+                    )
+                except Exception as exc:
+                    logger.warning("decision_alert_channel_delivery_failed", exc_info=True)
+                    delivery = {
+                        "channel": channel,
+                        "status": "failed",
+                        "reason": str(exc),
+                    }
+                delivery_status.append(
+                    {
+                        "channel": delivery.get("channel", channel),
+                        "status": delivery.get("status", "failed"),
+                        "reason": delivery.get("reason", "delivery_failed"),
+                    }
+                )
+
             items.append(
                 ConfidenceAlertItem(
                     decision_id=decision_id,
@@ -2009,13 +1372,7 @@ class DecisionEngineService:
                     threshold=threshold,
                     comparator=comparator,
                     message=message,
-                    delivery=[
-                        {
-                            "channel": "in_app",
-                            "status": "disabled",
-                            "reason": "alerts_disabled",
-                        }
-                    ],
+                    delivery=delivery_status,
                     timestamp=self._to_utc(row.get("created_at")) or datetime.now(timezone.utc),
                 )
             )
@@ -2025,15 +1382,18 @@ class DecisionEngineService:
             "count": len(items),
             "items": [item.model_dump(mode="json") for item in items],
             "preferences": prefs,
-            "message": "alerts_disabled",
         }
 
     async def get_alert_delivery_log(self, user_id: str, limit: int = 100) -> dict:
+        cursor = self.db["decision_alert_delivery_log"].find(
+            {"user_id": user_id},
+            {"_id": 0},
+        ).sort("created_at", -1).limit(limit)
+        rows = await cursor.to_list(length=limit)
         return {
             "status": "ok",
-            "count": 0,
-            "items": [],
-            "message": "alerts_disabled",
+            "count": len(rows),
+            "items": rows,
         }
 
     async def auto_resolve_pending_outcomes(
@@ -2060,9 +1420,6 @@ class DecisionEngineService:
         max_candle_age_minutes = max(1, int(settings.decision_outcome_auto_resolve_max_candle_age_minutes))
         max_candle_age = timedelta(minutes=max_candle_age_minutes)
 
-        candidates: list[dict] = []
-        grouped_candidates: dict[tuple[str, str], list[dict]] = defaultdict(list)
-
         for row in rows:
             rec = row.get("recommendation") or {}
             symbol = str(rec.get("symbol") or "")
@@ -2081,36 +1438,7 @@ class DecisionEngineService:
                 skipped_reasons["missing_stops"] += 1
                 continue
 
-            candidate = {
-                "decision_id": decision_id,
-                "symbol": symbol,
-                "timeframe": timeframe,
-                "action": action,
-                "stop_loss": stop_loss,
-                "take_profit": take_profit,
-            }
-            candidates.append(candidate)
-            grouped_candidates[(symbol, timeframe)].append(candidate)
-
-        latest_candles: dict[tuple[str, str], dict | None] = {}
-        if grouped_candidates:
-            candle_tasks = [
-                self.market_repo.get_latest(symbol=symbol, timeframe=timeframe)
-                for (symbol, timeframe) in grouped_candidates.keys()
-            ]
-            candle_results = await asyncio.gather(*candle_tasks, return_exceptions=True)
-            for key, result in zip(grouped_candidates.keys(), candle_results):
-                latest_candles[key] = result if not isinstance(result, Exception) else None
-
-        for candidate in candidates:
-            symbol = candidate["symbol"]
-            timeframe = candidate["timeframe"]
-            action = candidate["action"]
-            decision_id = candidate["decision_id"]
-            stop_loss = candidate["stop_loss"]
-            take_profit = candidate["take_profit"]
-
-            candle = latest_candles.get((symbol, timeframe))
+            candle = await self.market_repo.get_latest(symbol=symbol, timeframe=timeframe)
             if not candle:
                 skipped += 1
                 skipped_reasons["market_data_missing"] += 1
@@ -2226,23 +1554,41 @@ class DecisionEngineService:
     ) -> dict:
         result = await self.get_confidence_alerts(user_id=user_id, limit=limit)
         items = result.get("items") or []
+        sent = 0
+        failed = 0
+        skipped = 0
+        for item in items:
+            for delivery in item.get("delivery") or []:
+                status = str(delivery.get("status") or "").lower()
+                if status == "sent":
+                    sent += 1
+                elif status == "failed":
+                    failed += 1
+                elif status == "skipped":
+                    skipped += 1
+
         run_summary = {
             "type": "alert_dispatch",
             "user_id": user_id,
             "trigger": trigger,
             "alerts": len(items),
-            "sent": 0,
-            "failed": 0,
-            "skipped": len(items),
-            "status": "disabled",
+            "sent": sent,
+            "failed": failed,
+            "skipped": skipped,
             "created_at": datetime.now(timezone.utc),
         }
         await self.db["decision_operations_metrics"].insert_one(run_summary)
 
+        await self._publish_realtime_event(
+            user_id=user_id,
+            event_type="decision_alerts_dispatched",
+            payload={"summary": run_summary},
+        )
+
         return {
             "status": "ok",
             "summary": run_summary,
-            "count": len(items),
+            "count": result.get("count", 0),
             "items": items,
         }
 
@@ -2346,7 +1692,6 @@ class DecisionEngineService:
         body: DecisionRecommendRequest,
         prediction_result: dict,
         risk_result: dict,
-        strategy_consensus: dict,
     ) -> DecisionRecommendation:
         adaptive = await self._get_adaptive_profile(
             user_id=user_id,
@@ -2356,10 +1701,6 @@ class DecisionEngineService:
 
         prediction = str(prediction_result.get("prediction", "neutral"))
         prediction_confidence = float(prediction_result.get("confidence", 0.5) or 0.5)
-        consensus = prediction_result.get("consensus") or {}
-        uncertainty = prediction_result.get("uncertainty") or {}
-        consensus_score = float(consensus.get("score", 0.0) or 0.0)
-        signal_strength = float(consensus.get("signal_strength", abs(consensus_score)) or abs(consensus_score))
 
         risk_score = float(risk_result.get("risk_score", 50.0) or 50.0)
         risk_penalty = max(0.0, min(1.0, 1.0 - (risk_score / 100.0)))
@@ -2371,48 +1712,6 @@ class DecisionEngineService:
             0.0,
             min(1.0, (prediction_confidence * prediction_weight) + (risk_penalty * risk_weight)),
         )
-        reasons = self._build_reasons(prediction_result, risk_result, blended_confidence)
-
-        consensus_direction = str(strategy_consensus.get("consensus_direction", "neutral") or "neutral")
-        consensus_strength = float(strategy_consensus.get("consensus_strength", 0.0) or 0.0)
-        strategy_confidence_delta = 0.0
-        strategy_risk_delta = 0.0
-        if consensus_direction in ("long", "short") and consensus_strength > 0:
-            aligned = (prediction == "bullish" and consensus_direction == "long") or (
-                prediction == "bearish" and consensus_direction == "short"
-            )
-            if aligned:
-                strategy_confidence_delta = min(0.15, consensus_strength * 0.15)
-                strategy_risk_delta = -min(10.0, consensus_strength * 10.0)
-                reasons.append(
-                    "Strategy consensus aligned: "
-                    f"direction={consensus_direction}, strength={consensus_strength:.2f}, "
-                    f"confidence_delta=+{strategy_confidence_delta:.2f}, risk_delta={strategy_risk_delta:.1f}"
-                )
-            else:
-                strategy_confidence_delta = -min(0.20, consensus_strength * 0.20)
-                strategy_risk_delta = min(25.0, consensus_strength * 25.0)
-                reasons.append(
-                    "Strategy consensus opposed: "
-                    f"direction={consensus_direction}, strength={consensus_strength:.2f}, "
-                    f"confidence_delta={strategy_confidence_delta:.2f}, risk_delta=+{strategy_risk_delta:.1f}"
-                )
-
-        blended_confidence = self._clamp(blended_confidence + strategy_confidence_delta, 0.0, 1.0)
-        effective_risk_score = self._clamp(risk_score + strategy_risk_delta, 0.0, 100.0)
-
-        should_abstain = (
-            prediction == "neutral"
-            or blended_confidence < self.config.default_buy_sell_confidence_threshold
-            or bool(uncertainty.get("should_abstain", False))
-            or signal_strength < 0.15
-        )
-        if should_abstain:
-            reasons.append(
-                "Abstention triggered: "
-                f"prediction={prediction}, confidence={blended_confidence:.2f}, "
-                f"signal_strength={signal_strength:.2f}, uncertainty={uncertainty.get('level', 'unknown')}"
-            )
 
         action = self._decide_action(
             prediction,
@@ -2420,17 +1719,12 @@ class DecisionEngineService:
             threshold=float(adaptive.get("buy_sell_confidence_threshold", self.config.default_buy_sell_confidence_threshold) or self.config.default_buy_sell_confidence_threshold),
             wait_threshold=float(adaptive.get("wait_confidence_threshold", self.config.default_wait_confidence_threshold) or self.config.default_wait_confidence_threshold),
         )
-        if should_abstain:
-            action = "wait"
 
         allocation = risk_result.get("allocation") or {}
-        raw_target = allocation.get("target_exposure_pct")
+        target_exposure = float(
+            allocation.get("target_exposure_pct", body.current_exposure_pct) or body.current_exposure_pct
+        )
         current_exposure = float(body.current_exposure_pct)
-
-        if raw_target is not None:
-            target_exposure = float(raw_target)
-        else:
-            target_exposure = current_exposure
 
         if action == "buy":
             position_size_pct = max(0.0, target_exposure - current_exposure)
@@ -2439,27 +1733,6 @@ class DecisionEngineService:
         else:
             position_size_pct = 0.0
 
-        # Fallback: if allocation-based sizing gave 0 but risk_result has
-        # position_sizing with a valid percentage, use that instead.
-        if position_size_pct == 0.0 and action in ("buy", "sell"):
-            ps = risk_result.get("position_sizing") or {}
-            fallback_pct = float(ps.get("position_pct_of_portfolio", 0.0) or 0.0)
-            if fallback_pct > 0.0:
-                position_size_pct = fallback_pct
-
-        # Second fallback: if still 0, use a default minimum based on confidence
-        if position_size_pct == 0.0 and action in ("buy", "sell"):
-            # Use risk_per_trade from body or default to 2%
-            risk_per_trade = float(body.risk_per_trade_pct or 2.0)
-            # Scale by confidence (min 1% at low confidence, up to risk_per_trade at high confidence)
-            min_size = max(1.0, risk_per_trade * blended_confidence)
-            position_size_pct = min_size
-            reasons.append(f"Size floor applied: {min_size:.2f}% (confidence-based minimum)")
-
-        # Final sanity check: ensure we don't exceed max_exposure_pct
-        max_exposure = float(body.max_exposure_pct or 25.0)
-        position_size_pct = min(position_size_pct, max_exposure)
-
         per_action_multiplier = adaptive.get("per_action_multiplier") or {}
         action_multiplier = float(per_action_multiplier.get(action, self.config.default_per_action_multiplier) or self.config.default_per_action_multiplier)
         position_size_pct *= float(adaptive.get("position_size_multiplier", self.config.default_position_size_multiplier) or self.config.default_position_size_multiplier) * action_multiplier
@@ -2467,21 +1740,8 @@ class DecisionEngineService:
         stop_block = risk_result.get("stop_loss") or {}
         stop_loss = stop_block.get("stop_loss_price")
         take_profit = stop_block.get("take_profit_price")
-        risk_reward_ratio = float(stop_block.get("risk_reward_ratio", 0.0) or 0.0)
-        if risk_reward_ratio <= 0.0:
-            risk_reward_ratio = 1.5 if prediction == "bullish" else 1.2
-        expected_value = (blended_confidence * risk_reward_ratio) - ((1.0 - blended_confidence) * 1.0)
-        if action in ("buy", "sell"):
-            reasons.append(
-                f"Expected value estimate: EV={expected_value:.3f} (confidence={blended_confidence:.2f}, reward={risk_reward_ratio:.2f}, risk=1.00)"
-            )
-        if expected_value < 0.0:
-            action = "wait"
-            position_size_pct = 0.0
-            stop_loss = None
-            take_profit = None
-            reasons.append("Expected value below zero; no trade")
 
+        reasons = self._build_reasons(prediction_result, risk_result, blended_confidence)
         correlation_overlay = await self._get_correlation_overlay(symbol=body.symbol, timeframe=body.timeframe)
         if correlation_overlay.get("count", 0) > 0:
             avg_abs_corr = float(correlation_overlay.get("avg_abs_corr", 0.0) or 0.0)
@@ -2505,20 +1765,12 @@ class DecisionEngineService:
         risk_gate = self._evaluate_risk_gate(
             action=action,
             confidence=blended_confidence,
-            risk_score=effective_risk_score,
+            risk_score=risk_score,
             current_exposure_pct=current_exposure,
             max_exposure_pct=body.max_exposure_pct,
             drawdown_breach=bool((risk_result.get("drawdown") or {}).get("breach", False)),
             position_size_pct=position_size_pct,
         )
-        risk_gate.adjusted_fields["strategy_consensus_direction"] = consensus_direction
-        risk_gate.adjusted_fields["strategy_consensus_strength"] = round(consensus_strength, 4)
-        risk_gate.adjusted_fields["strategy_consensus_net_score"] = float(strategy_consensus.get("net_score", 0.0) or 0.0)
-        risk_gate.adjusted_fields["strategy_confidence_delta"] = round(strategy_confidence_delta, 4)
-        risk_gate.adjusted_fields["strategy_risk_delta"] = round(strategy_risk_delta, 4)
-        risk_gate.adjusted_fields["signal_strength"] = round(signal_strength, 4)
-        risk_gate.adjusted_fields["expected_value"] = round(expected_value, 4)
-        risk_gate.adjusted_fields["abstain_recommended"] = 1.0 if should_abstain else 0.0
 
         if risk_gate.status == "blocked":
             action = "wait"
@@ -2557,8 +1809,6 @@ class DecisionEngineService:
         threshold: float,
         wait_threshold: float,
     ) -> str:
-        if prediction == "neutral":
-            return "wait"
         if prediction == "bullish" and confidence >= threshold:
             return "buy"
         if prediction == "bearish" and confidence >= threshold:

@@ -82,8 +82,6 @@ class DecisionHistoryDocument(BaseModel):
     # Captures what the user/system did with the signal.
     user_action: DecisionUserAction = "expired"
     outcome: DecisionOutcome = "pending"
-    context_snapshot: dict = Field(default_factory=dict)
-    rag_memory_snapshot: dict = Field(default_factory=dict)
 
     created_at: datetime = Field(default_factory=utc_now)
     updated_at: datetime = Field(default_factory=utc_now)

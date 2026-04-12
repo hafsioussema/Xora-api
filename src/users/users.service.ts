@@ -1,7 +1,9 @@
 import { Injectable } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model } from 'mongoose';
-import * as bcrypt from 'bcrypt';
+import * as bcrypt from 'bcryptjs';
+import { Logger } from '@nestjs/common';
+import { Types } from 'mongoose';
 import { User, UserDocument } from './schemas/user.schema';
 import { CreateUserDto, UpdateUserDto } from './dto/user.dto';
 
@@ -11,6 +13,8 @@ import { CreateUserDto, UpdateUserDto } from './dto/user.dto';
  */
 @Injectable()
 export class UsersService {
+  private readonly logger = new Logger(UsersService.name);
+
   constructor(@InjectModel(User.name) private userModel: Model<UserDocument>) { }
 
   /**
@@ -91,6 +95,20 @@ export class UsersService {
   }
 
   /**
+   * Incrémenter de manière atomique le compteur de sessions utilisateur.
+   */
+  async incrementSessionCount(id: string): Promise<UserDocument | null> {
+    return this.userModel.findByIdAndUpdate(
+      id,
+      {
+        $inc: { sessionCount: 1 },
+        $set: { lastLogin: new Date() },
+      },
+      { new: true },
+    );
+  }
+
+  /**
    * Supprimer un utilisateur (soft delete)
    */
   async softDelete(id: string): Promise<UserDocument> {
@@ -116,6 +134,208 @@ export class UsersService {
     return this.userModel.findOne({
       walletAddress: walletAddress.toLowerCase()
     });
+  }
+
+  /**
+   * Trouver ou créer un utilisateur par adresse wallet (BF-01 + BF-02)
+   * ── AUTO-PROVISIONING on wallet connect ──
+   *
+   * • If a user with this wallet already exists → return them (no mutation).
+   * • If no user exists → create a minimal profile with smart trader defaults.
+   *
+   * ✅ ADDITIVE ONLY: reuses findByWalletAddress, does NOT modify any existing method.
+   * ✅ SAFE: random password satisfies the required field; wallet-only users never use password auth.
+   * ✅ BF-02: sets progressive-profiling defaults so the onboarding flow can pick up later.
+   */
+  async findOrCreateByWallet(walletAddress: string): Promise<{ user: UserDocument; created: boolean }> {
+    const normalizedWallet = walletAddress.toLowerCase();
+
+    // 1. Try to find an existing user (reuses existing method)
+    const existing = await this.findByWalletAddress(normalizedWallet);
+    if (existing) {
+      return { user: existing, created: false };
+    }
+
+    // 2. No user found → create with smart defaults
+    //    Random password keeps the required schema field happy;
+    //    wallet-only users authenticate via signature, never via password.
+    const randomPassword = await bcrypt.hash(
+      require('crypto').randomBytes(32).toString('hex'),
+      10,
+    );
+
+    const newUser = new this.userModel({
+      email: `${normalizedWallet}@wallet.local`,  // Placeholder — unique per wallet
+      password: randomPassword,
+      firstName: 'Trader',
+      lastName: normalizedWallet.slice(-6),        // Last 6 chars as display name
+      walletAddress: normalizedWallet,
+      walletLinkVerifiedAt: new Date(),
+      isVerified: true,
+      // ── BF-02: Trader profile smart defaults ──
+      traderLevel: 'beginner',
+      preferredMarkets: [],
+      riskTolerance: 'medium',
+      onboardingComplete: false,
+      sessionCount: 0,
+      sandboxTradeCount: 0,
+      walletAnalysis: null,
+    });
+
+    const saved = await newUser.save();
+    return { user: saved, created: true };
+  }
+
+  /**
+   * Déclencher l'analyse wallet en arrière-plan sans bloquer le flux auth.
+   * Erreurs non bloquantes: le profil garde ses defaults si le service Python est indisponible.
+   */
+  async scheduleWalletAnalysis(walletAddress: string): Promise<void> {
+    try {
+      const baseUrl = process.env.AI_TRADING_ASSISTANT_URL || 'http://localhost:8001';
+      const internalToken = process.env.WALLET_ANALYSIS_INTERNAL_TOKEN || '';
+      const axios = (await import('axios')).default;
+
+      await axios.post(
+        `${baseUrl.replace(/\/$/, '')}/api/v1/internal/wallet/analyze`,
+        {
+          walletAddress,
+          force: false,
+        },
+        {
+          timeout: 3000,
+          headers: internalToken
+            ? {
+                'x-internal-token': internalToken,
+              }
+            : undefined,
+        },
+      );
+    } catch (error) {
+      const errorMessage = error instanceof Error ? error.message : String(error);
+      this.logger.debug(
+        `Wallet analysis scheduling skipped for ${walletAddress}: ${errorMessage}`,
+      );
+    }
+  }
+
+  /**
+   * Appliquer une synchronisation de profil trader reçue via endpoint interne.
+   * Règle de sécurité produit: si onboarding est déjà complété, on ne force pas
+   * les préférences trader (mais on garde walletAnalysis à jour).
+   */
+  async applyWalletProfileSync(payload: {
+    walletAddress: string;
+    traderLevel: string;
+    preferredMarkets: string[];
+    riskTolerance: string;
+    walletAnalysis: {
+      analyzedAt: string;
+      txCount: number;
+      defiProtocols: string[];
+      tokenDiversity: number;
+      totalVolumeUsd: number;
+      walletAgeMonths: number;
+      source: string;
+      confidence?: number;
+    };
+  }): Promise<{ updated: boolean; reason?: string }> {
+    const walletAddress = payload.walletAddress.toLowerCase();
+    const user = await this.findByWalletAddress(walletAddress);
+
+    if (!user) {
+      return { updated: false, reason: 'user_not_found' };
+    }
+
+    const update: Record<string, any> = {
+      walletAnalysis: {
+        analyzedAt: new Date(payload.walletAnalysis.analyzedAt),
+        txCount: payload.walletAnalysis.txCount,
+        defiProtocols: payload.walletAnalysis.defiProtocols,
+        tokenDiversity: payload.walletAnalysis.tokenDiversity,
+        totalVolumeUsd: payload.walletAnalysis.totalVolumeUsd,
+        walletAgeMonths: payload.walletAnalysis.walletAgeMonths,
+        source: payload.walletAnalysis.source,
+        confidence: typeof payload.walletAnalysis.confidence === 'number' ? payload.walletAnalysis.confidence : null,
+        inferredLevel: payload.traderLevel,
+        inferredRiskTolerance: payload.riskTolerance,
+        inferredPreferredMarkets: payload.preferredMarkets,
+      },
+    };
+
+    if (!user.onboardingComplete) {
+      update.traderLevel = payload.traderLevel;
+      update.preferredMarkets = payload.preferredMarkets;
+      update.riskTolerance = payload.riskTolerance;
+    }
+
+    const result = await this.userModel.updateOne(
+      { walletAddress },
+      { $set: update },
+    );
+
+    return { updated: result.modifiedCount > 0 };
+  }
+
+  /**
+   * Appliquer un recalibrage profil basé sur le comportement sandbox.
+   */
+  async applyBehaviorProfileSync(payload: {
+    userId: string;
+    sandboxTradeCount: number;
+    traderLevel: string;
+    preferredMarkets: string[];
+    riskTolerance: string;
+    behaviorProfile: {
+      analyzedAt: string;
+      source: string;
+      symbolDiversity: number;
+      winRate: number;
+      avgPositionPct: number;
+      sellTrades: number;
+    };
+  }): Promise<{ updated: boolean; reason?: string }> {
+    if (!Types.ObjectId.isValid(payload.userId)) {
+      return { updated: false, reason: 'invalid_user_id' };
+    }
+
+    const userId = new Types.ObjectId(payload.userId);
+    const user = await this.userModel.findById(userId);
+    if (!user) {
+      return { updated: false, reason: 'user_not_found' };
+    }
+
+    const existingWalletAnalysis = (user.walletAnalysis as Record<string, any> | null) || null;
+    const mergedWalletAnalysis = {
+      ...(existingWalletAnalysis || {}),
+      analyzedAt: new Date(payload.behaviorProfile.analyzedAt),
+      source: payload.behaviorProfile.source,
+      txCount: Math.max(Number(existingWalletAnalysis?.txCount || 0), Number(payload.sandboxTradeCount || 0)),
+      inferredLevel: payload.traderLevel,
+      inferredRiskTolerance: payload.riskTolerance,
+      inferredPreferredMarkets: payload.preferredMarkets,
+      behaviorProfile: {
+        symbolDiversity: payload.behaviorProfile.symbolDiversity,
+        winRate: payload.behaviorProfile.winRate,
+        avgPositionPct: payload.behaviorProfile.avgPositionPct,
+        sellTrades: payload.behaviorProfile.sellTrades,
+      },
+    };
+
+    const result = await this.userModel.updateOne(
+      { _id: userId },
+      {
+        $set: {
+          sandboxTradeCount: payload.sandboxTradeCount,
+          traderLevel: payload.traderLevel,
+          preferredMarkets: payload.preferredMarkets,
+          riskTolerance: payload.riskTolerance,
+          walletAnalysis: mergedWalletAnalysis,
+        },
+      },
+    );
+
+    return { updated: result.modifiedCount > 0 };
   }
 
   /**

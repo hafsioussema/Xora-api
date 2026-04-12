@@ -1,9 +1,11 @@
 import {
   Controller,
+  Get,
   Post,
   Body,
   UseGuards,
   Req,
+  Query,
   HttpException,
   HttpStatus,
 } from '@nestjs/common';
@@ -14,6 +16,9 @@ import {
   LoginDto, 
   RefreshTokenDto, 
   AuthResponseDto,
+  Web3NonceRequestDto,
+  Web3NonceResponseDto,
+  Web3VerifyDto,
 } from '../users/dto/user.dto';
 import { LocalAuthGuard } from './guards/local-auth.guard';
 import { JwtAuthGuard } from './guards/jwt-auth.guard';
@@ -67,6 +72,96 @@ export class AuthController {
       throw new HttpException(
         error.message || 'Erreur lors de l\'enregistrement',
         HttpStatus.BAD_REQUEST,
+      );
+    }
+  }
+
+  /**
+   * GET /auth/wallet/nonce
+   * Récupérer un nonce pour la connexion wallet.
+   */
+  @Get('wallet/nonce')
+  @ApiOperation({
+    summary: 'Obtenir un nonce wallet',
+    description: 'Crée si nécessaire l’utilisateur wallet-first, puis retourne un nonce à signer',
+  })
+  @ApiQuery({ name: 'walletAddress', required: true, type: String })
+  @ApiResponse({
+    status: 200,
+    description: 'Nonce wallet généré',
+    type: Web3NonceResponseDto,
+  })
+  async getWalletNonce(@Query() query: Web3NonceRequestDto) {
+    try {
+      return await this.authService.getWalletNonce(query.walletAddress);
+    } catch (error) {
+      throw new HttpException(
+        error.message || 'Erreur lors de la génération du nonce wallet',
+        HttpStatus.BAD_REQUEST,
+      );
+    }
+  }
+
+  /**
+   * POST /auth/wallet/verify
+   * Vérifier une signature SIWE et finaliser la connexion wallet.
+   */
+  @Post('wallet/verify')
+  @ApiOperation({
+    summary: 'Vérifier une signature wallet',
+    description: 'Valide la signature SIWE, lie le wallet et retourne le user connecté',
+  })
+  @ApiBody({ type: Web3VerifyDto })
+  @ApiResponse({
+    status: 200,
+    description: 'Wallet vérifié avec succès',
+    schema: {
+      properties: {
+        success: { type: 'boolean' },
+        message: { type: 'string' },
+        user: { type: 'object' },
+      },
+    },
+  })
+  async verifyWallet(@Body() verifyDto: Web3VerifyDto) {
+    try {
+      return await this.authService.verifyWallet(verifyDto);
+    } catch (error) {
+      throw new HttpException(
+        error.message || 'Erreur lors de la vérification wallet',
+        HttpStatus.UNAUTHORIZED,
+      );
+    }
+  }
+
+  /**
+   * POST /auth/wallet/disconnect
+   * Délier le wallet du compte utilisateur connecté.
+   */
+  @Post('wallet/disconnect')
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth('JWT')
+  @ApiOperation({
+    summary: 'Déconnecter un wallet',
+    description: 'Délie le wallet du compte utilisateur connecté',
+  })
+  @ApiResponse({
+    status: 200,
+    description: 'Wallet déconnecté',
+    schema: {
+      properties: {
+        success: { type: 'boolean' },
+        message: { type: 'string' },
+      },
+    },
+  })
+  async disconnectWallet(@Req() req: any) {
+    try {
+      return await this.authService.disconnectWallet(req.user.sub);
+    } catch (error) {
+      throw new HttpException(
+        error.message || 'Erreur lors de la déconnexion du wallet',
+        HttpStatus.INTERNAL_SERVER_ERROR,
       );
     }
   }

@@ -59,11 +59,6 @@ class ModelVersionDocument(BaseModel):
     f1_score: float = Field(default=0.0, ge=0.0, le=1.0)
     precision: float = Field(default=0.0, ge=0.0, le=1.0)
     recall: float = Field(default=0.0, ge=0.0, le=1.0)
-    rmse: float | None = Field(default=None, ge=0.0)
-    mae: float | None = Field(default=None, ge=0.0)
-    r2_score: float | None = Field(default=None)
-    label_mode: Literal["ternary", "binary", "regression"] = Field(default="ternary")
-    prediction_target: dict = Field(default_factory=dict)
 
     training_samples: int = Field(default=0)
     test_samples: int = Field(default=0)
@@ -92,14 +87,6 @@ class TrainRequest(BaseModel):
     threshold: float = Field(
         default=0.015,
         description="Return threshold for bullish/bearish labeling (e.g. 0.015 = 1.5%)",
-    )
-    label_mode: Literal["ternary", "binary", "regression"] = Field(
-        default="ternary",
-        description="Target engineering mode: ternary, binary, or regression",
-    )
-    neutral_zone_threshold: float | None = Field(
-        default=None,
-        description="Optional dead-zone around 0 for binary target mode",
     )
 
 

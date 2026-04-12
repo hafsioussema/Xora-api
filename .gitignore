@@ -37,3 +37,6 @@ ai-trading-assistant/include/
 *.exe
 __pycache__/
 *.pyc
+# ML models
+ai-trading-assistant/models/
+*.joblib

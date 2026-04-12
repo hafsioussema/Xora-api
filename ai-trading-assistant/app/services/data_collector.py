@@ -11,13 +11,10 @@ from app.config import settings
 from app.repositories.market_data_repo import MarketDataRepository
 from app.repositories.onchain_metrics_repo import OnchainMetricsRepository
 from app.repositories.sentiment_data_repo import SentimentDataRepository
-from app.repositories.external_signals_repo import ExternalSignalsRepository
 from app.services.data_sources.market_client import MarketClient
 from app.services.data_sources.hedera_client import HederaClient
 from app.services.data_sources.fear_greed_client import FearGreedClient
 from app.services.data_sources.news_client import NewsClient
-from app.services.data_sources.btc_dominance_client import BtcDominanceClient
-from app.services.data_sources.macro_client import MacroClient
 
 logger = logging.getLogger(__name__)
 
@@ -30,7 +27,6 @@ class DataCollectorService:
         self.market_repo = MarketDataRepository(db)
         self.onchain_repo = OnchainMetricsRepository(db)
         self.sentiment_repo = SentimentDataRepository(db)
-        self.external_repo = ExternalSignalsRepository(db)
 
     # ── Market Data (ccxt / Binance) ─────────────────────────
     async def collect_market_data(
@@ -120,43 +116,6 @@ class DataCollectorService:
         finally:
             await news_client.close()
 
-    # ── External: BTC dominance ─────────────────────────────
-    async def collect_btc_dominance(self) -> dict:
-        """Fetch BTC dominance from CoinGecko and store as an external signal."""
-        client = BtcDominanceClient()
-        try:
-            entry = await client.fetch_current()
-            if entry:
-                await self.external_repo.insert_signal(entry)
-                return {
-                    "status": "collected",
-                    "source": entry["source"],
-                    "signal_type": entry["signal_type"],
-                    "value": entry["value"],
-                    "unit": entry.get("unit"),
-                }
-            return {"status": "no_data", "source": "coingecko"}
-        finally:
-            await client.close()
-
-    # ── External: macro signals ─────────────────────────────
-    async def collect_macro_signals(self) -> dict:
-        """Fetch macro proxy signals from public FRED CSV endpoints."""
-        client = MacroClient()
-        try:
-            entries = await client.fetch_current()
-            stored = 0
-            for entry in entries:
-                await self.external_repo.insert_signal(entry)
-                stored += 1
-            return {
-                "status": "collected" if stored > 0 else "no_data",
-                "source": "fred",
-                "signals_upserted": stored,
-            }
-        finally:
-            await client.close()
-
     # ── Full Collection Job ──────────────────────────────────
     async def collect_all(self, symbol: str = "HBAR/USDT") -> dict:
         """Run all collectors for a given symbol."""
@@ -193,20 +152,6 @@ class DataCollectorService:
             logger.error("News sentiment collection failed: %s", exc)
             errors.append({"source": "news", "error": str(exc)})
 
-        # BTC dominance
-        try:
-            results["btc_dominance"] = await self.collect_btc_dominance()
-        except Exception as exc:
-            logger.error("BTC dominance collection failed: %s", exc)
-            errors.append({"source": "btc_dominance", "error": str(exc)})
-
-        # Macro signals
-        try:
-            results["macro"] = await self.collect_macro_signals()
-        except Exception as exc:
-            logger.error("Macro collection failed: %s", exc)
-            errors.append({"source": "macro", "error": str(exc)})
-
         if errors:
             results["errors"] = errors
 
@@ -224,6 +169,3 @@ class DataCollectorService:
 
     async def get_sentiment_data(self, symbol: str, limit: int = 100) -> list[dict]:
         return await self.sentiment_repo.get_sentiment(symbol, limit=limit)
-
-    async def get_external_signals(self, symbol: str, signal_type: str | None = None, limit: int = 100) -> list[dict]:
-        return await self.external_repo.get_signals(symbol, signal_type=signal_type, limit=limit)

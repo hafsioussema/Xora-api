@@ -22,46 +22,11 @@ router = APIRouter(
     tags=["streaming", "websocket"],
 )
 
-# Track active WebSocket connections with thread-safety locks
+# Track active WebSocket connections
 active_price_streams: set = set()
 active_price_streams_by_symbol: dict[str, set[WebSocket]] = {}
 active_balance_streams: set = set()
 active_decision_streams_by_user: dict[str, set[WebSocket]] = {}
-
-# Asyncio locks to protect concurrent modifications
-_price_streams_lock = asyncio.Lock()
-_price_streams_by_symbol_lock = asyncio.Lock()
-_balance_streams_lock = asyncio.Lock()
-_decision_streams_lock = asyncio.Lock()
-
-
-def _extract_ws_token(websocket: WebSocket) -> str:
-    token = websocket.query_params.get("token")
-    if token:
-        return token.strip()
-
-    auth_header = websocket.headers.get("authorization", "")
-    if auth_header.lower().startswith("bearer "):
-        return auth_header[7:].strip()
-
-    return websocket.headers.get("x-auth-token", "").strip()
-
-
-async def _authenticate_websocket_user(websocket: WebSocket) -> str | None:
-    if settings.auth_enabled:
-        token = _extract_ws_token(websocket)
-        if not token:
-            return None
-        try:
-            return await _validate_token_http(token)
-        except Exception:
-            return None
-
-    return (
-        websocket.headers.get("x-user-id")
-        or websocket.query_params.get("user_id")
-        or "demo-user"
-    ).strip()
 
 
 # ─────────────────────────────────────────────────────────────
@@ -96,20 +61,13 @@ async def websocket_price_stream(websocket: WebSocket, symbol: str, db: AsyncIOM
         "change_pct": 2.5
     }
     """
-    user_id = await _authenticate_websocket_user(websocket)
-    if not user_id:
-        await websocket.close(code=1008, reason="Unauthorized")
-        return
-
     await websocket.accept()
-    async with _price_streams_lock:
-        active_price_streams.add(websocket)
-    async with _price_streams_by_symbol_lock:
-        if symbol not in active_price_streams_by_symbol:
-            active_price_streams_by_symbol[symbol] = set()
-        active_price_streams_by_symbol[symbol].add(websocket)
+    active_price_streams.add(websocket)
+    if symbol not in active_price_streams_by_symbol:
+        active_price_streams_by_symbol[symbol] = set()
+    active_price_streams_by_symbol[symbol].add(websocket)
     
-    logger.info(f"💻 WebSocket client connected: {symbol} user={user_id}")
+    logger.info(f"💻 WebSocket client connected: {symbol}")
     
     try:
         # Get WebSocket manager and start streaming
@@ -159,14 +117,13 @@ async def websocket_price_stream(websocket: WebSocket, symbol: str, db: AsyncIOM
         logger.error(f"❌ WebSocket error for {symbol}: {exc}", exc_info=True)
     
     finally:
-        async with _price_streams_lock:
-            active_price_streams.discard(websocket)
-        async with _price_streams_by_symbol_lock:
-            symbol_clients = active_price_streams_by_symbol.get(symbol)
-            if symbol_clients and websocket in symbol_clients:
-                symbol_clients.remove(websocket)
-            if symbol_clients is not None and len(symbol_clients) == 0:
-                active_price_streams_by_symbol.pop(symbol, None)
+        if websocket in active_price_streams:
+            active_price_streams.remove(websocket)
+        symbol_clients = active_price_streams_by_symbol.get(symbol)
+        if symbol_clients and websocket in symbol_clients:
+            symbol_clients.remove(websocket)
+        if symbol_clients is not None and len(symbol_clients) == 0:
+            active_price_streams_by_symbol.pop(symbol, None)
         
         # Unregister this client listener only; stop symbol stream only when no clients remain.
         ws_manager = await get_ws_manager()
@@ -212,16 +169,10 @@ async def websocket_balance_stream(websocket: WebSocket, db: AsyncIOMotorDatabas
         "message": "Deposit detected: +$2500 (10%)"
     }
     """
-    user_id = await _authenticate_websocket_user(websocket)
-    if not user_id:
-        await websocket.close(code=1008, reason="Unauthorized")
-        return
-
     await websocket.accept()
-    async with _balance_streams_lock:
-        active_balance_streams.add(websocket)
+    active_balance_streams.add(websocket)
     
-    logger.info(f"💻 Balance stream client connected: user={user_id}")
+    logger.info("💻 Balance stream client connected")
     
     try:
         if db is not None:
@@ -236,9 +187,7 @@ async def websocket_balance_stream(websocket: WebSocket, db: AsyncIOMotorDatabas
                         **event
                     }
                     # Broadcast to all connected balance stream clients
-                    async with _balance_streams_lock:
-                        clients_snapshot = list(active_balance_streams)
-                    for client in clients_snapshot:
+                    for client in active_balance_streams:
                         try:
                             await client.send_json(message)
                         except Exception:
@@ -283,8 +232,8 @@ async def websocket_balance_stream(websocket: WebSocket, db: AsyncIOMotorDatabas
         logger.error(f"❌ Balance stream error: {exc}", exc_info=True)
     
     finally:
-        async with _balance_streams_lock:
-            active_balance_streams.discard(websocket)
+        if websocket in active_balance_streams:
+            active_balance_streams.remove(websocket)
         
         try:
             await websocket.close()
@@ -299,17 +248,29 @@ async def websocket_balance_stream(websocket: WebSocket, db: AsyncIOMotorDatabas
 @router.websocket("/ws/decisions")
 async def websocket_decision_stream(websocket: WebSocket):
     """WebSocket endpoint for user-scoped real-time decision events."""
-    user_id = await _authenticate_websocket_user(websocket)
-    if not user_id:
-        await websocket.close(code=1008, reason="Unauthorized")
-        return
-
     await websocket.accept()
 
-    async with _decision_streams_lock:
-        if user_id not in active_decision_streams_by_user:
-            active_decision_streams_by_user[user_id] = set()
-        active_decision_streams_by_user[user_id].add(websocket)
+    token = websocket.query_params.get("token")
+    if not token:
+        auth_header = websocket.headers.get("authorization", "")
+        if auth_header.lower().startswith("bearer "):
+            token = auth_header[7:].strip()
+    if not token:
+        token = websocket.headers.get("x-auth-token", "").strip()
+
+    if settings.auth_enabled:
+        try:
+            user_id = await _validate_token_http(token or "")
+        except Exception:
+            await websocket.send_json({"type": "error", "message": "Unauthorized"})
+            await websocket.close(code=1008)
+            return
+    else:
+        user_id = (websocket.headers.get("x-user-id") or websocket.query_params.get("user_id") or "demo-user").strip()
+
+    if user_id not in active_decision_streams_by_user:
+        active_decision_streams_by_user[user_id] = set()
+    active_decision_streams_by_user[user_id].add(websocket)
 
     bus = get_decision_event_bus()
 
@@ -340,12 +301,11 @@ async def websocket_decision_stream(websocket: WebSocket):
         logger.error(f"❌ Decision stream error: {exc}", exc_info=True)
     finally:
         await bus.unsubscribe(user_id, send_event)
-        async with _decision_streams_lock:
-            clients = active_decision_streams_by_user.get(user_id)
-            if clients and websocket in clients:
-                clients.remove(websocket)
-            if clients is not None and len(clients) == 0:
-                active_decision_streams_by_user.pop(user_id, None)
+        clients = active_decision_streams_by_user.get(user_id)
+        if clients and websocket in clients:
+            clients.remove(websocket)
+        if clients is not None and len(clients) == 0:
+            active_decision_streams_by_user.pop(user_id, None)
         try:
             await websocket.close()
         except Exception:
@@ -361,18 +321,11 @@ async def get_streaming_status(
         ws_manager = await get_ws_manager()
         rt_orch = await get_realtime_orchestrator(db)
         
-        async with _price_streams_lock:
-            price_count = len(active_price_streams)
-        async with _balance_streams_lock:
-            balance_count = len(active_balance_streams)
-        async with _decision_streams_lock:
-            decision_count = sum(len(clients) for clients in active_decision_streams_by_user.values())
-        
         return {
             'status': 'running',
-            'price_streams': price_count,
-            'balance_streams': balance_count,
-            'decision_streams': decision_count,
+            'price_streams': len(active_price_streams),
+            'balance_streams': len(active_balance_streams),
+            'decision_streams': sum(len(clients) for clients in active_decision_streams_by_user.values()),
             'monitored_symbols': list(ws_manager.watchers.keys()),
             'latest_prices': ws_manager.get_all_prices(),
             'realtime_orchestrator': await rt_orch.get_status()

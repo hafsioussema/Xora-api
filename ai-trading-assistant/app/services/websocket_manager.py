@@ -240,25 +240,16 @@ class BinanceWebSocketManager:
         logger.info("✅ WebSocket manager closed")
 
 
-# Global singleton instance with lock for thread-safe initialization
+# Global singleton instance
 _ws_manager: Optional[BinanceWebSocketManager] = None
-_ws_manager_lock = asyncio.Lock()
-_ws_manager_initialized = asyncio.Event()
 
 
 async def get_ws_manager() -> BinanceWebSocketManager:
-    """Get or create global WebSocket manager (singleton with lock-protected initialization)."""
+    """Get or create global WebSocket manager."""
     global _ws_manager
     
-    async with _ws_manager_lock:
-        if _ws_manager is None:
-            _ws_manager = BinanceWebSocketManager()
-            try:
-                await _ws_manager.initialize()
-                _ws_manager_initialized.set()
-            except Exception as exc:
-                _ws_manager = None
-                _ws_manager_initialized.clear()
-                raise
+    if _ws_manager is None:
+        _ws_manager = BinanceWebSocketManager()
+        await _ws_manager.initialize()
     
     return _ws_manager

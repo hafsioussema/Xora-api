@@ -14,7 +14,7 @@ def calculate_position_size(
     portfolio_value: float,
     risk_per_trade_pct: float,
     entry_price: float,
-    stop_loss_price: float | None,
+    stop_loss_price: float,
     max_position_pct: float = 10.0,
 ) -> dict:
     """
@@ -28,12 +28,8 @@ def calculate_position_size(
 
     Capped at max_position_pct of portfolio.
     """
-    if entry_price <= 0:
-        return _invalid_position("invalid_entry_price", "Invalid input: entry_price must be > 0")
-    if portfolio_value <= 0:
-        return _invalid_position("invalid_portfolio_value", "Invalid input: portfolio_value must be > 0")
-    if stop_loss_price is None or not math.isfinite(stop_loss_price):
-        return _invalid_position("invalid_stop_loss_price", "Invalid input: stop_loss_price must be a finite number")
+    if entry_price <= 0 or portfolio_value <= 0:
+        return _empty_position("Invalid entry price or portfolio value")
 
     risk_fraction = risk_per_trade_pct / 100.0
     risk_amount = portfolio_value * risk_fraction
@@ -61,8 +57,6 @@ def calculate_position_size(
         "risk_amount": round(risk_amount, 2),
         "risk_per_unit": round(risk_per_unit, 8),
         "capped_at_max": capped,
-        "is_valid_input": True,
-        "error_code": None,
         "explanation": (
             f"Risking {risk_per_trade_pct}% of ${portfolio_value:.0f} = "
             f"${risk_amount:.2f}. With ${risk_per_unit:.6f}/unit risk, "
@@ -77,22 +71,6 @@ def _empty_position(reason: str) -> dict:
         "position_units": 0, "position_value": 0,
         "position_pct_of_portfolio": 0, "risk_amount": 0,
         "risk_per_unit": 0, "capped_at_max": False,
-        "is_valid_input": True,
-        "error_code": None,
-        "explanation": f"No position: {reason}",
-    }
-
-
-def _invalid_position(error_code: str, reason: str) -> dict:
-    return {
-        "position_units": 0,
-        "position_value": 0,
-        "position_pct_of_portfolio": 0,
-        "risk_amount": 0,
-        "risk_per_unit": 0,
-        "capped_at_max": False,
-        "is_valid_input": False,
-        "error_code": error_code,
         "explanation": f"No position: {reason}",
     }
 
@@ -121,15 +99,14 @@ def calculate_stop_loss(
       For bearish predictions: use tighter stops
     """
     if entry_price <= 0:
+        fallback_pct = (min_stop_pct + max_stop_pct) / 2
         return {
-            "stop_loss_price": None,
-            "stop_loss_pct": None,
-            "take_profit_price": None,
-            "take_profit_pct": None,
-            "risk_reward_ratio": None,
-            "is_valid_input": False,
-            "error_code": "invalid_entry_price",
-            "explanation": "Invalid input: entry_price must be > 0. Stop-loss and take-profit were not computed.",
+            "stop_loss_price": round(entry_price * (1 - fallback_pct / 100), 8),
+            "stop_loss_pct": fallback_pct,
+            "take_profit_price": round(entry_price * (1 + fallback_pct * 2 / 100), 8),
+            "take_profit_pct": fallback_pct * 2,
+            "risk_reward_ratio": 2.0,
+            "explanation": "Fallback — insufficient volatility data.",
         }
 
     # Base stop distance as % of price
@@ -164,8 +141,6 @@ def calculate_stop_loss(
         "take_profit_price": round(tp_price, 8),
         "take_profit_pct": round(tp_pct, 2),
         "risk_reward_ratio": round(rr_ratio, 2),
-        "is_valid_input": True,
-        "error_code": None,
         "explanation": (
             f"Volatility={volatility:.4f}, multiplier={atr_multiplier}x → "
             f"base stop={base_pct:.2f}%. Adjusted for {prediction} prediction "

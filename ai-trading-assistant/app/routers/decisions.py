@@ -5,13 +5,13 @@ Builds and returns trade recommendations from prediction + risk + portfolio cont
 import logging
 import re
 import time
-from uuid import uuid4
+from collections import defaultdict, deque
+import asyncio
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
 from app.config import settings
-from app.core.redis import get_redis
 from app.dependencies import get_authenticated_user_id, get_database
 from app.models.decisions import (
     ConfidenceAlertPreferences,
@@ -25,6 +25,8 @@ logger = logging.getLogger(__name__)
 DECISION_ENGINE_CONFIG = settings.get_decision_engine_config()
 ALLOWED_TIMEFRAMES = set(DECISION_ENGINE_CONFIG.allowed_timeframes)
 SYMBOL_PATTERN = re.compile(r"^[A-Z0-9]{2,12}/[A-Z0-9]{2,12}$")
+_recommend_rate_windows: dict[str, deque[float]] = defaultdict(deque)
+_recommend_rate_lock = asyncio.Lock()
 
 router = APIRouter(
     prefix="/api/v1/decisions",
@@ -74,77 +76,30 @@ def _decision_http_error(status_code: int, code: str, message: str, details: dic
     return HTTPException(status_code=status_code, detail=payload)
 
 
-def _extract_client_ip(request: Request) -> str:
-    xff = request.headers.get("x-forwarded-for", "")
-    if xff:
-        first = xff.split(",", 1)[0].strip()
-        if first:
-            return first
-    if request.client and request.client.host:
-        return request.client.host
-    return "unknown"
-
-
-async def _enforce_recommend_rate_limit(user_id: str, client_ip: str) -> None:
+async def _enforce_recommend_rate_limit(user_id: str) -> None:
     max_requests = int(settings.decision_recommend_rate_limit_requests)
     window_seconds = int(settings.decision_recommend_rate_limit_window_seconds)
-    redis = get_redis()
-    if redis is None:
-        logger.warning("decision_rate_limit_redis_unavailable")
-        return
+    now = time.monotonic()
 
-    window_ms = int(max(window_seconds, 1) * 1000)
-    now_ms = int(time.time() * 1000)
-    member = f"{now_ms}:{uuid4().hex}"
+    async with _recommend_rate_lock:
+        user_window = _recommend_rate_windows[user_id]
+        while user_window and (now - user_window[0]) > window_seconds:
+            user_window.popleft()
 
-    user_key = f"rate_limit:decision:recommend:user:{user_id}"
-    ip_key = f"rate_limit:decision:recommend:ip:{client_ip or 'unknown'}"
+        if len(user_window) >= max_requests:
+            retry_after = int(max(1, window_seconds - (now - user_window[0])))
+            raise _decision_http_error(
+                429,
+                "DECISION_RATE_LIMIT_EXCEEDED",
+                "Too many recommendation requests. Please retry later.",
+                {
+                    "retry_after_seconds": retry_after,
+                    "window_seconds": window_seconds,
+                    "max_requests": max_requests,
+                },
+            )
 
-    async def _retry_after_for_key(key: str) -> int:
-        cutoff = now_ms - window_ms
-        await redis.zremrangebyscore(key, "-inf", cutoff)
-        count = await redis.zcard(key)
-        if count < max_requests:
-            return 0
-        oldest = await redis.zrange(key, 0, 0, withscores=True)
-        if not oldest:
-            return window_seconds
-        oldest_ms = int(oldest[0][1])
-        remaining_ms = max(1000, (oldest_ms + window_ms) - now_ms)
-        return int((remaining_ms + 999) / 1000)
-
-    retry_after_user = await _retry_after_for_key(user_key)
-    if retry_after_user > 0:
-        raise _decision_http_error(
-            429,
-            "DECISION_RATE_LIMIT_EXCEEDED",
-            "Too many recommendation requests. Please retry later.",
-            {
-                "dimension": "user",
-                "retry_after_seconds": retry_after_user,
-                "window_seconds": window_seconds,
-                "max_requests": max_requests,
-            },
-        )
-
-    retry_after_ip = await _retry_after_for_key(ip_key)
-    if retry_after_ip > 0:
-        raise _decision_http_error(
-            429,
-            "DECISION_RATE_LIMIT_EXCEEDED",
-            "Too many recommendation requests. Please retry later.",
-            {
-                "dimension": "ip",
-                "retry_after_seconds": retry_after_ip,
-                "window_seconds": window_seconds,
-                "max_requests": max_requests,
-            },
-        )
-
-    await redis.zadd(user_key, {member: now_ms})
-    await redis.expire(user_key, window_seconds + 5)
-    await redis.zadd(ip_key, {member: now_ms})
-    await redis.expire(ip_key, window_seconds + 5)
+        user_window.append(now)
 
 
 @router.get("/config")
@@ -159,13 +114,12 @@ async def get_decision_engine_config():
 @router.post("/recommend")
 async def recommend_trade(
     body: DecisionRecommendRequest,
-    request: Request,
     user_id: str = Depends(get_authenticated_user_id),
     svc: DecisionEngineService = Depends(_service),
 ):
     """Return a recommendation and store it in decision history."""
     try:
-        await _enforce_recommend_rate_limit(user_id, _extract_client_ip(request))
+        await _enforce_recommend_rate_limit(user_id)
         body.symbol = _normalize_symbol(body.symbol)
         body.timeframe = _validate_timeframe(body.timeframe)
         return await svc.recommend(user_id=user_id, body=body)
@@ -287,6 +241,8 @@ async def recalibrate_adaptive_weights(
     except Exception as exc:
         logger.error("decision_adaptive_weights_recalibration_failed", exc_info=True)
         raise _decision_http_error(502, "DECISION_ADAPTIVE_RECALIBRATION_UNAVAILABLE", "Adaptive recalibration unavailable") from exc
+
+
 @router.get("/adaptive-weights")
 async def get_adaptive_weights(
     symbol: str = Query(default="BTC/USDT"),
@@ -306,6 +262,8 @@ async def get_adaptive_weights(
     except Exception as exc:
         logger.error("decision_adaptive_weights_get_failed", exc_info=True)
         raise _decision_http_error(502, "DECISION_ADAPTIVE_WEIGHTS_UNAVAILABLE", "Adaptive weights unavailable") from exc
+
+
 @router.get("/what-worked-failed")
 async def get_what_worked_failed_dashboard(
     days: int = Query(default=30, ge=1, le=365),

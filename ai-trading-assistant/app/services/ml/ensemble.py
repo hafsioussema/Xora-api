@@ -50,16 +50,8 @@ def ensemble_predict(
         try:
             model = load_model(mv["model_path"], mv["version_id"])
             feature_names = mv.get("feature_names", [])
-            calibration_profile = mv.get("probability_calibration")
 
-            result = predict_single(
-                model,
-                features,
-                feature_names,
-                calibration_profile=calibration_profile,
-                prediction_target=mv.get("prediction_target"),
-                apply_volatility_adjustment=True,
-            )
+            result = predict_single(model, features, feature_names)
 
             votes.append({
                 "model": mv["version_id"],

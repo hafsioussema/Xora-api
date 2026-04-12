@@ -14,9 +14,6 @@ from starlette.requests import HTTPConnection
 from slowapi import Limiter
 from slowapi.util import get_remote_address
 
-from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
-
-
 from app.config import settings
 
 # Global rate limiter
@@ -102,9 +99,6 @@ async def _validate_token_http(token: str) -> str:
         "x-auth-token": token,
         "authorization": f"Bearer {token}",
     }
-    # P0.6: Propagate distributed trace context to NestJS auth gateway
-    TraceContextTextMapPropagator().inject(headers)
-
     validate_candidates = [
         ("GET", settings.auth_validate_url, None),
         ("POST", settings.auth_validate_url, {"token": token}),
@@ -151,13 +145,9 @@ async def get_authenticated_user_id(
     """
     Source of truth for authenticated identity.
     Validates x-auth-token / bearer token and returns the real user_id.
-    
-    x-user-id fallback is only allowed in local/development environments.
-    Production enforcement: auth_enabled must be true.
     """
     if not settings.auth_enabled:
-        # x-user-id fallback only allowed in local/development mode
-        if settings.environment in ("local", "development") and settings.api_debug:
+        if settings.api_debug:
             fallback_user = conn.headers.get("x-user-id", "").strip()
             if fallback_user:
                 return fallback_user

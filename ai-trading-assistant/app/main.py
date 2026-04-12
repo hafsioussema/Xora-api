@@ -17,7 +17,6 @@ from app.core.database import connect_to_mongo, close_mongo_connection, get_data
 from app.core.redis import connect_to_redis, close_redis_connection, get_redis as get_redis_client
 from app.core.exceptions import AppException
 from app.core.logging_config import configure_logging
-from app.core.tracing import initialize_tracing
 from app.dependencies import limiter
 from app.middleware.auth import AuthTokenMiddleware
 from app.tasks.scheduler import start_scheduler, stop_scheduler
@@ -52,33 +51,6 @@ logger = logging.getLogger(__name__)
 async def lifespan(application: FastAPI):
     """Manage app startup and shutdown resources."""
     logger.info("Starting AI Trading Assistant API")
-    # Initialize distributed tracing (OpenTelemetry)
-    try:
-        initialize_tracing()
-        logger.info("✅ Distributed tracing initialized")
-    except Exception as exc:
-        logger.warning("OpenTelemetry initialization failed (non-fatal): %s", exc)
-    
-    
-    # P0.5: Production security validation
-    # Enforce authentication in production to prevent user impersonation
-    if settings.environment == "production" and not settings.auth_enabled:
-        logger.critical(
-            "❌ SECURITY VIOLATION: Production environment requires auth_enabled=true. "
-            "Refusing to start. Set ENVIRONMENT=local or ENVIRONMENT=development to disable auth."
-        )
-        raise RuntimeError(
-            "Production environment requires ENVIRONMENT=production with auth_enabled=true. "
-            "x-user-id trust is forbidden in production."
-        )
-    
-    # Warn if debug mode is enabled in production (potential security issue)
-    if settings.environment == "production" and settings.api_debug:
-        logger.warning(
-            "⚠️  SECURITY WARNING: api_debug=true in production environment. "
-            "This allows verbose error messages and development features. Consider disabling."
-        )
-    
     await connect_to_mongo()
     await connect_to_redis()
 

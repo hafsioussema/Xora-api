@@ -276,8 +276,10 @@ export class NFTService {
           description = cleanLines.slice(1).join(' ').substring(0, 500);
         }
       }
-    } catch (err) {
-      console.error('[NFTService] Failed to generate rich metadata with Gemini, falling back to simple text:', err);
+    } catch (err: any) {
+      // Quiet fallback - only log status code if available, not full stack trace
+      const statusInfo = err.status ? `[${err.status}] ` : '';
+      console.log(`[NFTService] Gemini metadata ${statusInfo}unavailable, using simple fallback`);
     }
 
     // 4) Save to DB (as draft - not in My NFTs yet)
@@ -815,7 +817,7 @@ export class NFTService {
         return { ipfsImageUrl: imageUrl, tokenURI: '' };
       }
 
-      // 2) Pin image to IPFS via Pinata using axios + form-data
+      // 2) Pin image to IPFS via Pinata using axios + form-data (with retry logic)
       const imgFormData = new FormData();
       imgFormData.append('file', imgBuffer, {
         filename: `nft-${Date.now()}-${index}.png`,
@@ -823,22 +825,46 @@ export class NFTService {
       });
       imgFormData.append('pinataMetadata', JSON.stringify({ name: `PromptChain NFT Image #${index + 1}` }));
 
-      const imgPinRes = await axios.post(
-        'https://api.pinata.cloud/pinning/pinFileToIPFS',
-        imgFormData,
-        {
-          headers: {
-            Authorization: `Bearer ${pinataJwt}`,
-            ...imgFormData.getHeaders(),
-          },
-          maxBodyLength: Infinity,
-          maxContentLength: Infinity,
+      // Retry logic for Pinata uploads (handles ECONNRESET, 429, 5xx)
+      let imgPinRes: any;
+      let lastError: any;
+      for (let attempt = 1; attempt <= 3; attempt++) {
+        try {
+          imgPinRes = await axios.post(
+            'https://api.pinata.cloud/pinning/pinFileToIPFS',
+            imgFormData,
+            {
+              headers: {
+                Authorization: `Bearer ${pinataJwt}`,
+                ...imgFormData.getHeaders(),
+              },
+              maxBodyLength: Infinity,
+              maxContentLength: Infinity,
+              timeout: 60000, // 60s timeout for large files
+            }
+          );
+          break; // Success - exit retry loop
+        } catch (err: any) {
+          lastError = err;
+          const isRetryable = err.code === 'ECONNRESET' || 
+                             err.code === 'ETIMEDOUT' || 
+                             err.code === 'ECONNREFUSED' ||
+                             (err.response?.status >= 500 && err.response?.status < 600) ||
+                             err.response?.status === 429;
+          
+          if (!isRetryable || attempt === 3) {
+            throw err;
+          }
+          
+          const delay = Math.pow(2, attempt) * 1000; // Exponential backoff: 2s, 4s, 8s
+          console.warn(`[NFTService] Pinata upload attempt ${attempt} failed (${err.code || err.response?.status}), retrying in ${delay}ms...`);
+          await new Promise(r => setTimeout(r, delay));
         }
-      );
+      }
 
-      const imageCID = imgPinRes.data.IpfsHash;
+      const imageCID = imgPinRes!.data.IpfsHash;
       const ipfsImageUrl = `ipfs://${imageCID}`;
-      console.log(`[NFTService] Image pinned to IPFS: ${imageCID}`);
+      console.log(`[NFTService] Image pinned to IPFS: ${imageCID} (after retries)`);
 
       // 3) Create and pin metadata JSON
       const metadata = {

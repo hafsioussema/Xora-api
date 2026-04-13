@@ -2,6 +2,7 @@ import {
   Controller,
   Post,
   Get,
+  Patch,
   Delete,
   Param,
   Query,
@@ -404,5 +405,23 @@ export class NFTController {
   @ApiResponse({ status: 404, description: 'NFT not found' })
   async transferToCollection(@Param('id') id: string): Promise<{ success: boolean }> {
     return this.nftService.transferToCollection(id);
+  }
+
+  @Patch(':id/metadata')
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth('JWT')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Update NFT metadata (name, description, attributes)' })
+  @ApiResponse({ status: 200, description: 'NFT metadata updated successfully' })
+  @ApiResponse({ status: 404, description: 'NFT not found' })
+  async updateNFTMetadata(
+    @Param('id') id: string,
+    @Body() metadata: {
+      name?: string;
+      description?: string;
+      attributes?: Array<{ trait_type: string; value: string }>;
+    },
+  ): Promise<any> {
+    return this.nftService.updateMetadata(id, metadata);
   }
 }

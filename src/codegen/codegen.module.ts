@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
 import { UsersModule } from '../users/users.module';
+import { AuthModule } from '../auth/auth.module';
 import { CodegenController } from './codegen.controller';
 import { VisualEditorController } from './visual-editor.controller';
 import { WebMakerController } from './web-maker.controller';
@@ -16,7 +17,7 @@ import { GithubPublisherService } from './services/github-publisher.service';
 import { WebMakerGateway } from './web-maker.gateway';
 
 @Module({
-    imports: [ConfigModule, UsersModule],
+    imports: [ConfigModule, UsersModule, AuthModule],
     controllers: [CodegenController, VisualEditorController, WebMakerController],
     providers: [
         AICodeGenerationOrchestratorService,

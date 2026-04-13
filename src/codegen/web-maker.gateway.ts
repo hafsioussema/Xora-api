@@ -10,7 +10,10 @@ import {
 } from '@nestjs/websockets';
 import { Server, Socket } from 'socket.io';
 import { Logger } from '@nestjs/common';
+import { JwtService } from '@nestjs/jwt';
+import { ConfigService } from '@nestjs/config';
 import { GeminiService } from './services/gemini.service';
+import { UsersService } from '../users/users.service';
 
 interface GeneratePayload {
   prompt: string;
@@ -28,6 +31,12 @@ interface ConfirmPayload {
   features: { label: string; enabled: boolean }[];
   extraInstructions?: string;
   codegenModelId?: string;
+}
+
+interface BillingDecision {
+  mode: 'trial' | 'paid';
+  balanceBefore: number;
+  trialUsedBefore: number;
 }
 
 const MODIFICATION_KEYWORDS = [
@@ -92,11 +101,40 @@ function shouldSkipAnalysis(
 export class WebMakerGateway implements OnGatewayInit, OnGatewayConnection, OnGatewayDisconnect {
   @WebSocketServer() server: Server;
   private logger: Logger = new Logger('WebMakerGateway');
+  private readonly webMakerCost: number;
+  private readonly freeTrialLimit: number;
 
-  constructor(private readonly geminiService: GeminiService) {}
+  constructor(
+    private readonly geminiService: GeminiService,
+    private readonly jwtService: JwtService,
+    private readonly configService: ConfigService,
+    private readonly usersService: UsersService,
+  ) {
+    this.webMakerCost = Number(this.configService.get<string>('WEBMAKER_PCT_COST', '15'));
+    this.freeTrialLimit = Number(this.configService.get<string>('WEBMAKER_FREE_TRIAL_LIMIT', '3'));
+  }
 
   afterInit() { this.logger.log('WebMaker Gateway initialized'); }
-  handleConnection(client: Socket) { this.logger.log(`Client connected: ${client.id}`); }
+  async handleConnection(client: Socket) {
+    const token = this.extractToken(client);
+    if (!token) {
+      client.emit('generation-error', 'Authentication required');
+      client.disconnect();
+      return;
+    }
+
+    try {
+      const payload = await this.jwtService.verifyAsync(token, {
+        secret: this.configService.get<string>('JWT_SECRET') || 'your-secret-key',
+      });
+      (client.data as any).userId = payload?.sub || payload?.userId;
+      this.logger.log(`Client connected: ${client.id}`);
+    } catch (error) {
+      this.logger.warn(`WebMaker socket auth failed for client ${client.id}`);
+      client.emit('generation-error', 'Invalid or expired authentication token');
+      client.disconnect();
+    }
+  }
   handleDisconnect(client: Socket) { this.logger.log(`Client disconnected: ${client.id}`); }
 
   @SubscribeMessage('webmaker-generate')
@@ -113,12 +151,16 @@ export class WebMakerGateway implements OnGatewayInit, OnGatewayConnection, OnGa
       codegenModelId,
     } = payload;
     this.logger.log(`Prompt received: ${prompt.substring(0, 80)}...`);
+    const userId = (client.data as any).userId as string | undefined;
 
     try {
+      if (!userId) throw new Error('Authentication required');
+
       if (shouldSkipAnalysis(prompt, currentCode, hasCompletedAiGeneration, forceNewAnalysis)) {
+        const billingDecision = await this.ensureEligibleForGeneration(userId);
         this.logger.log('Modification / suite de session : génération directe (sans analyse)');
         client.emit('generation-start');
-        await this.runCodeGeneration(prompt, context, currentCode, client, codegenModelId);
+        await this.runCodeGeneration(prompt, context, currentCode, client, userId, billingDecision, codegenModelId);
         return;
       }
 
@@ -152,8 +194,12 @@ export class WebMakerGateway implements OnGatewayInit, OnGatewayConnection, OnGa
   ): Promise<void> {
     const { enrichedPrompt, features, extraInstructions, codegenModelId } = payload;
     this.logger.log('User confirmed config, generating code...');
+    const userId = (client.data as any).userId as string | undefined;
 
     try {
+      if (!userId) throw new Error('Authentication required');
+      const billingDecision = await this.ensureEligibleForGeneration(userId);
+
       // Build final prompt from confirmed config
       const enabledFeatures = features.filter(f => f.enabled).map(f => f.label);
       let finalPrompt = enrichedPrompt;
@@ -166,7 +212,7 @@ export class WebMakerGateway implements OnGatewayInit, OnGatewayConnection, OnGa
       }
 
       client.emit('generation-start');
-      await this.runCodeGeneration(finalPrompt, '', '', client, codegenModelId);
+      await this.runCodeGeneration(finalPrompt, '', '', client, userId, billingDecision, codegenModelId);
     } catch (error) {
       client.emit('generation-error', (error as Error).message);
       this.logger.error('Generation error:', error);
@@ -178,6 +224,8 @@ export class WebMakerGateway implements OnGatewayInit, OnGatewayConnection, OnGa
     context: string,
     currentCode: string,
     client: Socket,
+    userId: string,
+    billingDecision: BillingDecision,
     codegenModelId?: string,
   ): Promise<void> {
     await this.geminiService.generateCodeStream(
@@ -193,7 +241,11 @@ export class WebMakerGateway implements OnGatewayInit, OnGatewayConnection, OnGa
           });
         } catch { /* fallback */ }
 
-        client.emit('generation-complete', { code: completeCode, description });
+        const billingSummary = await this.settleGenerationBilling(userId, billingDecision);
+        client.emit('generation-complete', {
+          code: completeCode,
+          description: `${description}\n\n${billingSummary}`,
+        });
         this.logger.log('Code generation completed');
       },
       (error) => {
@@ -202,5 +254,72 @@ export class WebMakerGateway implements OnGatewayInit, OnGatewayConnection, OnGa
       },
       { codegenModelId },
     );
+  }
+
+  private extractToken(client: Socket): string | null {
+    const authToken = client.handshake.auth?.token;
+    if (typeof authToken === 'string' && authToken.trim()) {
+      return authToken.trim().replace(/^Bearer\s+/i, '');
+    }
+
+    const headerToken = client.handshake.headers?.authorization;
+    if (typeof headerToken === 'string' && headerToken.startsWith('Bearer ')) {
+      return headerToken.slice(7).trim();
+    }
+
+    return null;
+  }
+
+  private async ensureEligibleForGeneration(userId: string): Promise<BillingDecision> {
+    const user = await this.usersService.findById(userId);
+    if (!user) {
+      throw new Error('User not found');
+    }
+
+    const trialUsed = user.webMakerTrialUsed ?? 0;
+    if (trialUsed < this.freeTrialLimit) {
+      this.logger.log(
+        `[Billing][web-maker] user=${userId} eligible mode=trial trialUsed=${trialUsed}/${this.freeTrialLimit} balance=${user.pctBalance ?? 0}`,
+      );
+      return { mode: 'trial', balanceBefore: user.pctBalance ?? 0, trialUsedBefore: trialUsed };
+    }
+
+    if ((user.pctBalance ?? 0) < this.webMakerCost) {
+      throw new Error(
+        `Insufficient PCT balance. Required: ${this.webMakerCost} PCT, current: ${user.pctBalance ?? 0} PCT.`,
+      );
+    }
+
+    this.logger.log(
+      `[Billing][web-maker] user=${userId} eligible mode=paid trialUsed=${trialUsed}/${this.freeTrialLimit} balance=${user.pctBalance ?? 0} nextCharge=${this.webMakerCost}`,
+    );
+    return { mode: 'paid', balanceBefore: user.pctBalance ?? 0, trialUsedBefore: trialUsed };
+  }
+
+  private async settleGenerationBilling(userId: string, billingDecision: BillingDecision): Promise<string> {
+    if (billingDecision.mode === 'trial') {
+      const trial = await this.usersService.consumeWebMakerTrialById(userId, this.freeTrialLimit);
+      if (trial.success) {
+        this.logger.log(
+          `[Billing][web-maker] user=${userId} mode=trial consumed=1 trialUsed=${trial.trialsUsed}/${this.freeTrialLimit} trialRemaining=${trial.trialsRemaining} balanceUnchanged=${billingDecision.balanceBefore}`,
+        );
+        return `Free trial applied (${trial.trialsUsed}/${this.freeTrialLimit} used, ${trial.trialsRemaining} remaining).`;
+      }
+      // In race conditions, fallback to paid mode.
+      this.logger.warn(
+        `[Billing][web-maker] user=${userId} trial-race detected trialUsedBefore=${billingDecision.trialUsedBefore}/${this.freeTrialLimit} fallback=paid`,
+      );
+    }
+
+    const deduction = await this.usersService.deductPctBalanceById(userId, this.webMakerCost);
+    if (!deduction.success) {
+      throw new Error(deduction.error || 'Billing failed after generation');
+    }
+
+    this.logger.log(
+      `[Billing][web-maker] user=${userId} mode=paid chargedPct=${this.webMakerCost} balanceBefore=${billingDecision.balanceBefore} balanceAfter=${deduction.newBalance}`,
+    );
+
+    return `${this.webMakerCost} PCT charged. New balance: ${deduction.newBalance} PCT.`;
   }
 }

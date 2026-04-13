@@ -78,6 +78,8 @@ class GithubAuthorizeDto extends ExportProjectDto {}
 @Controller('codegen/web-maker')
 export class WebMakerController {
   private readonly logger = new Logger(WebMakerController.name);
+  private readonly webMakerCost = 15;
+  private readonly freeTrialLimit = 3;
 
   constructor(
     private readonly webMakerService: WebMakerService,
@@ -85,6 +87,40 @@ export class WebMakerController {
     private readonly projectExporter: ProjectExporterService,
     private readonly githubPublisher: GithubPublisherService,
   ) {}
+
+  @Get('billing-status')
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth('JWT')
+  async getBillingStatus(@Req() req: any): Promise<{
+    pctCost: number;
+    freeTrialLimit: number;
+    freeTrialUsed: number;
+    freeTrialRemaining: number;
+    pctBalance: number;
+    canGenerate: boolean;
+    nextChargeType: 'trial' | 'pct';
+  }> {
+    const userId = req.user.sub || req.user.userId;
+    const user = await this.usersService.findById(userId);
+    if (!user) {
+      throw new HttpException('User not found', HttpStatus.NOT_FOUND);
+    }
+
+    const freeTrialUsed = user.webMakerTrialUsed ?? 0;
+    const freeTrialRemaining = Math.max(0, this.freeTrialLimit - freeTrialUsed);
+    const nextChargeType: 'trial' | 'pct' = freeTrialRemaining > 0 ? 'trial' : 'pct';
+    const canGenerate = nextChargeType === 'trial' || (user.pctBalance ?? 0) >= this.webMakerCost;
+
+    return {
+      pctCost: this.webMakerCost,
+      freeTrialLimit: this.freeTrialLimit,
+      freeTrialUsed,
+      freeTrialRemaining,
+      pctBalance: user.pctBalance ?? 0,
+      canGenerate,
+      nextChargeType,
+    };
+  }
 
   @Post('generate')
   @UseGuards(JwtAuthGuard)

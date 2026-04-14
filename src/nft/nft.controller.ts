@@ -363,6 +363,8 @@ export class NFTController {
   }
 
   @Get(':id')
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth('JWT')
   @ApiOperation({ summary: 'Get a specific NFT by ID' })
   @ApiResponse({
     status: 200,
@@ -372,6 +374,10 @@ export class NFTController {
   @ApiResponse({
     status: 404,
     description: 'NFT not found',
+  })
+  @ApiResponse({
+    status: 401,
+    description: 'Unauthorized',
   })
   async getNFTById(@Param('id') id: string): Promise<any> {
     return this.nftService.getNFTById(id);

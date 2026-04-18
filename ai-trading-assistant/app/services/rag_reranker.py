@@ -1,13 +1,13 @@
 from __future__ import annotations
 
 import asyncio
-import logging
+import structlog
 from importlib import import_module
 from typing import Any
 
 from app.config import settings
 
-logger = logging.getLogger(__name__)
+logger = structlog.get_logger(__name__)
 
 
 class RAGRerankerService:
@@ -30,7 +30,7 @@ class RAGRerankerService:
             CrossEncoder = getattr(import_module("sentence_transformers"), "CrossEncoder")
             self._model = CrossEncoder(self.model_name)
             return True
-        except Exception as exc:
+        except (Exception, ValueError, TypeError, KeyError) as exc:
             self._load_failed = True
             logger.warning(
                 "rag_reranker_init_failed model=%s error=%s",
@@ -52,6 +52,6 @@ class RAGRerankerService:
                 score = float(scores[i]) if i < len(scores) else 0.0
                 candidate["rerank_score"] = score
             return sorted(candidates, key=lambda x: x.get("rerank_score", 0.0), reverse=True)
-        except Exception as exc:
+        except (Exception, ValueError, TypeError, KeyError) as exc:
             logger.warning("rag_rerank_failed error=%s", str(exc))
             return candidates

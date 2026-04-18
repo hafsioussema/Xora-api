@@ -204,7 +204,7 @@ class DecisionAlertDeliveryMixin:
                     }
                 )
                 break
-            except (Exception, ValueError, TypeError, KeyError) as exc:
+            except Exception as exc:
                 reason = str(exc)
                 transitions.append(
                     {
@@ -311,7 +311,7 @@ class DecisionAlertDeliveryMixin:
                         channel=channel,
                         prefs=prefs,
                     )
-                except (Exception, ValueError, TypeError, KeyError) as exc:
+                except Exception as exc:
                     logger.warning("decision_alert_channel_delivery_failed", exc_info=True)
                     delivery = {
                         "channel": channel,

@@ -162,7 +162,8 @@ class ChatAgentToolsMixin:
                 try:
                     price = await self.sandbox._get_current_price(sym.split("/")[0])
                     return {"symbol": sym, "price": price}
-                except (Exception, ValueError, TypeError, KeyError) as exc:
+                except Exception as exc:
+                    logger.debug("Silenced exception", exc_info=True)
                     return {"error": f"Price fetch failed: {str(exc)[:100]}"}
 
             if name in {"buy", "sell"}:
@@ -174,29 +175,33 @@ class ChatAgentToolsMixin:
             if name == "portfolio":
                 try:
                     return await self.sandbox.get_portfolio(user_id)
-                except (Exception, ValueError, TypeError, KeyError) as exc:
+                except Exception as exc:
+                    logger.debug("Silenced exception", exc_info=True)
                     return {"error": f"Portfolio fetch failed: {str(exc)[:100]}"}
 
             if name == "predict":
                 try:
                     return await self.prediction_orch.predict(sym, tf) or {"error": "Prediction failed"}
-                except (Exception, ValueError, TypeError, KeyError) as exc:
+                except Exception as exc:
+                    logger.debug("Silenced exception", exc_info=True)
                     return {"error": f"Prediction failed: {str(exc)[:100]}"}
 
             if name == "risk":
                 try:
                     return await self.risk_orch.risk_svc.get_risk_assessment(sym, tf) or {"error": "Risk assessment failed"}
-                except (Exception, ValueError, TypeError, KeyError) as exc:
+                except Exception as exc:
+                    logger.debug("Silenced exception", exc_info=True)
                     return {"error": f"Risk failed: {str(exc)[:100]}"}
 
             if name == "explain":
                 try:
                     return await self.explanation_orch.explain(sym, tf) or {"error": "Explanation failed"}
-                except (Exception, ValueError, TypeError, KeyError) as exc:
+                except Exception as exc:
+                    logger.debug("Silenced exception", exc_info=True)
                     return {"error": f"Explanation failed: {str(exc)[:100]}"}
 
             return {"error": f"Unknown tool: {name}"}
-        except (Exception, ValueError, TypeError, KeyError) as exc:
+        except Exception as exc:
             logger.error("Tool execution error: %s", name, exc_info=True)
             return {"error": "Tool execution failed", "details": str(exc)[:100]}
 

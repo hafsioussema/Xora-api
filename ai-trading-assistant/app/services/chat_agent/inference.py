@@ -211,8 +211,8 @@ class ChatAgentInferenceMixin:
                 try:
                     tool_name, tool_args = await self.function_calling.parse_and_validate(first_line)
                     response_text = "" if first_newline == -1 else response_text[first_newline + 1:].strip()
-                except Exception:
-                    pass
+                except Exception as _exc:
+                    logger.debug("Silenced exception", exc_info=True)
 
         # Execute tool
         tool_output = None

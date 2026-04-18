@@ -91,14 +91,14 @@ class ChatAgentService(
         try:
             self.vector_store = VectorStoreService()
             self.hybrid_rag_service = HybridRAGService(self.vector_store, self.embedding_service, db)
-        except (Exception, ValueError, TypeError, KeyError) as exc:
+        except Exception as exc:
             logger.warning("RAG services init failed: %s", exc)
 
     async def close(self) -> None:
         try:
             await self.ollama_handler.close()
-        except Exception:
-            pass
+        except Exception as _exc:
+            logger.debug("Silenced exception", exc_info=True)
 
     @PerformanceMonitor.measure_phase("total")
     async def process_message(
@@ -314,7 +314,7 @@ class ChatAgentService(
                     cross_session=cross_session,
                     response_policy=response_policy,
                 )
-            except (Exception, ValueError, TypeError, KeyError) as e:
+            except Exception as e:
                 if not getattr(self.ollama_handler, "is_connectivity_error", lambda x: False)(e):
                     logger.error(
                         "ollama_processing_non_connectivity_error",
@@ -614,14 +614,14 @@ class ChatAgentService(
                                     try:
                                         tool_name, tool_args = await self.function_calling.parse_and_validate(first_line)
                                         full_response = full_response.split("\n", 1)[1] if "\n" in full_response else ""
-                                    except Exception:
-                                        pass
+                                    except Exception as _exc:
+                                        logger.debug("Silenced exception", exc_info=True)
                             if tool_name == "none":
                                 yield {"type": "token", "content": full_response}
                         continue
                     else:
                         yield {"type": "token", "content": token}
-            except (Exception, ValueError, TypeError, KeyError) as exc:
+            except Exception as exc:
                 stream_error = type(exc).__name__
                 yield {"type": "error", "message": f"Ollama error: {str(exc)[:200]}"}
                 return
@@ -697,5 +697,5 @@ class ChatAgentService(
                         )
                     },
                 )
-        except (Exception, ValueError, TypeError, KeyError) as e:
+        except Exception as e:
             logger.warning("Background summary creation failed: %s", e)

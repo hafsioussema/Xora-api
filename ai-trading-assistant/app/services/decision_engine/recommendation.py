@@ -26,7 +26,8 @@ class DecisionRecommendationMixin:
         def _num(value: object) -> float:
             try:
                 return float(value or 0.0)
-            except Exception:
+            except Exception as _exc:
+                logger.debug("Silenced exception", exc_info=True)
                 return 0.0
 
         positions = portfolio.get("positions") or {}
@@ -79,7 +80,8 @@ class DecisionRecommendationMixin:
                 if value is None:
                     continue
                 return float(value)
-            except Exception:
+            except Exception as _exc:
+                logger.debug("Silenced exception", exc_info=True)
                 continue
         return None
 
@@ -124,7 +126,8 @@ class DecisionRecommendationMixin:
         for ref_symbol in ref_assets:
             try:
                 ref_rows = await self.market_repo.get_candles(symbol=ref_symbol, timeframe=timeframe, limit=lookback)
-            except Exception:
+            except Exception as _exc:
+                logger.debug("Silenced exception", exc_info=True)
                 continue
             ref_close = [self._extract_close(row) for row in reversed(ref_rows)]
             ref_values = [float(v) for v in ref_close if isinstance(v, (int, float))]

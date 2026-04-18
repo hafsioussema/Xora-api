@@ -67,7 +67,8 @@ class DecisionEngineService(
                 raw = value.replace("Z", "+00:00")
                 parsed = datetime.fromisoformat(raw)
                 return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
-            except Exception:
+            except Exception as _exc:
+                logger.debug("Silenced exception", exc_info=True)
                 return None
         return None
 
@@ -77,7 +78,8 @@ class DecisionEngineService(
             if value is None:
                 return None
             return float(value)
-        except Exception:
+        except Exception as _exc:
+            logger.debug("Silenced exception", exc_info=True)
             return None
 
     async def refresh_live_calibration_snapshot(

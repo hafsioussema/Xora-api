@@ -134,7 +134,7 @@ class ChatAgentContextMixin:
                                 "timestamp": now,
                             }
                         )
-            except (Exception, ValueError, TypeError, KeyError) as exc:
+            except Exception as exc:
                 rag_error = type(exc).__name__
                 logger.warning("RAG retrieval failed: %s", exc)
         PerformanceMonitor.log_phase(

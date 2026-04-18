@@ -201,7 +201,7 @@ class RiskManagementService:
                     "prediction": latest.get("prediction", "neutral"),
                     "confidence": latest.get("confidence", 0.5),
                 }
-        except (Exception, ValueError, TypeError, KeyError) as exc:
+        except Exception as exc:
             logger.warning("Could not fetch prediction: %s", exc)
         return {"prediction": "neutral", "confidence": 0.5}
 
@@ -218,7 +218,7 @@ class RiskManagementService:
                     "close_price": feats.get("close_lag_1") or 0.0,
                     "atr": feats.get("atr_14") or None,
                 }
-        except (Exception, ValueError, TypeError, KeyError) as exc:
+        except Exception as exc:
             logger.warning("Could not fetch features: %s", exc)
         return defaults
 

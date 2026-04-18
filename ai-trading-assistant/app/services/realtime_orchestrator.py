@@ -249,7 +249,7 @@ class RealTimeOrchestrator:
             logger.info(" Real-time Orchestrator initialized")
             return True
         
-        except (Exception, ValueError, TypeError, KeyError) as exc:
+        except Exception as exc:
             logger.error(f" Failed to initialize: {exc}")
             return False
 
@@ -268,7 +268,7 @@ class RealTimeOrchestrator:
             logger.info(f" Monitoring started for {symbol}")
             return True
         
-        except (Exception, ValueError, TypeError, KeyError) as exc:
+        except Exception as exc:
             logger.error(f" Failed to start monitoring: {exc}")
             return False
 
@@ -309,7 +309,7 @@ class RealTimeOrchestrator:
                     data={'price': last_price, 'change_pct': change_pct}
                 )
 
-        except (Exception, ValueError, TypeError, KeyError) as exc:
+        except Exception as exc:
             logger.error(f" Price update handler error: {exc}")
 
     async def _on_balance_change(self, event: Dict):
@@ -329,7 +329,7 @@ class RealTimeOrchestrator:
                     data=event
                 )
 
-        except (Exception, ValueError, TypeError, KeyError) as exc:
+        except Exception as exc:
             logger.error(f" Balance change handler error: {exc}")
 
     async def _trigger_pipeline(self, trigger_type: str, symbol: str = "HBAR/USDT", data: Dict = None) -> bool:
@@ -431,7 +431,7 @@ class RealTimeOrchestrator:
                         )
                     else:
                         logger.debug("    No macro alerts triggered")
-                except (Exception, ValueError, TypeError, KeyError) as macro_exc:
+                except Exception as macro_exc:
                     logger.warning(
                         "    Macro alert evaluation skipped: %s", macro_exc
                     )
@@ -448,7 +448,7 @@ class RealTimeOrchestrator:
                 logger.info(f"{'='*70}\n")
                 return True
 
-            except (Exception, ValueError, TypeError, KeyError) as exc:
+            except Exception as exc:
                 logger.error(f" Pipeline execution failed: {exc}", exc_info=True)
                 return False
 

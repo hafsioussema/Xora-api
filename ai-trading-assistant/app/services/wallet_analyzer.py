@@ -155,7 +155,7 @@ class WalletAnalyzer:
                 "db_updated": updated,
             }
 
-        except (Exception, ValueError, TypeError, KeyError) as exc:
+        except Exception as exc:
             logger.error(
                 " Wallet analysis failed for %s: %s",
                 normalized, exc, exc_info=True,
@@ -255,7 +255,7 @@ class WalletAnalyzer:
                 "total_hbar_transferred": total_hbar / 1e8,  # tinybars → HBAR
             }
 
-        except (Exception, ValueError, TypeError, KeyError) as exc:
+        except Exception as exc:
             logger.warning("  Failed to fetch transactions for %s: %s", wallet_address, exc)
             return {"tx_count": 0, "first_tx_date": None, "total_hbar_transferred": 0}
 
@@ -299,7 +299,7 @@ class WalletAnalyzer:
                 "nft_count": nft_count,
             }
 
-        except (Exception, ValueError, TypeError, KeyError) as exc:
+        except Exception as exc:
             logger.warning("  Failed to fetch tokens for %s: %s", wallet_address, exc)
             return {"unique_tokens": 0, "token_ids": [], "defi_protocols": [], "nft_count": 0}
 
@@ -316,7 +316,7 @@ class WalletAnalyzer:
             created_ts = data.get("created_timestamp")
             return {"created_timestamp": created_ts}
 
-        except (Exception, ValueError, TypeError, KeyError) as exc:
+        except Exception as exc:
             logger.warning("  Failed to fetch account info for %s: %s", wallet_address, exc)
             return {"created_timestamp": None}
 
@@ -443,7 +443,7 @@ class WalletAnalyzer:
 
             return bool(response.json().get("updated", True))
 
-        except (Exception, ValueError, TypeError, KeyError) as exc:
+        except Exception as exc:
             logger.error(
                 " Failed to sync wallet profile to NestJS: %s", exc, exc_info=True
             )
@@ -496,7 +496,8 @@ class WalletAnalyzer:
 
             return False
 
-        except Exception:
+        except Exception as _exc:
+            logger.debug("Silenced exception", exc_info=True)
             return False  # On error, allow re-analysis
 
     # ── Helpers ──────────────────────────────────────────────────────────

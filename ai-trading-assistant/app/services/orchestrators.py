@@ -146,7 +146,7 @@ class PredictionOrchestrator:
             logger.info("   ML Prediction: %s (conf=%.0f%%)", ml_prediction, ml_conf * 100)
             return {**ml_result, "source": "ml"}
 
-        except (Exception, ValueError, TypeError, KeyError) as exc:
+        except Exception as exc:
             logger.error("   PredictionOrchestrator failed: %s", exc, exc_info=True)
             return {"status": "error", "message": str(exc)}
 
@@ -173,7 +173,7 @@ class PredictionOrchestrator:
                 # Require at least 5 samples, otherwise default to 0.50
                 if total >= 5:
                     return row.get("wins", 0) / total
-        except (Exception, ValueError, TypeError, KeyError) as exc:
+        except Exception as exc:
              logger.warning("Failed to compute indicator hit rate: %s", exc)
         return 0.50 # Default baseline if history is empty or error
 
@@ -223,7 +223,7 @@ class ExplanationOrchestrator:
 
             return result
 
-        except (Exception, ValueError, TypeError, KeyError) as exc:
+        except Exception as exc:
             logger.error("   ExplanationOrchestrator failed: %s", exc, exc_info=True)
             return {"status": "error", "message": str(exc)}
 
@@ -295,7 +295,7 @@ class RiskOrchestrator:
 
             return result
 
-        except (Exception, ValueError, TypeError, KeyError) as exc:
+        except Exception as exc:
             logger.error("   RiskOrchestrator failed: %s", exc, exc_info=True)
             return {"status": "error", "message": str(exc)}
 
@@ -356,7 +356,7 @@ class AlertOrchestrator:
                 "alerts_created": alerts_created,
             }
 
-        except (Exception, ValueError, TypeError, KeyError) as exc:
+        except Exception as exc:
             logger.error("   AlertOrchestrator failed: %s", exc, exc_info=True)
             return {"status": "error", "message": str(exc)}
 
@@ -398,7 +398,7 @@ class AlertOrchestrator:
                 alerts.append(alert_id)
                 logger.info("   Prediction change alert: %s", alert_id)
 
-        except (Exception, ValueError, TypeError, KeyError) as exc:
+        except Exception as exc:
             logger.warning("    Prediction change detection failed: %s", exc)
 
         return alerts
@@ -439,7 +439,7 @@ class AlertOrchestrator:
                     alerts.append(alert_id)
                     logger.info("   Volatility spike alert: %s", alert_id)
 
-        except (Exception, ValueError, TypeError, KeyError) as exc:
+        except Exception as exc:
             logger.warning("    Volatility spike detection failed: %s", exc)
 
         return alerts
@@ -485,7 +485,7 @@ class AlertOrchestrator:
                 alerts.append(alert_id)
                 logger.info("   Drawdown breach alert: %s", alert_id)
 
-        except (Exception, ValueError, TypeError, KeyError) as exc:
+        except Exception as exc:
             logger.warning("    Risk threshold detection failed: %s", exc)
 
         return alerts

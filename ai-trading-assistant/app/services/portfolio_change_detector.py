@@ -143,12 +143,12 @@ class PortfolioChangeDetector:
                             await listener(event)
                         else:
                             listener(event)
-                    except (Exception, ValueError, TypeError, KeyError) as e:
+                    except Exception as e:
                         logger.error(f" Listener error: {e}")
 
             return events[0] if events else None
 
-        except (Exception, ValueError, TypeError, KeyError) as exc:
+        except Exception as exc:
             logger.error(f" Change detection failed: {exc}", exc_info=True)
             return None
 
@@ -180,6 +180,6 @@ class PortfolioChangeDetector:
                 {'type': 'balance'}
             ).sort('_updated_at', -1).limit(limit).to_list(limit)
             return history
-        except (Exception, ValueError, TypeError, KeyError) as e:
+        except Exception as e:
             logger.error(f" Failed to get balance history: {e}")
             return []

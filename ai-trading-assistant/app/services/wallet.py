@@ -139,7 +139,7 @@ class WalletService:
         except BadResponse as exc:
             logger.error("   Binance API error: %s", exc)
             return {'status': 'error', 'message': f'Binance API error: {str(exc)}'}
-        except (Exception, ValueError, TypeError, KeyError) as exc:
+        except Exception as exc:
             logger.error("   WalletService failed: %s", exc, exc_info=True)
             return {'status': 'error', 'message': str(exc)}
 
@@ -154,7 +154,7 @@ class WalletService:
             ticker = self.exchange.fetch_ticker(symbol)
             price = ticker['last']
             return float(amount * price)
-        except (Exception, ValueError, TypeError, KeyError) as exc:
+        except Exception as exc:
             logger.warning("    Could not convert %s to USD: %s", currency, exc)
             return 0.0  # Conservative: assume 0 if can't convert
 
@@ -236,7 +236,7 @@ class WalletService:
             
             return result
 
-        except (Exception, ValueError, TypeError, KeyError) as exc:
+        except Exception as exc:
             logger.error("   WalletService.get_positions failed: %s", exc, exc_info=True)
             return {'status': 'error', 'message': str(exc)}
 
@@ -278,6 +278,6 @@ class WalletService:
 
             return positions
 
-        except (Exception, ValueError, TypeError, KeyError) as exc:
+        except Exception as exc:
             logger.error("   WalletService.get_held_positions failed: %s", exc, exc_info=True)
             return {}

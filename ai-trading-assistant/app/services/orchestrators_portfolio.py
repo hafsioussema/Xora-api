@@ -98,7 +98,7 @@ class PortfolioOrchestrator:
 
             return result
 
-        except (Exception, ValueError, TypeError, KeyError) as exc:
+        except Exception as exc:
             logger.error("   PortfolioOrchestrator failed: %s", exc, exc_info=True)
             return {
                 'status': 'error',
@@ -121,7 +121,7 @@ class PortfolioOrchestrator:
                 return cached.get('total_usd_value', 0)
             
             return 0
-        except (Exception, ValueError, TypeError, KeyError) as exc:
+        except Exception as exc:
             logger.error(" Failed to get portfolio value: %s", exc)
             return 0
 
@@ -160,7 +160,7 @@ class PortfolioOrchestrator:
                     'usd_value': 0,
                     'pct_of_portfolio': 0
                 }
-        except (Exception, ValueError, TypeError, KeyError) as exc:
+        except Exception as exc:
             logger.error(f" Failed to get position allocation: {exc}")
             return {}
 
@@ -176,7 +176,7 @@ class PortfolioOrchestrator:
             )
             logger.info(f" Position entry recorded: {symbol} @ ${entry_price:.4f} x {amount}")
             return entry_id
-        except (Exception, ValueError, TypeError, KeyError) as exc:
+        except Exception as exc:
             logger.error(f" Failed to record entry: {exc}")
             raise
 
@@ -192,7 +192,7 @@ class PortfolioOrchestrator:
             )
             logger.info(f" Position exit recorded: P&L ${exit_doc['pnl']} ({exit_doc['pnl_pct']}%)")
             return exit_doc
-        except (Exception, ValueError, TypeError, KeyError) as exc:
+        except Exception as exc:
             logger.error(f" Failed to record exit: {exc}")
             raise
 
@@ -230,6 +230,6 @@ class PortfolioOrchestrator:
                 'total_trades': pnl.get('total_trades', 0),
                 'timestamp': datetime.now(timezone.utc).isoformat() + 'Z'
             }
-        except (Exception, ValueError, TypeError, KeyError) as exc:
+        except Exception as exc:
             logger.error(f" Failed to get portfolio summary: {exc}")
             return {'status': 'error', 'message': str(exc)}

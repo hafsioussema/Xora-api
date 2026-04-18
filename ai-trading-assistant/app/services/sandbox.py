@@ -75,7 +75,7 @@ class SandboxService:
                 "trades": portfolio.get("trades", [])[-10:],  # Last 10 trades
                 "orders": portfolio.get("orders", [])[-10:],  # Last 10 orders with state transitions
             }
-        except (Exception, ValueError, TypeError, KeyError) as e:
+        except Exception as e:
             logger.error(f"Error fetching portfolio: {e}")
             raise
 

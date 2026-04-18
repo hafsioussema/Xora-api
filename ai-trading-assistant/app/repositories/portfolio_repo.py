@@ -1,14 +1,14 @@
 """
 Portfolio Repository - Manages portfolio state, balances, orders, and P&L tracking.
 """
-import logging
+import structlog
 from typing import List, Dict, Any, Optional
 from datetime import datetime, timezone
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
 from app.repositories.base import BaseRepository
 
-logger = logging.getLogger(__name__)
+logger = structlog.get_logger(__name__)
 
 
 class PortfolioRepository(BaseRepository):
@@ -38,16 +38,23 @@ class PortfolioRepository(BaseRepository):
             balance_data['type'] = 'balance'
             balance_data['_updated_at'] = datetime.now(timezone.utc)
             
+            # Retrieve latest to persist peak portfolio value
+            latest = await self.get_latest_balance()
+            peak = float(balance_data.get('total_usd_value', 0.0))
+            if latest and 'peak_portfolio_value' in latest:
+                peak = max(peak, float(latest['peak_portfolio_value']))
+            balance_data['peak_portfolio_value'] = peak
+            
             result = await self.collection.update_one(
                 {'type': 'balance'},
                 {'$set': balance_data},
                 upsert=True
             )
             
-            logger.debug(f"✅ Balance snapshot stored (matched={result.matched_count}, upserted={result.upserted_id})")
+            logger.debug(f" Balance snapshot stored (matched={result.matched_count}, upserted={result.upserted_id})")
             return balance_data
-        except Exception as e:
-            logger.error(f"❌ Failed to upsert balance: {e}")
+        except (Exception, ValueError, TypeError, KeyError) as e:
+            logger.error(f" Failed to upsert balance: {e}")
             raise
 
     async def get_latest_balance(self) -> Optional[Dict[str, Any]]:
@@ -57,8 +64,8 @@ class PortfolioRepository(BaseRepository):
                 {'type': 'balance'},
                 sort=[('timestamp', -1)]
             )
-        except Exception as e:
-            logger.error(f"❌ Failed to get latest balance: {e}")
+        except (Exception, ValueError, TypeError, KeyError) as e:
+            logger.error(f" Failed to get latest balance: {e}")
             return None
 
     async def upsert_orders(self, orders_data: Dict[str, Any]) -> Dict[str, Any]:
@@ -83,10 +90,10 @@ class PortfolioRepository(BaseRepository):
                 upsert=True
             )
             
-            logger.debug(f"✅ Orders snapshot stored (matched={result.matched_count}, upserted={result.upserted_id})")
+            logger.debug(f" Orders snapshot stored (matched={result.matched_count}, upserted={result.upserted_id})")
             return orders_data
-        except Exception as e:
-            logger.error(f"❌ Failed to upsert orders: {e}")
+        except (Exception, ValueError, TypeError, KeyError) as e:
+            logger.error(f" Failed to upsert orders: {e}")
             raise
 
     async def get_latest_orders(self) -> Optional[Dict[str, Any]]:
@@ -96,8 +103,8 @@ class PortfolioRepository(BaseRepository):
                 {'type': 'orders'},
                 sort=[('timestamp', -1)]
             )
-        except Exception as e:
-            logger.error(f"❌ Failed to get latest orders: {e}")
+        except (Exception, ValueError, TypeError, KeyError) as e:
+            logger.error(f" Failed to get latest orders: {e}")
             return None
 
     async def add_position_entry(self, symbol: str, entry_price: float, amount: float, entry_time: str) -> str:
@@ -127,10 +134,10 @@ class PortfolioRepository(BaseRepository):
             }
             
             result = await self.collection.insert_one(entry_doc)
-            logger.info(f"✅ Position entry recorded: {symbol} @ ${entry_price:.4f} x {amount}")
+            logger.info(f" Position entry recorded: {symbol} @ ${entry_price:.4f} x {amount}")
             return str(result.inserted_id)
-        except Exception as e:
-            logger.error(f"❌ Failed to record position entry: {e}")
+        except (Exception, ValueError, TypeError, KeyError) as e:
+            logger.error(f" Failed to record position entry: {e}")
             raise
 
     async def add_position_exit(self, entry_id: str, exit_price: float, exit_time: str) -> Dict[str, Any]:
@@ -173,10 +180,10 @@ class PortfolioRepository(BaseRepository):
             }
             
             result = await self.collection.insert_one(exit_doc)
-            logger.info(f"✅ Position exit recorded: P&L ${pnl} ({pnl_pct}%)")
+            logger.info(f" Position exit recorded: P&L ${pnl} ({pnl_pct}%)")
             return exit_doc
-        except Exception as e:
-            logger.error(f"❌ Failed to record position exit: {e}")
+        except (Exception, ValueError, TypeError, KeyError) as e:
+            logger.error(f" Failed to record position exit: {e}")
             raise
 
     async def get_position_history(self, symbol: Optional[str] = None, limit: int = 100) -> List[Dict[str, Any]]:
@@ -188,8 +195,8 @@ class PortfolioRepository(BaseRepository):
             
             history = await self.collection.find(query).sort('_created_at', -1).limit(limit).to_list(limit)
             return history
-        except Exception as e:
-            logger.error(f"❌ Failed to get position history: {e}")
+        except (Exception, ValueError, TypeError, KeyError) as e:
+            logger.error(f" Failed to get position history: {e}")
             return []
 
     async def get_portfolio_p_and_l(self) -> Dict[str, Any]:
@@ -235,6 +242,6 @@ class PortfolioRepository(BaseRepository):
                 'losing_trades': losing_trades,
                 'win_rate': round(win_rate, 4)
             }
-        except Exception as e:
-            logger.error(f"❌ Failed to calculate P&L: {e}")
+        except (Exception, ValueError, TypeError, KeyError) as e:
+            logger.error(f" Failed to calculate P&L: {e}")
             return {}

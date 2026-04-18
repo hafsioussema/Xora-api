@@ -6,14 +6,14 @@ FIX: Uses aiohttp ThreadedResolver to bypass broken aiodns/pycares
 DNS resolution on Windows. Without this, all API calls fail with
 "Could not contact DNS servers".
 """
-import logging
+import structlog
 from datetime import datetime, timezone
 
 import aiohttp
 from aiohttp.resolver import ThreadedResolver
 import ccxt.async_support as ccxt
 
-logger = logging.getLogger(__name__)
+logger = structlog.get_logger(__name__)
 
 
 def _make_session() -> aiohttp.ClientSession:
@@ -48,7 +48,7 @@ class MarketClient:
         Returns a list of candle dicts ready for MongoDB insertion.
         """
         try:
-            logger.info("📈 Fetching %d %s candles for %s", limit, timeframe, symbol)
+            logger.info(" Fetching %d %s candles for %s", limit, timeframe, symbol)
             raw = await self.exchange.fetch_ohlcv(symbol, timeframe, limit=limit)
 
             candles = []
@@ -66,17 +66,17 @@ class MarketClient:
                     "source": "binance",
                 })
 
-            logger.info("  ✅ Got %d candles for %s", len(candles), symbol)
+            logger.info("   Got %d candles for %s", len(candles), symbol)
             return candles
 
         except ccxt.NetworkError as exc:
-            logger.error("  ❌ Network error fetching %s: %s", symbol, exc)
+            logger.error("   Network error fetching %s: %s", symbol, exc)
             return []
         except ccxt.ExchangeError as exc:
-            logger.error("  ❌ Exchange error fetching %s: %s", symbol, exc)
+            logger.error("   Exchange error fetching %s: %s", symbol, exc)
             return []
-        except Exception as exc:
-            logger.error("  ❌ Unexpected error fetching %s: %s", symbol, exc, exc_info=True)
+        except (Exception, ValueError, TypeError, KeyError) as exc:
+            logger.error("   Unexpected error fetching %s: %s", symbol, exc, exc_info=True)
             return []
 
     async def close(self):

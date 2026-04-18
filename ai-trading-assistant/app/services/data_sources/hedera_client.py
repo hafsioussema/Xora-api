@@ -3,13 +3,13 @@ Hedera Mirror Node client.
 Fetches on-chain metrics: transaction count, HBAR supply,
 network info from the public Hedera Mirror Node REST API.
 """
-import logging
+import structlog
 from datetime import datetime, timezone
 import httpx
 
 from app.config import settings
 
-logger = logging.getLogger(__name__)
+logger = structlog.get_logger(__name__)
 
 
 class HederaClient:
@@ -23,7 +23,7 @@ class HederaClient:
         """Fetch current HBAR supply stats."""
         try:
             url = f"{self.base_url}/api/v1/network/supply"
-            logger.info("🔗 Fetching Hedera network supply from %s", url)
+            logger.info(" Fetching Hedera network supply from %s", url)
             resp = await self.client.get(url)
             resp.raise_for_status()
             data = resp.json()
@@ -43,8 +43,8 @@ class HederaClient:
                     "released_supply": released_supply,
                 },
             }
-        except Exception as exc:
-            logger.error("  ❌ Network supply fetch failed: %s", exc)
+        except (Exception, ValueError, TypeError, KeyError) as exc:
+            logger.error("   Network supply fetch failed: %s", exc)
             return None
 
     async def fetch_transaction_count(self, window_seconds: int = 3600) -> dict | None:
@@ -62,7 +62,7 @@ class HederaClient:
                 "limit": 1,
                 "order": "desc",
             }
-            logger.info("🔗 Fetching Hedera transaction count (last %ds)", window_seconds)
+            logger.info(" Fetching Hedera transaction count (last %ds)", window_seconds)
             resp = await self.client.get(url, params=params)
             resp.raise_for_status()
             data = resp.json()
@@ -81,8 +81,8 @@ class HederaClient:
                 "network": "hedera_mainnet",
                 "source": "mirror_node",
             }
-        except Exception as exc:
-            logger.error("  ❌ Transaction count fetch failed: %s", exc)
+        except (Exception, ValueError, TypeError, KeyError) as exc:
+            logger.error("   Transaction count fetch failed: %s", exc)
             return None
 
     async def fetch_all_metrics(self) -> list[dict]:
@@ -97,7 +97,7 @@ class HederaClient:
         if tx:
             metrics.append(tx)
 
-        logger.info("  ✅ Collected %d on-chain metrics", len(metrics))
+        logger.info("   Collected %d on-chain metrics", len(metrics))
         return metrics
 
     async def close(self):

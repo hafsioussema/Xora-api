@@ -5,12 +5,12 @@ Fetches upcoming macro events from free public economic calendar feeds.
 from __future__ import annotations
 
 import hashlib
-import logging
+import structlog
 from datetime import datetime, timezone
 
 import httpx
 
-logger = logging.getLogger(__name__)
+logger = structlog.get_logger(__name__)
 
 CALENDAR_SOURCES = [
     "https://nfs.faireconomy.media/ff_calendar_thisweek.json",
@@ -83,7 +83,7 @@ class EconomicCalendarClient:
                             "raw": row,
                         }
                     )
-            except Exception as exc:
+            except (Exception, ValueError, TypeError, KeyError) as exc:
                 logger.warning("Economic calendar fetch failed for %s: %s", url, exc)
 
         # Deduplicate by event_id and return chronological order.

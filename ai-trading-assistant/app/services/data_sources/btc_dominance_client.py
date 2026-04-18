@@ -2,12 +2,12 @@
 BTC dominance data client.
 Fetches BTC market-cap dominance from CoinGecko.
 """
-import logging
+import structlog
 from datetime import datetime, timezone
 
 import httpx
 
-logger = logging.getLogger(__name__)
+logger = structlog.get_logger(__name__)
 
 COINGECKO_GLOBAL_URL = "https://api.coingecko.com/api/v3/global"
 
@@ -38,7 +38,7 @@ class BtcDominanceClient:
                 "value": float(btc_dominance),
                 "unit": "percent",
             }
-        except Exception as exc:
+        except (Exception, ValueError, TypeError, KeyError) as exc:
             logger.error("BTC dominance fetch failed: %s", exc)
             return None
 

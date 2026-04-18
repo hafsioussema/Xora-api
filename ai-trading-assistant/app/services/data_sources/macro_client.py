@@ -3,13 +3,13 @@ Macro signal client.
 Fetches latest macro proxy values from FRED CSV endpoints.
 """
 import csv
-import logging
+import structlog
 from datetime import datetime, timezone
 from io import StringIO
 
 import httpx
 
-logger = logging.getLogger(__name__)
+logger = structlog.get_logger(__name__)
 
 # FRED CSV endpoints returning two columns: DATE,VALUE
 FRED_SERIES: dict[str, str] = {
@@ -75,7 +75,7 @@ class MacroClient:
                 except ValueError:
                     continue
             return last_value
-        except Exception as exc:
+        except (Exception, ValueError, TypeError, KeyError) as exc:
             logger.warning("Macro series fetch failed for %s: %s", url, exc)
             return None
 

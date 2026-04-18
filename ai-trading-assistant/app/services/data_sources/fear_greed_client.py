@@ -3,11 +3,11 @@ Crypto Fear & Greed Index client.
 Fetches the current market sentiment index from alternative.me.
 Free, no API key required.
 """
-import logging
+import structlog
 from datetime import datetime, timezone
 import httpx
 
-logger = logging.getLogger(__name__)
+logger = structlog.get_logger(__name__)
 
 FEAR_GREED_URL = "https://api.alternative.me/fng/"
 
@@ -33,14 +33,14 @@ class FearGreedClient:
         We normalize to -1.0 … +1.0 for our schema.
         """
         try:
-            logger.info("😨 Fetching Fear & Greed Index")
+            logger.info(" Fetching Fear & Greed Index")
             resp = await self.client.get(FEAR_GREED_URL, params={"limit": 1})
             resp.raise_for_status()
             data = resp.json()
 
             entries = data.get("data", [])
             if not entries:
-                logger.warning("  ⚠️  No Fear & Greed data returned")
+                logger.warning("    No Fear & Greed data returned")
                 return None
 
             entry = entries[0]
@@ -58,8 +58,8 @@ class FearGreedClient:
                 "volume": raw_value,  # store raw 0–100 value here
                 "keywords": [classification.lower()],
             }
-        except Exception as exc:
-            logger.error("  ❌ Fear & Greed fetch failed: %s", exc)
+        except (Exception, ValueError, TypeError, KeyError) as exc:
+            logger.error("   Fear & Greed fetch failed: %s", exc)
             return None
 
     async def fetch_history(self, days: int = 7) -> list[dict]:
@@ -84,10 +84,10 @@ class FearGreedClient:
                     "keywords": [classification.lower()],
                 })
 
-            logger.info("  ✅ Got %d Fear & Greed entries", len(results))
+            logger.info("   Got %d Fear & Greed entries", len(results))
             return results
-        except Exception as exc:
-            logger.error("  ❌ Fear & Greed history fetch failed: %s", exc)
+        except (Exception, ValueError, TypeError, KeyError) as exc:
+            logger.error("   Fear & Greed history fetch failed: %s", exc)
             return []
 
     async def close(self):

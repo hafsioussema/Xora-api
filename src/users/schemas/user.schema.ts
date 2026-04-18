@@ -71,6 +71,10 @@ export class User extends Document {
 
   @Prop({ default: 0 })
   pctBalance: number;
+
+  @Prop({ default: null })
+  lastPctGrantAt: Date | null;
+
   @Prop({ type: Object, default: null })
   googleTokens?: {
     accessToken: string;      // Encrypted
@@ -124,6 +128,7 @@ export class User extends Document {
       sms: { enabled: false },
       push: { enabled: false, granularity: 'important' },
       telegram: { enabled: false, handle: '' },
+      webhook: { enabled: false, url: '', secret: '' },
     },
   })
   notificationSettings?: Record<string, any>;

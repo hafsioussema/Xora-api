@@ -1,6 +1,8 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { IsString, IsEmail, IsNotEmpty, IsOptional, MinLength, IsArray, IsBoolean, IsNumber, IsObject, IsIn } from 'class-validator';
 
+const ALLOWED_NOTIFICATION_CHANNELS = ['in_app', 'email', 'sms', 'push', 'telegram', 'webhook'] as const;
+
 /**
  * DTO pour la création d'utilisateur
  */
@@ -152,9 +154,10 @@ export class UpdateUserDto {
   @ApiPropertyOptional({
     description: 'Enabled notification channels',
     type: [String],
-    example: ['in_app', 'email'],
+    example: ['in_app', 'email', 'webhook'],
   })
   @IsArray()
+  @IsIn(ALLOWED_NOTIFICATION_CHANNELS, { each: true })
   @IsOptional()
   notificationChannels?: string[];
 
@@ -165,6 +168,7 @@ export class UpdateUserDto {
       in_app: { enabled: true, granularity: 'important' },
       email: { enabled: true, digestFrequency: 'daily' },
       telegram: { enabled: false, handle: '@my_trader_bot' },
+      webhook: { enabled: true, url: 'https://example.com/hooks/trading', secret: 'optional-shared-secret' },
     },
   })
   @IsObject()

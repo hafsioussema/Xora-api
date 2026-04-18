@@ -95,7 +95,8 @@ class PatternDetectionService:
                         dt = dt.replace(tzinfo=timezone.utc)
                     timestamp_ms = int(dt.timestamp() * 1000)
                     timestamp_iso = dt.astimezone(timezone.utc).isoformat()
-                except Exception:
+                except Exception as _exc:
+                    pass  # nosec - intentionally swallowed
                     continue
             else:
                 continue
@@ -104,7 +105,8 @@ class PatternDetectionService:
                 high = float(row.get("high"))
                 low = float(row.get("low"))
                 close = float(row.get("close"))
-            except Exception:
+            except Exception as _exc:
+                pass  # nosec - intentionally swallowed
                 continue
 
             if high <= 0 or low <= 0 or close <= 0:

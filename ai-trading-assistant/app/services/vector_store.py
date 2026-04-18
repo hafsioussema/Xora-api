@@ -46,7 +46,7 @@ class VectorStoreService:
                 filter={"collection": {"$eq": name}},
                 namespace=self.namespace,
             )
-        except (Exception, ValueError, TypeError, KeyError) as exc:
+        except Exception as exc:
             structlog.get_logger(__name__).warning("vector_store_reset_failed", collection=name, error=str(exc))
         return _CollectionProxy(self, name)
 

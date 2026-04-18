@@ -30,7 +30,7 @@ class RAGRerankerService:
             CrossEncoder = getattr(import_module("sentence_transformers"), "CrossEncoder")
             self._model = CrossEncoder(self.model_name)
             return True
-        except (Exception, ValueError, TypeError, KeyError) as exc:
+        except Exception as exc:
             self._load_failed = True
             logger.warning(
                 "rag_reranker_init_failed model=%s error=%s",
@@ -52,6 +52,6 @@ class RAGRerankerService:
                 score = float(scores[i]) if i < len(scores) else 0.0
                 candidate["rerank_score"] = score
             return sorted(candidates, key=lambda x: x.get("rerank_score", 0.0), reverse=True)
-        except (Exception, ValueError, TypeError, KeyError) as exc:
+        except Exception as exc:
             logger.warning("rag_rerank_failed error=%s", str(exc))
             return candidates

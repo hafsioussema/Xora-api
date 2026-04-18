@@ -76,6 +76,6 @@ Write a clear, actionable explanation. Focus on WHY the model made this predicti
             logger.warning("Claude API returned %d", response.status_code)
             return None
 
-    except (Exception, ValueError, TypeError, KeyError) as exc:
+    except Exception as exc:
         logger.warning("LLM summary generation failed: %s", exc)
         return None

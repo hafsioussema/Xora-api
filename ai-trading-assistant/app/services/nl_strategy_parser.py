@@ -55,7 +55,7 @@ class NLStrategyParserService:
         if prefer_llm:
             try:
                 parsed = await self._parse_with_llm(nl_text, symbol=symbol, timeframe=timeframe)
-            except (Exception, ValueError, TypeError, KeyError) as exc:
+            except Exception as exc:
                 llm_error = str(exc)
                 logger.warning("nl_strategy_llm_parse_failed: %s", exc)
 
@@ -259,8 +259,8 @@ class NLStrategyParserService:
         try:
             candidate = json.loads(text)
             return candidate if isinstance(candidate, dict) else None
-        except Exception:
-            pass
+        except Exception as _exc:
+            logger.debug("Silenced exception", exc_info=True)
 
         start = text.find("{")
         end = text.rfind("}")
@@ -271,5 +271,6 @@ class NLStrategyParserService:
         try:
             candidate = json.loads(snippet)
             return candidate if isinstance(candidate, dict) else None
-        except Exception:
+        except Exception as _exc:
+            logger.debug("Silenced exception", exc_info=True)
             return None

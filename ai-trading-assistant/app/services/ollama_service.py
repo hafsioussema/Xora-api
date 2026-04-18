@@ -184,7 +184,7 @@ class ProgressiveTimeoutOllama:
                     import asyncio
                     await asyncio.sleep(backoff)
                     
-            except (Exception, ValueError, TypeError, KeyError) as e:
+            except Exception as e:
                 # Non-timeout error, don't retry
                 logger.error("ollama_non_retryable_error", extra={
                     "error": str(e),
@@ -230,7 +230,7 @@ class ProgressiveTimeoutOllama:
                 model=target_model
             ):
                 yield token
-        except (Exception, ValueError, TypeError, KeyError) as e:
+        except Exception as e:
             logger.error("ollama_stream_error", extra={
                 "error": str(e),
                 "error_type": type(e).__name__
@@ -260,7 +260,7 @@ class ProgressiveTimeoutOllama:
                 "model": self.model,
                 "url": self.ollama_url
             }
-        except (Exception, ValueError, TypeError, KeyError) as e:
+        except Exception as e:
             timing_ms = int((time.perf_counter() - start) * 1000)
             return {
                 "healthy": False,

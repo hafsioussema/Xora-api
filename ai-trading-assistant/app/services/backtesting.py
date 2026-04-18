@@ -137,8 +137,11 @@ class BacktestingService:
             initial_capital = params.get("initial_capital", 10000.0)
             stop_loss = params.get("stop_loss_pct", 2.0)
             take_profit = params.get("take_profit_pct", 5.0)
-            min_conf = params.get("min_confidence", 0.4)
+            min_conf = params.get("min_confidence", 0.6)
             fee_bps = params.get("fee_bps", 10.0)
+            latency_ms = params.get("latency_ms", 0)
+            position_sizing = params.get("position_sizing", "full")
+            position_fraction = params.get("position_fraction", 0.1)
 
             # Dynamic costs: auto-compute spread/slippage if not explicitly set
             if "slippage_bps" not in params or params.get("slippage_bps", 0.0) == 0.0:
@@ -168,6 +171,9 @@ class BacktestingService:
                     fee_bps=fee_bps,
                     timeframe=timeframe,
                     intrabar_sequence=intrabar_seq,
+                    latency_ms=latency_ms,
+                    position_sizing=position_sizing,
+                    position_fraction=position_fraction,
                 )
                 # Auto-fallback: if walk-forward produced 0 trades, retry with simple mode
                 if results["metrics"].get("total_trades", 0) == 0:
@@ -186,6 +192,9 @@ class BacktestingService:
                             fee_bps=fee_bps,
                             timeframe=timeframe,
                             intrabar_sequence=intrabar_seq,
+                            latency_ms=latency_ms,
+                            position_sizing=position_sizing,
+                            position_fraction=position_fraction,
                         )
             else:
                 results = self._run_simple(
@@ -198,6 +207,9 @@ class BacktestingService:
                     fee_bps=fee_bps,
                     timeframe=timeframe,
                     intrabar_sequence=intrabar_seq,
+                    latency_ms=latency_ms,
+                    position_sizing=position_sizing,
+                    position_fraction=position_fraction,
                 )
 
             # Final fallback for sparse/neutral ML outputs: rebuild indicator predictions and rerun
@@ -223,6 +235,9 @@ class BacktestingService:
                             fee_bps=fee_bps,
                             timeframe=timeframe,
                             intrabar_sequence=intrabar_seq,
+                            latency_ms=latency_ms,
+                            position_sizing=position_sizing,
+                            position_fraction=position_fraction,
                         )
                         results["metrics"]["signal_source"] = "indicator_fallback"
 
@@ -235,6 +250,58 @@ class BacktestingService:
             # Add cost info + reliability placeholder to results
             if results_cost_info:
                 results["metrics"]["dynamic_costs"] = results_cost_info
+                
+            # Regime Stratification (F-07)
+            if len(prices) >= 20 and results.get("trades"):
+                from app.services.market_regime import MarketRegimeDetector
+                detector = MarketRegimeDetector()
+                regimes_stats = {"trend": {"count": 0, "win": 0, "loss": 0}, "range": {"count": 0, "win": 0, "loss": 0}}
+                
+                for t in results["trades"]:
+                    entry_dt = t.get("entry_time")
+                    if not entry_dt:
+                        continue
+                        
+                    if isinstance(entry_dt, str):
+                        try:
+                            dt = datetime.fromisoformat(entry_dt.replace("Z", "+00:00"))
+                            entry_epoch = int(dt.timestamp())
+                        except:
+                            continue
+                    else:
+                        entry_epoch = int(entry_dt.timestamp())
+                        
+                    idx = -1
+                    for i, p in enumerate(prices):
+                        p_ts = p.get("timestamp")
+                        if not p_ts: continue
+                        if isinstance(p_ts, str):
+                            try:
+                                ep = int(datetime.fromisoformat(p_ts.replace("Z", "+00:00")).timestamp())
+                            except:
+                                continue
+                        else:
+                            ep = int(p_ts.timestamp())
+                        
+                        if ep >= entry_epoch:
+                            idx = i
+                            break
+                            
+                    if idx >= 20:
+                        regime_res = detector.detect(prices[idx-20:idx])
+                        if regime_res.get("status") == "detected":
+                            trend_status = regime_res.get("regime", {}).get("trend", "range")
+                            regimes_stats[trend_status]["count"] += 1
+                            if t.get("pnl_pct", 0) > 0:
+                                regimes_stats[trend_status]["win"] += 1
+                            else:
+                                regimes_stats[trend_status]["loss"] += 1
+
+                for k in regimes_stats:
+                    c = regimes_stats[k]["count"]
+                    regimes_stats[k]["win_rate"] = regimes_stats[k]["win"] / c if c > 0 else 0.0
+
+                results["metrics"]["regime_analysis"] = regimes_stats
 
             # Store completed result
             update = {
@@ -261,7 +328,7 @@ class BacktestingService:
             doc.pop("_id", None)
             return doc
 
-        except (Exception, ValueError, TypeError, KeyError) as exc:
+        except Exception as exc:
             logger.error("   Backtest %s failed: %s", backtest_id, exc, exc_info=True)
             await self._mark_failed(backtest_id, user_id, str(exc))
             doc["status"] = "failed"
@@ -344,6 +411,9 @@ class BacktestingService:
         fee_bps: float,
         timeframe: str,
         intrabar_sequence: str = "auto",
+        latency_ms: int = 0,
+        position_sizing: str = "full",
+        position_fraction: float = 0.1,
     ) -> dict:
         """
         Walk-forward validation: slide a train/test window across time.
@@ -362,6 +432,7 @@ class BacktestingService:
                 predictions, prices,
                 stop_loss_pct, take_profit_pct, min_confidence, initial_capital,
                 slippage_bps, fee_bps, timeframe, intrabar_sequence=intrabar_sequence,
+                latency_ms=latency_ms, position_sizing=position_sizing, position_fraction=position_fraction,
             )
 
         all_trades = []
@@ -376,6 +447,9 @@ class BacktestingService:
                 test_preds, test_prices,
                 stop_loss_pct, take_profit_pct, min_confidence,
                 slippage_bps, fee_bps, intrabar_sequence=intrabar_sequence,
+                latency_ms=latency_ms,
+                position_sizing=position_sizing,
+                position_fraction=position_fraction,
             )
 
             fold_metrics = compute_trade_metrics(fold_trades)
@@ -432,12 +506,18 @@ class BacktestingService:
         fee_bps: float,
         timeframe: str,
         intrabar_sequence: str = "auto",
+        latency_ms: int = 0,
+        position_sizing: str = "full",
+        position_fraction: float = 0.1,
     ) -> dict:
         """Simple full-period backtest (no walk-forward)."""
         trades = simulate_trades_event_driven(
             predictions, prices,
             stop_loss_pct, take_profit_pct, min_confidence,
             slippage_bps, fee_bps, intrabar_sequence=intrabar_sequence,
+            latency_ms=latency_ms,
+            position_sizing=position_sizing,
+            position_fraction=position_fraction,
         )
 
         trade_metrics = compute_trade_metrics(trades)
@@ -523,7 +603,7 @@ class BacktestingService:
                     prices = await self.market_repo.get_candles(
                         symbol, timeframe, limit=5000
                     )
-                except (Exception, ValueError, TypeError, KeyError) as exc:
+                except Exception as exc:
                     logger.warning("   Auto-fetch from Binance failed: %s", exc)
 
         prices = list(reversed(prices))  # oldest first
@@ -899,7 +979,7 @@ class BacktestingService:
 
         sl = params.get("stop_loss_pct", 2.0)
         tp = params.get("take_profit_pct", 5.0)
-        min_conf = params.get("min_confidence", 0.4)
+        min_conf = params.get("min_confidence", 0.6)
         fee_bps = params.get("fee_bps", 10.0)
         intrabar_seq = params.get("intrabar_sequence", "auto")
 
@@ -988,7 +1068,7 @@ class BacktestingService:
         base_fee = params.get("fee_bps", 10.0)
         sl = params.get("stop_loss_pct", 2.0)
         tp = params.get("take_profit_pct", 5.0)
-        min_conf = params.get("min_confidence", 0.4)
+        min_conf = params.get("min_confidence", 0.6)
         intrabar_seq = params.get("intrabar_sequence", "auto")
 
         # Dynamic base slippage

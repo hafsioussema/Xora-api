@@ -73,7 +73,7 @@ def ensemble_predict(
             for label in weighted_probas:
                 weighted_probas[label] += result["probabilities"].get(label, 0.0) * weight
 
-        except (Exception, ValueError, TypeError, KeyError) as exc:
+        except Exception as exc:
             logger.warning("    Model %s failed: %s", mv.get("version_id"), exc)
             continue
 

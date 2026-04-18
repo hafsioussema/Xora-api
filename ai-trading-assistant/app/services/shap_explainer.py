@@ -82,7 +82,7 @@ def _compute_shap(
 
         return {name: float(values[i]) for i, name in enumerate(feature_names)}
 
-    except (Exception, ValueError, TypeError, KeyError) as exc:
+    except Exception as exc:
         logger.warning("SHAP computation failed: %s — using fallback", exc)
         return {}
 

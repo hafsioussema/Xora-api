@@ -93,7 +93,7 @@ def predict_single(
     if scaler is not None:
         try:
             row = scaler.transform([row], feature_names, handle_missing="mean")[0]
-        except (Exception, ValueError, TypeError, KeyError) as exc:
+        except Exception as exc:
             logger.warning("Could not apply feature scaling at inference: %s", exc)
 
     # Predict probabilities

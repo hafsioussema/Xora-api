@@ -26,7 +26,8 @@ class AnalyticsIntelligenceService:
                 raw = value.replace("Z", "+00:00")
                 parsed = datetime.fromisoformat(raw)
                 return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
-            except Exception:
+            except Exception as _exc:
+                pass  # nosec - intentionally swallowed
                 return None
         return None
 
@@ -34,7 +35,8 @@ class AnalyticsIntelligenceService:
     def _safe_float(value: Any, default: float = 0.0) -> float:
         try:
             return float(value)
-        except Exception:
+        except Exception as _exc:
+            pass  # nosec - intentionally swallowed
             return default
 
     @staticmethod

@@ -68,7 +68,7 @@ class IndicatorPredictor:
                 collector = DataCollectorService(self.market_repo.db)
                 await collector.collect_market_data(symbol=symbol, timeframe=timeframe, limit=max(limit, 200))
                 candles = await self.market_repo.get_candles(symbol, timeframe, limit=max(limit, 200))
-            except (Exception, ValueError, TypeError, KeyError) as exc:
+            except Exception as exc:
                 logger.warning("   IndicatorPredictor auto-fetch failed for %s (%s): %s", symbol, timeframe, exc)
 
         if not candles or len(candles) < 40:
@@ -222,7 +222,7 @@ class IndicatorPredictor:
             }
             pred_repo = PredictionsRepository(self.market_repo.db)
             await pred_repo.save_prediction(prediction_doc)
-        except (Exception, ValueError, TypeError, KeyError) as exc:
+        except Exception as exc:
             logger.error("Failed to save indicator prediction for tracking: %s", exc)
 
         return result

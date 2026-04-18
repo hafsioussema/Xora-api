@@ -242,7 +242,7 @@ class FeatureEngineeringService:
                     "sentiment_score": records[0].get("sentiment_score", 0.0),
                     "sentiment_volume": records[0].get("volume", 0),
                 }
-        except (Exception, ValueError, TypeError, KeyError) as exc:
+        except Exception as exc:
             logger.warning("Could not fetch sentiment: %s", exc)
         return {"sentiment_score": None, "sentiment_volume": None}
 
@@ -259,7 +259,7 @@ class FeatureEngineeringService:
                 "onchain_supply": supply[0]["value"] if supply else None,
                 "onchain_activity": activity[0]["value"] if activity else None,
             }
-        except (Exception, ValueError, TypeError, KeyError) as exc:
+        except Exception as exc:
             logger.warning("Could not fetch on-chain data: %s", exc)
         return {"onchain_supply": None, "onchain_activity": None}
 

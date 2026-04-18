@@ -151,7 +151,7 @@ class ExplanationService:
             logger.info("No active model found for SHAP — skipping")
             return []
 
-        except (Exception, ValueError, TypeError, KeyError) as exc:
+        except Exception as exc:
             logger.warning("SHAP computation failed: %s", exc)
             return []
 

@@ -63,16 +63,22 @@ def validate_backtest_metrics(metrics: dict) -> list[str]:
     warnings: list[str] = []
 
     win_rate = metrics.get("win_rate")
-    if win_rate is not None and not (0.0 <= win_rate <= 1.0):
-        warnings.append("win_rate out of range (expected 0.0-1.0)")
+    if win_rate is not None:
+        if not (0.0 <= win_rate <= 1.0):
+            warnings.append("win_rate out of range (expected 0.0-1.0)")
+        elif win_rate > 0.8:
+            warnings.append("win_rate over 80% is highly suspicious (possible look-ahead leakage)")
 
     profit_factor = metrics.get("profit_factor")
     if profit_factor is not None and (profit_factor < 0 or profit_factor > 100):
         warnings.append("profit_factor out of expected range")
 
     sharpe_ratio = metrics.get("sharpe_ratio")
-    if sharpe_ratio is not None and (sharpe_ratio < -5 or sharpe_ratio > 10):
-        warnings.append("sharpe_ratio out of expected range")
+    if sharpe_ratio is not None:
+        if sharpe_ratio < -5:
+            warnings.append("sharpe_ratio excessively negative")
+        elif sharpe_ratio > 3.0:
+            warnings.append("sharpe_ratio > 3.0 is highly suspicious (possible overfitting/leakage)")
 
     sortino_ratio = metrics.get("sortino_ratio")
     if sortino_ratio is not None and (sortino_ratio < -5 or sortino_ratio > 15):

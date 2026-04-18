@@ -11,6 +11,7 @@ from motor.motor_asyncio import AsyncIOMotorDatabase
 from app.repositories.features_repo import FeaturesRepository
 from app.repositories.predictions_repo import PredictionsRepository
 from app.repositories.model_versions_repo import ModelVersionsRepository
+from app.repositories.market_data_repo import MarketDataRepository
 from app.services.ml.training import run_training_pipeline
 from app.services.ml.inference import load_model, predict_single, clear_cache
 from app.services.ml.ensemble import ensemble_predict
@@ -29,6 +30,7 @@ class MLEngineService:
         self.features_repo = FeaturesRepository(db)
         self.predictions_repo = PredictionsRepository(db)
         self.model_versions_repo = ModelVersionsRepository(db)
+        self.market_data_repo = MarketDataRepository(db)
 
     # ── Training ─────────────────────────────────────────────
 
@@ -307,3 +309,80 @@ class MLEngineService:
         self, symbol: str, timeframe: str = "1h",
     ) -> dict:
         return await self.predictions_repo.get_accuracy_stats(symbol, timeframe)
+
+    async def evaluate_prediction_accuracy(self, horizon: int = 1, limit: int = 100) -> dict:
+        """
+        Evaluate past un-evaluated predictions against actual market outcomes (F-05).
+        Groups by symbol/timeframe to minimize lookups.
+        """
+        from app.config import settings
+        
+        if not getattr(settings, "prediction_accuracy_tracking_enabled", True):
+            return {"status": "disabled"}
+            
+        horizon = getattr(settings, "prediction_accuracy_tracking_horizon", horizon)
+            
+        # Get oldest unevaluated predictions first
+        query = {"evaluated": {"$ne": True}}
+        predictions = await self.predictions_repo.find_many(query, sort=[("timestamp", 1)], limit=limit)
+        
+        if not predictions:
+            return {"status": "no_unevaluated_predictions"}
+            
+        evaluated_count = 0
+        correct_count = 0
+        
+        for pred in predictions:
+            symbol = pred.get("symbol")
+            timeframe = pred.get("timeframe")
+            pred_time = pred.get("timestamp")
+            
+            if not symbol or not timeframe or not pred_time:
+                continue
+                
+            # Fetch subsequent candles to check outcome
+            candles = await self.market_data_repo.get_candles(
+                symbol, timeframe, start=pred_time, limit=horizon + 5
+            )
+            
+            if not candles or len(candles) <= horizon:
+                continue
+                
+            candles = sorted(candles, key=lambda x: x.get("timestamp", ""))
+            
+            entry_price = float(candles[0].get("close", 0) or 0)
+            exit_price = float(candles[horizon].get("close", 0) or 0)
+            
+            if entry_price <= 0 or exit_price <= 0:
+                continue
+                
+            percent_return = (exit_price - entry_price) / entry_price
+            prediction_label = pred.get("prediction")
+            is_correct = False
+            
+            if prediction_label == "bullish" and percent_return > 0:
+                is_correct = True
+            elif prediction_label == "bearish" and percent_return < 0:
+                is_correct = True
+            elif prediction_label == "neutral" and abs(percent_return) < 0.001:
+                is_correct = True
+                
+            update_data = {
+                "evaluated": True,
+                "actual_return_pct": round(percent_return * 100, 4),
+                "is_correct": is_correct,
+                "evaluated_at": datetime.now(timezone.utc)
+            }
+            
+            if hasattr(self.predictions_repo, "update_one"):
+                await self.predictions_repo.update_one({"_id": pred["_id"]}, {"$set": update_data})
+                evaluated_count += 1
+                if is_correct:
+                    correct_count += 1
+                
+        return {
+            "status": "completed",
+            "evaluated": evaluated_count,
+            "correct": correct_count,
+            "accuracy": round(correct_count / evaluated_count, 4) if evaluated_count > 0 else 0.0
+        }

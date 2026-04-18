@@ -6,12 +6,12 @@ Handles subscriptions, broadcast updates, and connection management
 
 import asyncio
 import json
-import logging
+import structlog
 from typing import Dict, Set, Optional
 from dataclasses import dataclass
 from fastapi import WebSocket
 
-logger = logging.getLogger(__name__)
+logger = structlog.get_logger(__name__)
 
 @dataclass
 class MarketSubscription:
@@ -88,7 +88,7 @@ class WebSocketManager:
         for ws in self.active_connections[key]:
             try:
                 await ws.send_text(message)
-            except Exception as e:
+            except (Exception, ValueError, TypeError, KeyError) as e:
                 logger.error(f"[WS] Failed to send to client: {e}")
                 disconnected.add(ws)
                 
@@ -100,7 +100,7 @@ class WebSocketManager:
         """Send heartbeat to keep connection alive"""
         try:
             await websocket.send_json({'type': 'heartbeat'})
-        except Exception as e:
+        except (Exception, ValueError, TypeError, KeyError) as e:
             logger.error(f"[WS] Heartbeat failed: {e}")
             
     async def send_error(self, websocket: WebSocket, error_msg: str):
@@ -110,7 +110,7 @@ class WebSocketManager:
                 'type': 'error',
                 'message': error_msg
             })
-        except Exception as e:
+        except (Exception, ValueError, TypeError, KeyError) as e:
             logger.error(f"[WS] Error send failed: {e}")
 
 

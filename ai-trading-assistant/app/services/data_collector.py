@@ -3,7 +3,7 @@ Data Collector Service
 Fetches market (OHLCV), on-chain (Hedera Mirror Node), and sentiment data
 from real external sources and persists them via repositories.
 """
-import logging
+import structlog
 from datetime import datetime, timezone
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
@@ -15,8 +15,9 @@ from app.services.data_sources.market_client import MarketClient
 from app.services.data_sources.hedera_client import HederaClient
 from app.services.data_sources.fear_greed_client import FearGreedClient
 from app.services.data_sources.news_client import NewsClient
+from app.utils.circuit_breaker import global_circuit_breaker
 
-logger = logging.getLogger(__name__)
+logger = structlog.get_logger(__name__)
 
 
 class DataCollectorService:
@@ -38,12 +39,17 @@ class DataCollectorService:
             api_secret=settings.binance_api_secret,
         )
         try:
+            global_circuit_breaker.check("binance")
             candles = await market_client.fetch_ohlcv(symbol, timeframe, limit)
 
             inserted = 0
             for candle in candles:
                 await self.market_repo.upsert_candle(candle)
                 inserted += 1
+            global_circuit_breaker.record_success("binance")
+        except (Exception, ValueError, TypeError, KeyError) as exc:
+            global_circuit_breaker.record_failure("binance")
+            raise exc
         finally:
             await market_client.close()
 
@@ -60,12 +66,17 @@ class DataCollectorService:
         """Fetch on-chain metrics from Hedera Mirror Node and upsert."""
         hedera_client = HederaClient()
         try:
+            global_circuit_breaker.check("hedera_mirror")
             metrics = await hedera_client.fetch_all_metrics()
 
             inserted = 0
             for metric in metrics:
                 await self.onchain_repo.upsert_metric(metric)
                 inserted += 1
+            global_circuit_breaker.record_success("hedera_mirror")
+        except (Exception, ValueError, TypeError, KeyError) as exc:
+            global_circuit_breaker.record_failure("hedera_mirror")
+            raise exc
         finally:
             await hedera_client.close()
 
@@ -81,10 +92,12 @@ class DataCollectorService:
         """Fetch the crypto Fear & Greed Index and store as sentiment."""
         fear_greed_client = FearGreedClient()
         try:
+            global_circuit_breaker.check("fear_greed")
             entry = await fear_greed_client.fetch_current()
 
             if entry:
                 await self.sentiment_repo.upsert_sentiment(entry)
+                global_circuit_breaker.record_success("fear_greed")
                 return {
                     "status": "collected",
                     "source": "fear_greed_index",
@@ -92,7 +105,11 @@ class DataCollectorService:
                     "classification": entry["keywords"][0] if entry["keywords"] else "unknown",
                 }
 
+            global_circuit_breaker.record_success("fear_greed")
             return {"status": "no_data", "source": "fear_greed_index"}
+        except (Exception, ValueError, TypeError, KeyError) as exc:
+            global_circuit_breaker.record_failure("fear_greed")
+            raise exc
         finally:
             await fear_greed_client.close()
 
@@ -101,10 +118,12 @@ class DataCollectorService:
         """Fetch news sentiment from CryptoPanic and store."""
         news_client = NewsClient()
         try:
+            global_circuit_breaker.check("cryptopanic")
             entry = await news_client.fetch_news_sentiment(symbol)
 
             if entry:
                 await self.sentiment_repo.upsert_sentiment(entry)
+                global_circuit_breaker.record_success("cryptopanic")
                 return {
                     "status": "collected",
                     "source": "cryptopanic",
@@ -112,45 +131,39 @@ class DataCollectorService:
                     "articles": entry["volume"],
                 }
 
+            global_circuit_breaker.record_success("cryptopanic")
             return {"status": "skipped", "source": "cryptopanic", "reason": "no API key or no data"}
+        except (Exception, ValueError, TypeError, KeyError) as exc:
+            global_circuit_breaker.record_failure("cryptopanic")
+            raise exc
         finally:
             await news_client.close()
 
     # ── Full Collection Job ──────────────────────────────────
     async def collect_all(self, symbol: str = "HBAR/USDT") -> dict:
-        """Run all collectors for a given symbol."""
+        """Run all collectors for a given symbol in parallel."""
+        import asyncio
         base_symbol = symbol.split("/")[0]  # e.g. "HBAR"
 
         results = {}
         errors = []
 
-        # Market data
-        try:
-            results["market"] = await self.collect_market_data(symbol)
-        except Exception as exc:
-            logger.error("Market collection failed: %s", exc)
-            errors.append({"source": "market", "error": str(exc)})
+        gathered_results = await asyncio.gather(
+            self.collect_market_data(symbol),
+            self.collect_onchain_metrics(base_symbol),
+            self.collect_fear_greed(base_symbol),
+            self.collect_news_sentiment(base_symbol),
+            return_exceptions=True,
+        )
 
-        # On-chain metrics
-        try:
-            results["onchain"] = await self.collect_onchain_metrics(base_symbol)
-        except Exception as exc:
-            logger.error("On-chain collection failed: %s", exc)
-            errors.append({"source": "onchain", "error": str(exc)})
-
-        # Fear & Greed
-        try:
-            results["fear_greed"] = await self.collect_fear_greed(base_symbol)
-        except Exception as exc:
-            logger.error("Fear & Greed collection failed: %s", exc)
-            errors.append({"source": "fear_greed", "error": str(exc)})
-
-        # News sentiment
-        try:
-            results["news"] = await self.collect_news_sentiment(base_symbol)
-        except Exception as exc:
-            logger.error("News sentiment collection failed: %s", exc)
-            errors.append({"source": "news", "error": str(exc)})
+        sources = ["market", "onchain", "fear_greed", "news"]
+        
+        for source, res in zip(sources, gathered_results):
+            if isinstance(res, Exception):
+                logger.error("%s collection failed: %s", source.capitalize(), res)
+                errors.append({"source": source, "error": str(res)})
+            else:
+                results[source] = res
 
         if errors:
             results["errors"] = errors

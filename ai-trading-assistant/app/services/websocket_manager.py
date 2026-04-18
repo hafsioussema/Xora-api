@@ -2,7 +2,7 @@
 WebSocket Manager - Handles Binance WebSocket connections for real-time data.
 Phase 3: Real-time streaming with < 100ms latency.
 """
-import logging
+import structlog
 import asyncio
 import json
 from typing import Dict, Callable, Optional, Set
@@ -11,7 +11,7 @@ import ccxt.pro as ccxt_pro
 
 from app.config import settings
 
-logger = logging.getLogger(__name__)
+logger = structlog.get_logger(__name__)
 
 
 class BinanceWebSocketManager:
@@ -52,16 +52,16 @@ class BinanceWebSocketManager:
             if api_key and api_secret:
                 exchange_config['apiKey'] = api_key
                 exchange_config['secret'] = api_secret
-                logger.info("🔑 Binance credentials configured")
+                logger.info(" Binance credentials configured")
             else:
-                logger.warning("⚠️  No Binance API credentials – using public endpoints only")
+                logger.warning("  No Binance API credentials – using public endpoints only")
 
             self.exchange = ccxt_pro.binance(exchange_config)
-            logger.info("✅ Binance WebSocket initialized via ccxt.pro")
+            logger.info(" Binance WebSocket initialized via ccxt.pro")
             return True
 
-        except Exception as exc:
-            logger.error(f"❌ Failed to initialize WebSocket: {exc}")
+        except (Exception, ValueError, TypeError, KeyError) as exc:
+            logger.error(f" Failed to initialize WebSocket: {exc}")
             return False
 
     async def watch_price(self, symbol: str) -> Optional[dict]:
@@ -81,7 +81,7 @@ class BinanceWebSocketManager:
         }
         """
         if not self.exchange:
-            logger.warning(f"⚠️  WebSocket not initialized for {symbol}")
+            logger.warning(f"  WebSocket not initialized for {symbol}")
             return None
         
         try:
@@ -111,15 +111,15 @@ class BinanceWebSocketManager:
                             await listener(price_data)
                         else:
                             listener(price_data)
-                    except Exception as e:
-                        logger.error(f"❌ Listener error for {symbol}: {e}")
+                    except (Exception, ValueError, TypeError, KeyError) as e:
+                        logger.error(f" Listener error for {symbol}: {e}")
             
             return price_data
         
         except asyncio.CancelledError:
             raise
-        except Exception as exc:
-            logger.error(f"❌ Failed to watch {symbol}: {exc}")
+        except (Exception, ValueError, TypeError, KeyError) as exc:
+            logger.error(f" Failed to watch {symbol}: {exc}")
             raise  # Let stream_loop handle backoff
 
     async def start_streaming(self, symbol: str, callback: Callable = None) -> asyncio.Task:
@@ -132,7 +132,7 @@ class BinanceWebSocketManager:
             callback: Async function to call with price updates
         """
         if not self.exchange:
-            logger.error(f"❌ WebSocket not initialized")
+            logger.error(f" WebSocket not initialized")
             return None
         
         # Register listener if provided
@@ -141,7 +141,7 @@ class BinanceWebSocketManager:
         
         # Check if already streaming
         if symbol in self.watchers:
-            logger.info(f"ℹ️  Already streaming {symbol}")
+            logger.info(f"  Already streaming {symbol}")
             return self.watchers[symbol]
         
         # Start streaming task
@@ -151,7 +151,7 @@ class BinanceWebSocketManager:
             
             while True:
                 try:
-                    logger.info(f"🔄 Starting stream for {symbol} (attempt {attempt})")
+                    logger.info(f" Starting stream for {symbol} (attempt {attempt})")
                     
                     while True:
                         # Will yield control until the socket pushes a new tick
@@ -159,24 +159,24 @@ class BinanceWebSocketManager:
                         attempt = 0  # Reset on each successful tick
                 
                 except asyncio.CancelledError:
-                    logger.info(f"🛑 Stream cancelled for {symbol}")
+                    logger.info(f" Stream cancelled for {symbol}")
                     break
                 
-                except Exception as exc:
+                except (Exception, ValueError, TypeError, KeyError) as exc:
                     attempt += 1
                     if attempt > self.max_reconnect_attempts:
-                        logger.error(f"❌ Max reconnection attempts reached for {symbol} – giving up")
+                        logger.error(f" Max reconnection attempts reached for {symbol} – giving up")
                         # Remove from watchers so it can be restarted later
                         self.watchers.pop(symbol, None)
                         break
                     
                     delay = min(self.reconnect_delay * (2 ** attempt), 120)  # Exponential backoff, max 2 min
-                    logger.warning(f"⚠️  Stream error for {symbol} (attempt {attempt}/{self.max_reconnect_attempts}), retrying in {delay}s: {exc}")
+                    logger.warning(f"  Stream error for {symbol} (attempt {attempt}/{self.max_reconnect_attempts}), retrying in {delay}s: {exc}")
                     await asyncio.sleep(delay)
         
         task = asyncio.create_task(stream_loop())
         self.watchers[symbol] = task
-        logger.info(f"✅ Streaming started for {symbol}")
+        logger.info(f" Streaming started for {symbol}")
         return task
 
     def register_listener(self, symbol: str, callback: Callable) -> int:
@@ -185,7 +185,7 @@ class BinanceWebSocketManager:
             self.listeners[symbol] = set()
         self.listeners[symbol].add(callback)
         count = len(self.listeners[symbol])
-        logger.info("✅ Listener registered for %s (listeners=%d)", symbol, count)
+        logger.info(" Listener registered for %s (listeners=%d)", symbol, count)
         return count
 
     def unregister_listener(self, symbol: str, callback: Callable) -> int:
@@ -197,7 +197,7 @@ class BinanceWebSocketManager:
         remaining = len(listeners)
         if remaining == 0:
             self.listeners.pop(symbol, None)
-        logger.info("🔌 Listener removed for %s (listeners=%d)", symbol, remaining)
+        logger.info(" Listener removed for %s (listeners=%d)", symbol, remaining)
         return remaining
 
     async def stop_streaming(self, symbol: str) -> bool:
@@ -212,7 +212,7 @@ class BinanceWebSocketManager:
             
             del self.watchers[symbol]
             self.listeners.pop(symbol, None)
-            logger.info(f"🛑 Streaming stopped for {symbol}")
+            logger.info(f" Streaming stopped for {symbol}")
             return True
         
         return False
@@ -222,7 +222,7 @@ class BinanceWebSocketManager:
         symbols = list(self.watchers.keys())
         for symbol in symbols:
             await self.stop_streaming(symbol)
-        logger.info(f"🛑 All streams stopped ({len(symbols)} symbols)")
+        logger.info(f" All streams stopped ({len(symbols)} symbols)")
 
     def get_latest_price(self, symbol: str) -> Optional[dict]:
         """Get most recent price for a symbol."""
@@ -237,7 +237,7 @@ class BinanceWebSocketManager:
         await self.stop_all_streams()
         if self.exchange:
             await self.exchange.close()
-        logger.info("✅ WebSocket manager closed")
+        logger.info(" WebSocket manager closed")
 
 
 # Global singleton instance

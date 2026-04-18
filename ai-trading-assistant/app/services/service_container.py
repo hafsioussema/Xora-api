@@ -9,6 +9,9 @@ from typing import Optional
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
 from app.services.chat_agent import ChatAgentService
+from app.services.decision_engine import DecisionEngineService
+from app.services.orchestrators import PredictionOrchestrator, RiskOrchestrator, ExplanationOrchestrator
+from app.services.data_collector import DataCollectorService
 
 
 class ServiceContainer:
@@ -17,6 +20,11 @@ class ServiceContainer:
         self._initialized = False
         self._db: Optional[AsyncIOMotorDatabase] = None
         self._agent_service: Optional[ChatAgentService] = None
+        self._decision_engine: Optional[DecisionEngineService] = None
+        self._pred_orch: Optional[PredictionOrchestrator] = None
+        self._risk_orch: Optional[RiskOrchestrator] = None
+        self._expl_orch: Optional[ExplanationOrchestrator] = None
+        self._data_collector: Optional[DataCollectorService] = None
 
     async def initialize(self, db: AsyncIOMotorDatabase) -> None:
         if self._initialized and self._agent_service is not None:
@@ -26,12 +34,42 @@ class ServiceContainer:
                 return
             self._db = db
             self._agent_service = ChatAgentService(db)
+            self._decision_engine = DecisionEngineService(db)
+            self._pred_orch = PredictionOrchestrator(db)
+            self._risk_orch = RiskOrchestrator(db)
+            self._expl_orch = ExplanationOrchestrator(db)
+            self._data_collector = DataCollectorService(db)
             self._initialized = True
 
     def get_agent_service(self) -> ChatAgentService:
         if not self._initialized or self._agent_service is None:
             raise RuntimeError("ServiceContainer not initialized")
         return self._agent_service
+
+    def get_decision_engine(self) -> DecisionEngineService:
+        if not self._initialized or self._decision_engine is None:
+            raise RuntimeError("ServiceContainer not initialized")
+        return self._decision_engine
+
+    def get_prediction_orchestrator(self) -> PredictionOrchestrator:
+        if not self._initialized or self._pred_orch is None:
+            raise RuntimeError("ServiceContainer not initialized")
+        return self._pred_orch
+
+    def get_risk_orchestrator(self) -> RiskOrchestrator:
+        if not self._initialized or self._risk_orch is None:
+            raise RuntimeError("ServiceContainer not initialized")
+        return self._risk_orch
+
+    def get_explanation_orchestrator(self) -> ExplanationOrchestrator:
+        if not self._initialized or self._expl_orch is None:
+            raise RuntimeError("ServiceContainer not initialized")
+        return self._expl_orch
+
+    def get_data_collector(self) -> DataCollectorService:
+        if not self._initialized or self._data_collector is None:
+            raise RuntimeError("ServiceContainer not initialized")
+        return self._data_collector
 
     async def close_all(self) -> None:
         async with self._lock:
@@ -41,6 +79,11 @@ class ServiceContainer:
                 except Exception:
                     pass
             self._agent_service = None
+            self._decision_engine = None
+            self._pred_orch = None
+            self._risk_orch = None
+            self._expl_orch = None
+            self._data_collector = None
             self._db = None
             self._initialized = False
 

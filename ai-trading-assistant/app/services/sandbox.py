@@ -1,4 +1,4 @@
-import logging
+import structlog
 import asyncio
 from datetime import datetime, timezone
 from typing import Dict, Any, List
@@ -8,7 +8,7 @@ from bson import ObjectId
 
 from app.repositories.market_data_repo import MarketDataRepository
 
-logger = logging.getLogger(__name__)
+logger = structlog.get_logger(__name__)
 
 INITIAL_BALANCE = 10000.0  # $10k USDT
 DEFAULT_FEE_BPS = 10.0
@@ -39,7 +39,7 @@ class SandboxService:
                     "updated_at": datetime.now(timezone.utc)
                 }
                 await self.collection.insert_one(portfolio)
-                logger.info(f"🆕 Created sandbox portfolio for {user_id} with ${INITIAL_BALANCE}")
+                logger.info(f" Created sandbox portfolio for {user_id} with ${INITIAL_BALANCE}")
 
             # Calculate current value
             total_value = portfolio["usdt_balance"]
@@ -75,7 +75,7 @@ class SandboxService:
                 "trades": portfolio.get("trades", [])[-10:],  # Last 10 trades
                 "orders": portfolio.get("orders", [])[-10:],  # Last 10 orders with state transitions
             }
-        except Exception as e:
+        except (Exception, ValueError, TypeError, KeyError) as e:
             logger.error(f"Error fetching portfolio: {e}")
             raise
 
@@ -603,12 +603,15 @@ class SandboxService:
         )
         update["$push"]["orders"] = order
 
-        await self.collection.update_one({"user_id": user_id}, update)
-        if signal_id and trade_id:
-            await self.db["strategy_signals"].update_one(
-                {"signal_id": signal_id, "user_id": user_id},
-                {"$set": {"trade_id": trade_id}},
-            )
+        async with await self.db.client.start_session() as session:
+            async with session.start_transaction():
+                await self.collection.update_one({"user_id": user_id}, update, session=session)
+                if signal_id and trade_id:
+                    await self.db["strategy_signals"].update_one(
+                        {"signal_id": signal_id, "user_id": user_id},
+                        {"$set": {"trade_id": trade_id}},
+                        session=session,
+                    )
         
         return {
             "status": "success",

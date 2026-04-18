@@ -3,10 +3,11 @@ Backtesting Service
 Walk-forward backtesting engine that loads historical data,
 simulates prediction-based trading, and produces structured reports.
 """
-import logging
+import structlog
 import uuid
 import itertools
 from datetime import datetime, timezone
+from typing import Any
 
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
@@ -35,13 +36,13 @@ from app.services.indicators import (
 )
 from app.services.indicator_predictor import IndicatorPredictor
 
-logger = logging.getLogger(__name__)
+logger = structlog.get_logger(__name__)
 
 
 class BacktestingService:
     """Walk-forward backtesting with structured performance reports."""
 
-    def __init__(self, db: AsyncIOMotorDatabase):
+    def __init__(self, db):
         self.backtests_repo = BacktestsRepository(db)
         self.features_repo = FeaturesRepository(db)
         self.predictions_repo = PredictionsRepository(db)
@@ -76,7 +77,7 @@ class BacktestingService:
         fallback_used: list[str] = []
 
         logger.info(
-            "📊 Starting backtest %s: %s on %s (%s) [mode=%s]",
+            " Starting backtest %s: %s on %s (%s) [mode=%s]",
             backtest_id, strategy_name, symbol, timeframe,
             "strict" if strict else "assisted",
         )
@@ -105,6 +106,8 @@ class BacktestingService:
             # Load data
             predictions, prices = await self._load_data(
                 symbol, timeframe, start_date, end_date, strict=strict,
+                strategy_name=strategy_name,
+                parameters=params,
                 fallback_used=fallback_used,
             )
 
@@ -144,7 +147,7 @@ class BacktestingService:
                 slippage = dynamic_costs["slippage_bps"] + dynamic_costs["spread_bps"]
                 results_cost_info = dynamic_costs
                 logger.info(
-                    "  💰 Dynamic costs for %s/%s: spread=%.1f bps, slippage=%.1f bps, vol_factor=%.2f",
+                    "   Dynamic costs for %s/%s: spread=%.1f bps, slippage=%.1f bps, vol_factor=%.2f",
                     symbol, timeframe, dynamic_costs["spread_bps"],
                     dynamic_costs["slippage_bps"], vol_factor,
                 )
@@ -169,9 +172,9 @@ class BacktestingService:
                 # Auto-fallback: if walk-forward produced 0 trades, retry with simple mode
                 if results["metrics"].get("total_trades", 0) == 0:
                     if strict:
-                        logger.info("  🔒 Strict mode: walk-forward produced 0 trades, no fallback")
+                        logger.info("   Strict mode: walk-forward produced 0 trades, no fallback")
                     else:
-                        logger.warning("  ⚠️  Walk-forward produced 0 trades, falling back to simple mode")
+                        logger.warning("    Walk-forward produced 0 trades, falling back to simple mode")
                         fallback_used.append("walk_forward_to_simple")
                         results = self._run_simple(
                             predictions, prices,
@@ -200,12 +203,12 @@ class BacktestingService:
             # Final fallback for sparse/neutral ML outputs: rebuild indicator predictions and rerun
             if results["metrics"].get("total_trades", 0) == 0 and strategy_name == "ml_prediction":
                 if strict:
-                    logger.info("  🔒 Strict mode: 0 trades with ML predictions, no indicator fallback")
+                    logger.info("   Strict mode: 0 trades with ML predictions, no indicator fallback")
                 else:
                     indicator_preds = self._build_indicator_predictions(prices, symbol, timeframe)
                     if len(indicator_preds) >= 10:
                         logger.warning(
-                            "  ⚠️  0 trades with ML predictions; retrying with indicator-derived predictions (%d)",
+                            "    0 trades with ML predictions; retrying with indicator-derived predictions (%d)",
                             len(indicator_preds),
                         )
                         fallback_used.append("indicator_prediction_fallback")
@@ -227,7 +230,7 @@ class BacktestingService:
             validation_warnings = validate_backtest_metrics(results["metrics"])
             if validation_warnings:
                 results["metrics"]["validation_warnings"] = validation_warnings
-                logger.warning("  ⚠️  Backtest validation warnings: %s", ", ".join(validation_warnings))
+                logger.warning("    Backtest validation warnings: %s", ", ".join(validation_warnings))
 
             # Add cost info + reliability placeholder to results
             if results_cost_info:
@@ -249,7 +252,7 @@ class BacktestingService:
 
             doc.update(update)
             logger.info(
-                "  ✅ Backtest %s completed — %d trades, Sharpe=%.2f, WinRate=%.1f%%",
+                "   Backtest %s completed — %d trades, Sharpe=%.2f, WinRate=%.1f%%",
                 backtest_id,
                 results["metrics"].get("total_trades", 0),
                 results["metrics"].get("sharpe_ratio", 0),
@@ -258,8 +261,8 @@ class BacktestingService:
             doc.pop("_id", None)
             return doc
 
-        except Exception as exc:
-            logger.error("  ❌ Backtest %s failed: %s", backtest_id, exc, exc_info=True)
+        except (Exception, ValueError, TypeError, KeyError) as exc:
+            logger.error("   Backtest %s failed: %s", backtest_id, exc, exc_info=True)
             await self._mark_failed(backtest_id, user_id, str(exc))
             doc["status"] = "failed"
             doc["error_message"] = str(exc)
@@ -279,7 +282,7 @@ class BacktestingService:
         walk_forward: bool = True,
     ) -> dict:
         """Run grid-search optimization for multiple parameter combinations."""
-        logger.info(f"🔎 Starting Grid Search Optimization for {symbol} on {timeframe}")
+        logger.info(f" Starting Grid Search Optimization for {symbol} on {timeframe}")
         
         # Load data once
         predictions, prices = await self._load_data(symbol, timeframe, start_date, end_date)
@@ -354,7 +357,7 @@ class BacktestingService:
         )
 
         if not splits:
-            logger.warning("  ⚠️  Not enough data for walk-forward, falling back to simple")
+            logger.warning("    Not enough data for walk-forward, falling back to simple")
             return self._run_simple(
                 predictions, prices,
                 stop_loss_pct, take_profit_pct, min_confidence, initial_capital,
@@ -480,9 +483,12 @@ class BacktestingService:
         start_date: datetime | None,
         end_date: datetime | None,
         strict: bool = False,
+        strategy_name: str = "ml_prediction",
+        parameters: dict | None = None,
         fallback_used: list[str] | None = None,
     ) -> tuple[list[dict], list[dict]]:
         """Load historical predictions and prices, sorted chronologically."""
+        params = parameters or {}
         if fallback_used is None:
             fallback_used = []
         # Load price data
@@ -494,12 +500,12 @@ class BacktestingService:
         if len(prices) < 50:
             if strict:
                 logger.info(
-                    "  🔒 Strict mode: only %d candles in DB for %s/%s — no auto-fetch",
+                    "   Strict mode: only %d candles in DB for %s/%s — no auto-fetch",
                     len(prices), symbol, timeframe,
                 )
             else:
                 logger.info(
-                    "  📡 Only %d candles in DB for %s/%s — auto-fetching 500 from Binance...",
+                    "   Only %d candles in DB for %s/%s — auto-fetching 500 from Binance...",
                     len(prices), symbol, timeframe,
                 )
                 try:
@@ -509,7 +515,7 @@ class BacktestingService:
                         symbol=symbol, timeframe=timeframe, limit=1000
                     )
                     logger.info(
-                        "  ✅ Fetched %d candles from Binance",
+                        "   Fetched %d candles from Binance",
                         result.get("candles_upserted", 0),
                     )
                     fallback_used.append("auto_fetch_binance")
@@ -517,18 +523,23 @@ class BacktestingService:
                     prices = await self.market_repo.get_candles(
                         symbol, timeframe, limit=5000
                     )
-                except Exception as exc:
-                    logger.warning("  ⚠️ Auto-fetch from Binance failed: %s", exc)
+                except (Exception, ValueError, TypeError, KeyError) as exc:
+                    logger.warning("   Auto-fetch from Binance failed: %s", exc)
 
         prices = list(reversed(prices))  # oldest first
         prices = sorted(prices, key=lambda p: p.get("timestamp") or datetime.min.replace(tzinfo=timezone.utc))
 
-        # Load predictions
-        preds = await self.predictions_repo.get_predictions(
-            symbol, timeframe, limit=5000
-        )
-        preds = list(reversed(preds))  # oldest first
-        preds = sorted(preds, key=lambda p: p.get("timestamp") or datetime.min.replace(tzinfo=timezone.utc))
+        # Load/generate predictions
+        if strategy_name == "nl_strategy":
+            nl_cfg = params.get("nl_strategy") if isinstance(params.get("nl_strategy"), dict) else {}
+            preds = self._build_nl_strategy_predictions(prices=prices, symbol=symbol, timeframe=timeframe, strategy_cfg=nl_cfg)
+            fallback_used.append("nl_strategy_prediction_builder")
+        else:
+            preds = await self.predictions_repo.get_predictions(
+                symbol, timeframe, limit=5000
+            )
+            preds = list(reversed(preds))  # oldest first
+            preds = sorted(preds, key=lambda p: p.get("timestamp") or datetime.min.replace(tzinfo=timezone.utc))
 
         # Time-filter if dates are provided
         if start_date:
@@ -542,22 +553,188 @@ class BacktestingService:
         if len(preds) < 10 and prices:
             if strict:
                 logger.info(
-                    "  🔒 Strict mode: only %d predictions available, no indicator fallback",
+                    "   Strict mode: only %d predictions available, no indicator fallback",
                     len(preds),
                 )
             else:
                 logger.info(
-                    "  ℹ️  Using indicator fallback for backtest (predictions=%d, prices=%d)",
+                    "    Using indicator fallback for backtest (predictions=%d, prices=%d)",
                     len(preds), len(prices),
                 )
                 fallback_used.append("indicator_prediction_in_load_data")
                 preds = self._build_indicator_predictions(prices, symbol, timeframe)
 
         logger.info(
-            "  📋 Loaded %d predictions, %d price bars for %s",
+            "   Loaded %d predictions, %d price bars for %s",
             len(preds), len(prices), symbol,
         )
         return preds, prices
+
+    def _build_nl_strategy_predictions(
+        self,
+        prices: list[dict],
+        symbol: str,
+        timeframe: str,
+        strategy_cfg: dict,
+    ) -> list[dict]:
+        """Create synthetic predictions from parsed NL strategy conditions."""
+        conditions = strategy_cfg.get("entry_conditions") if isinstance(strategy_cfg, dict) else []
+        if not isinstance(conditions, list) or not conditions:
+            return []
+
+        entry_logic = str(strategy_cfg.get("entry_logic") or "all").lower()
+        if entry_logic not in {"all", "any"}:
+            entry_logic = "all"
+
+        predictions: list[dict] = []
+        closes: list[float] = []
+        volumes: list[float] = []
+        ema_state: dict[int, float] = {}
+        prev_values: dict[tuple[str, int | None], float] = {}
+
+        for bar in prices:
+            close = bar.get("close")
+            volume = bar.get("volume", 0)
+            ts = bar.get("timestamp")
+            if close is None or ts is None:
+                continue
+
+            close_f = float(close)
+            closes.append(close_f)
+            volumes.append(float(volume or 0.0))
+
+            if len(closes) < 35:
+                continue
+
+            rsi = compute_rsi(closes)
+            macd = compute_macd(closes)
+            bollinger = compute_bollinger(closes)
+            vol_features = compute_volume_features(volumes) if len(volumes) >= 20 else {}
+
+            condition_hits: list[bool] = []
+            bullish_score = 0.0
+            bearish_score = 0.0
+            reasons: list[str] = []
+
+            for cond in conditions:
+                if not isinstance(cond, dict):
+                    continue
+                indicator = str(cond.get("indicator") or "").lower()
+                operator = str(cond.get("operator") or "").lower()
+                value = cond.get("value")
+                period_raw = cond.get("period")
+                period = int(period_raw) if isinstance(period_raw, (int, float)) else None
+
+                current_value: float | None = None
+                prev_value: float | None = None
+
+                if indicator == "rsi":
+                    current_value = float(rsi) if rsi is not None else None
+                elif indicator == "macd_histogram":
+                    hist = macd.get("macd_histogram") if isinstance(macd, dict) else None
+                    current_value = float(hist) if isinstance(hist, (int, float)) else None
+                elif indicator == "macd_line":
+                    line = macd.get("macd_line") if isinstance(macd, dict) else None
+                    current_value = float(line) if isinstance(line, (int, float)) else None
+                elif indicator == "price":
+                    current_value = close_f
+                elif indicator == "sma":
+                    p = max(2, period or 20)
+                    if len(closes) >= p:
+                        current_value = sum(closes[-p:]) / p
+                elif indicator == "ema":
+                    p = max(2, period or 20)
+                    alpha = 2.0 / (p + 1.0)
+                    prev_ema = ema_state.get(p, closes[-2] if len(closes) >= 2 else close_f)
+                    ema_now = alpha * close_f + (1.0 - alpha) * prev_ema
+                    ema_state[p] = ema_now
+                    current_value = ema_now
+                elif indicator == "bollinger_percent_b":
+                    pb = bollinger.get("bb_percent_b") if isinstance(bollinger, dict) else None
+                    current_value = float(pb) if isinstance(pb, (int, float)) else None
+                elif indicator == "volume_ratio":
+                    vr = vol_features.get("volume_ratio") if isinstance(vol_features, dict) else None
+                    current_value = float(vr) if isinstance(vr, (int, float)) else None
+
+                key = (indicator, period)
+                prev_value = prev_values.get(key)
+                if current_value is not None:
+                    prev_values[key] = current_value
+
+                hit = self._evaluate_condition(operator, current_value, prev_value, value)
+                condition_hits.append(hit)
+
+                if hit:
+                    reasons.append(f"{indicator} {operator} {value}")
+                    if operator in {"lt", "lte", "crosses_above"}:
+                        bullish_score += 1.0
+                    elif operator in {"gt", "gte", "crosses_below"}:
+                        bearish_score += 1.0
+
+            if not condition_hits:
+                continue
+
+            if entry_logic == "all":
+                triggered = all(condition_hits)
+            else:
+                triggered = any(condition_hits)
+
+            if triggered:
+                prediction = "bullish" if bullish_score >= bearish_score else "bearish"
+            else:
+                prediction = "neutral"
+
+            confidence_base = sum(1 for hit in condition_hits if hit) / max(1, len(condition_hits))
+            confidence = round(min(0.95, 0.45 + confidence_base * 0.5), 4)
+
+            predictions.append(
+                {
+                    "timestamp": ts,
+                    "symbol": symbol,
+                    "timeframe": timeframe,
+                    "prediction": prediction,
+                    "confidence": confidence,
+                    "model_type": "nl_strategy_backtest",
+                    "reasons": reasons,
+                    "nl_strategy": {
+                        "entry_logic": entry_logic,
+                        "matched_conditions": sum(1 for hit in condition_hits if hit),
+                        "total_conditions": len(condition_hits),
+                    },
+                }
+            )
+
+        return predictions
+
+    def _evaluate_condition(
+        self,
+        operator: str,
+        current: float | None,
+        previous: float | None,
+        value: Any,
+    ) -> bool:
+        if current is None:
+            return False
+
+        threshold: float | None = None
+        try:
+            threshold = float(value) if value is not None else None
+        except Exception:
+            threshold = None
+
+        if operator == "lt":
+            return threshold is not None and current < threshold
+        if operator == "lte":
+            return threshold is not None and current <= threshold
+        if operator == "gt":
+            return threshold is not None and current > threshold
+        if operator == "gte":
+            return threshold is not None and current >= threshold
+        if operator == "crosses_above":
+            return threshold is not None and previous is not None and previous <= threshold and current > threshold
+        if operator == "crosses_below":
+            return threshold is not None and previous is not None and previous >= threshold and current < threshold
+        return False
 
     def _build_indicator_predictions(
         self,

@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
-import logging
+import structlog
 from datetime import datetime, timezone
 from typing import Any
 
@@ -17,7 +17,7 @@ from motor.motor_asyncio import AsyncIOMotorDatabase
 
 from app.config import settings
 
-logger = logging.getLogger(__name__)
+logger = structlog.get_logger(__name__)
 
 _DEFI_TOKENS = {"AAVE", "UNI", "SUSHI", "CRV", "MKR", "COMP", "LDO"}
 _L2_TOKENS = {"ARB", "OP", "MATIC", "STRK", "IMX"}

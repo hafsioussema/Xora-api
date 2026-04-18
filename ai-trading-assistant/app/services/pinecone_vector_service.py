@@ -78,7 +78,7 @@ class PineconeVectorService:
             logger.info("pinecone_index_ready", index=self.index_name)
             return True
             
-        except Exception as e:
+        except (Exception, ValueError, TypeError, KeyError) as e:
             logger.error("pinecone_index_initialization_failed", error=str(e))
             return False
 
@@ -115,7 +115,7 @@ class PineconeVectorService:
             logger.info("pinecone_upsert", count=upserted_count, index=self.index_name)
             return upserted_count
             
-        except Exception as e:
+        except (Exception, ValueError, TypeError, KeyError) as e:
             logger.error("pinecone_upsert_failed", error=str(e), count=len(vectors))
             return 0
 
@@ -166,7 +166,7 @@ class PineconeVectorService:
             logger.info("pinecone_query", top_k=top_k, returned=len(normalized), index=self.index_name)
             return normalized
             
-        except Exception as e:
+        except (Exception, ValueError, TypeError, KeyError) as e:
             logger.error("pinecone_query_failed", error=str(e), top_k=top_k)
             return []
 
@@ -196,7 +196,7 @@ class PineconeVectorService:
             logger.info("pinecone_delete", count=deleted_count, index=self.index_name)
             return deleted_count
             
-        except Exception as e:
+        except (Exception, ValueError, TypeError, KeyError) as e:
             logger.error("pinecone_delete_failed", error=str(e), count=len(ids))
             return 0
 
@@ -208,7 +208,7 @@ class PineconeVectorService:
         try:
             stats = await asyncio.to_thread(self.index.describe_index_stats)
             return stats
-        except Exception as e:
+        except (Exception, ValueError, TypeError, KeyError) as e:
             logger.error("pinecone_describe_index_stats_failed", error=str(e))
             return None
 

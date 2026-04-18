@@ -124,7 +124,7 @@ async def _validate_token_http(token: str) -> str:
 
             try:
                 payload = response.json()
-            except Exception as exc:
+            except (Exception, ValueError, TypeError, KeyError) as exc:
                 raise HTTPException(status_code=401, detail="Invalid auth payload") from exc
 
             user_id = _extract_user_id(payload)

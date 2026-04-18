@@ -2,7 +2,7 @@
 FastAPI application factory.
 Wires up lifecycle hooks, middleware, exception handlers, and routers.
 """
-import logging
+import structlog
 import asyncio
 from contextlib import asynccontextmanager
 
@@ -44,7 +44,7 @@ from app.routers import (
 )
 
 configure_logging(debug=settings.api_debug)
-logger = logging.getLogger(__name__)
+logger = structlog.get_logger(__name__)
 
 
 @asynccontextmanager
@@ -66,7 +66,7 @@ async def lifespan(application: FastAPI):
                 name="user_session_compound",
             )
             logger.info("chat_sessions compound index ensured on (user_id, session_id)")
-        except Exception as exc:
+        except (Exception, ValueError, TypeError, KeyError) as exc:
             logger.warning("Failed to ensure chat_sessions index: %s", exc)
         try:
             await db.chat_history.create_index(
@@ -84,7 +84,7 @@ async def lifespan(application: FastAPI):
                 name="chat_history_user_session_message_id",
             )
             logger.info("chat_history indexes ensured")
-        except Exception as exc:
+        except (Exception, ValueError, TypeError, KeyError) as exc:
             logger.warning("Failed to ensure chat_history indexes: %s", exc)
         try:
             await db.decision_history.create_index(
@@ -126,7 +126,7 @@ async def lifespan(application: FastAPI):
                     name="decision_history_ttl_created_at",
                 )
             logger.info("decision_history indexes ensured")
-        except Exception as exc:
+        except (Exception, ValueError, TypeError, KeyError) as exc:
             logger.warning("Failed to ensure decision_history indexes: %s", exc)
     if db is not None:
         await service_container.initialize(db)
@@ -139,7 +139,7 @@ async def lifespan(application: FastAPI):
         await vector_store.bootstrap_default_collections()
         application.state.vector_store = vector_store
         logger.info("Vector store initialized")
-    except Exception as exc:
+    except (Exception, ValueError, TypeError, KeyError) as exc:
         application.state.vector_store = None
         logger.warning("Vector store initialization failed: %s", exc)
 
@@ -155,10 +155,14 @@ async def lifespan(application: FastAPI):
                 )
                 summary = await ingestion.ingest_all(limit_per_collection=500)
                 logger.info("Startup RAG ingestion completed", extra=summary)
-            except Exception as exc:
+            except (Exception, ValueError, TypeError, KeyError) as exc:
                 logger.warning("Startup RAG ingestion failed (non-fatal): %s", exc)
         
-        asyncio.create_task(run_rag_ingestion())
+        task = asyncio.create_task(run_rag_ingestion())
+        task.add_done_callback(
+            lambda t: logger.error("RAG task crashed: %s", t.exception()) 
+            if not t.cancelled() and t.exception() else None
+        )
 
     if is_connected():
         start_scheduler()
@@ -176,7 +180,7 @@ async def lifespan(application: FastAPI):
             logger.info("RealTimeOrchestrator initialized")
         else:
             logger.warning("RealTimeOrchestrator skipped: no MongoDB connection")
-    except Exception as exc:
+    except (Exception, ValueError, TypeError, KeyError) as exc:
         logger.error("Error initializing real-time services: %s", exc)
 
     yield
@@ -191,7 +195,7 @@ async def lifespan(application: FastAPI):
         if realtime_orch:
             await realtime_orch.shutdown()
             logger.info("RealTimeOrchestrator shut down")
-    except Exception as exc:
+    except (Exception, ValueError, TypeError, KeyError) as exc:
         logger.error("Error shutting down real-time services: %s", exc)
 
     stop_scheduler()
@@ -252,11 +256,37 @@ app.include_router(strategies.router)
 app.include_router(pinecone_management.router)
 
 
-@app.get("/", tags=["Root"])
+@app.get("/", include_in_schema=False)
 async def root():
     return {
         "service": "AI Trading Assistant",
         "version": "0.1.0",
         "docs": "/docs",
-        "mongodb": "connected" if is_connected() else "disconnected",
     }
+
+@app.get("/health", tags=["System"])
+async def health_check():
+    """Liveness probe for k8s/Docker."""
+    return {"status": "ok", "service": "AI Trading Assistant"}
+
+@app.get("/readyz", tags=["System"])
+async def readiness_probe(request: Request):
+    """Readiness probe checking backing services."""
+    db_ok = is_connected()
+    redis_ok = getattr(request.app.state, "redis", None) is not None
+    vs_ok = getattr(request.app.state, "vector_store", None) is not None
+    
+    is_ready = db_ok
+    status_code = 200 if is_ready else 503
+    
+    return JSONResponse(
+        status_code=status_code,
+        content={
+            "ready": is_ready,
+            "dependencies": {
+                "mongodb": "connected" if db_ok else "disconnected",
+                "redis": "connected" if redis_ok else "disconnected",
+                "vector_store": "initialized" if vs_ok else "unavailable"
+            }
+        }
+    )

@@ -2,12 +2,12 @@
 Optional LLM summarizer using Claude API.
 Generates natural-language explanations from structured prediction data.
 """
-import logging
+import structlog
 import httpx
 
 from app.config import settings
 
-logger = logging.getLogger(__name__)
+logger = structlog.get_logger(__name__)
 
 
 async def generate_llm_summary(
@@ -76,6 +76,6 @@ Write a clear, actionable explanation. Focus on WHY the model made this predicti
             logger.warning("Claude API returned %d", response.status_code)
             return None
 
-    except Exception as exc:
+    except (Exception, ValueError, TypeError, KeyError) as exc:
         logger.warning("LLM summary generation failed: %s", exc)
         return None

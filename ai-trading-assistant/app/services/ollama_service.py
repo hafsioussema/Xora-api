@@ -17,7 +17,7 @@ Usage:
     )
 """
 
-import logging
+import structlog
 import time
 from typing import Any, Optional
 import httpx
@@ -26,7 +26,7 @@ from app.config import settings
 from app.services.cache_service import cache_service
 from app.services.ollama_handler import OllamaHandler
 
-logger = logging.getLogger(__name__)
+logger = structlog.get_logger(__name__)
 
 
 # Timeout configuration (in seconds)
@@ -184,7 +184,7 @@ class ProgressiveTimeoutOllama:
                     import asyncio
                     await asyncio.sleep(backoff)
                     
-            except Exception as e:
+            except (Exception, ValueError, TypeError, KeyError) as e:
                 # Non-timeout error, don't retry
                 logger.error("ollama_non_retryable_error", extra={
                     "error": str(e),
@@ -230,7 +230,7 @@ class ProgressiveTimeoutOllama:
                 model=target_model
             ):
                 yield token
-        except Exception as e:
+        except (Exception, ValueError, TypeError, KeyError) as e:
             logger.error("ollama_stream_error", extra={
                 "error": str(e),
                 "error_type": type(e).__name__
@@ -260,7 +260,7 @@ class ProgressiveTimeoutOllama:
                 "model": self.model,
                 "url": self.ollama_url
             }
-        except Exception as e:
+        except (Exception, ValueError, TypeError, KeyError) as e:
             timing_ms = int((time.perf_counter() - start) * 1000)
             return {
                 "healthy": False,

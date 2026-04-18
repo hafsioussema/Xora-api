@@ -213,6 +213,29 @@ npm run test:watch
 npm run test:cov
 ```
 
+## Hedera Testnet Coin (HTS)
+
+Creer un token fongible de test sur Hedera Testnet:
+
+1. Ajouter dans `.env`:
+```env
+HEDERA_NETWORK=testnet
+HEDERA_OPERATOR_ID=0.0.123456
+HEDERA_OPERATOR_KEY=your-private-key
+HEDERA_TEST_TOKEN_NAME=PromptChain Test Coin
+HEDERA_TEST_TOKEN_SYMBOL=PCTT
+HEDERA_TEST_TOKEN_ID=0.0.8628580
+HEDERA_TEST_TOKEN_DECIMALS=2
+HEDERA_TEST_TOKEN_INITIAL_SUPPLY=1000000
+```
+
+2. Lancer la creation:
+```bash
+npm run hedera:create-token
+```
+
+La commande affiche le `tokenId` cree et le lien HashScan.
+
 ## Variables d'Environnement (.env)
 
 | Variable | Description | Défaut |

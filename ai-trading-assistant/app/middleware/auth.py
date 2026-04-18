@@ -48,8 +48,8 @@ class AuthTokenMiddleware(BaseHTTPMiddleware):
                     cached = await redis.get(cache_key)
                     if cached:
                         user_id = _extract_user_id(json.loads(cached))
-                except Exception:
-                    pass
+                except Exception as _exc:
+                    pass  # nosec - intentionally swallowed
             
             if not user_id:
                 try:
@@ -61,9 +61,9 @@ class AuthTokenMiddleware(BaseHTTPMiddleware):
                                 settings.auth_cache_ttl_seconds,
                                 json.dumps({"user_id": user_id}),
                             )
-                        except Exception:
-                            pass
-                except (Exception, ValueError, TypeError, KeyError) as exc:
+                        except Exception as _exc:
+                            pass  # nosec - intentionally swallowed
+                except Exception as exc:
                     detail = exc.detail if hasattr(exc, "detail") else "Invalid authentication token"
                     return JSONResponse(status_code=401, content={"detail": detail})
             

@@ -75,7 +75,7 @@ class MacroClient:
                 except ValueError:
                     continue
             return last_value
-        except (Exception, ValueError, TypeError, KeyError) as exc:
+        except Exception as exc:
             logger.warning("Macro series fetch failed for %s: %s", url, exc)
             return None
 

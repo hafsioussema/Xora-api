@@ -38,7 +38,7 @@ class BtcDominanceClient:
                 "value": float(btc_dominance),
                 "unit": "percent",
             }
-        except (Exception, ValueError, TypeError, KeyError) as exc:
+        except Exception as exc:
             logger.error("BTC dominance fetch failed: %s", exc)
             return None
 

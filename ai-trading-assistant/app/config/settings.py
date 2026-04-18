@@ -232,6 +232,42 @@ class Settings(BaseSettings):
         default=3.0,
         description="Absolute z-score threshold used for basic feature drift alerts",
     )
+    training_min_samples: int = Field(
+        default=200,
+        description="Minimum labeled samples required to train (scales with feature count)",
+    )
+    training_feature_selection_enabled: bool = Field(
+        default=True,
+        description="Enable importance-based feature pruning before final training",
+    )
+    training_feature_selection_min_importance: float = Field(
+        default=0.01,
+        description="Minimum relative importance threshold to keep a feature (0.01 = 1%)",
+    )
+
+    # ── Backtesting Enhancements ────────────────────────────
+    backtest_default_position_sizing: str = Field(
+        default="full",
+        description="Position sizing mode: 'full', 'fixed_fraction', or 'kelly'",
+    )
+    backtest_default_position_fraction: float = Field(
+        default=0.1,
+        description="Fraction of equity per trade when using fixed_fraction sizing (0.1 = 10%)",
+    )
+    backtest_default_latency_ms: int = Field(
+        default=0,
+        description="Simulated execution latency in ms (0 = disabled). Adds price drift to entries.",
+    )
+
+    # ── Live Prediction Accuracy Tracking ───────────────────
+    prediction_accuracy_tracking_enabled: bool = Field(
+        default=True,
+        description="Enable post-hoc prediction accuracy evaluation",
+    )
+    prediction_accuracy_tracking_horizon: int = Field(
+        default=1,
+        description="Number of periods ahead to evaluate prediction accuracy",
+    )
 
     # ── Decision Engine Heuristics ──────────────────────────
     decision_engine_default_prediction_weight: float = Field(default=0.70, ge=0.0, le=1.0)

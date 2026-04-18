@@ -66,7 +66,7 @@ async def lifespan(application: FastAPI):
                 name="user_session_compound",
             )
             logger.info("chat_sessions compound index ensured on (user_id, session_id)")
-        except (Exception, ValueError, TypeError, KeyError) as exc:
+        except Exception as exc:
             logger.warning("Failed to ensure chat_sessions index: %s", exc)
         try:
             await db.chat_history.create_index(
@@ -84,7 +84,7 @@ async def lifespan(application: FastAPI):
                 name="chat_history_user_session_message_id",
             )
             logger.info("chat_history indexes ensured")
-        except (Exception, ValueError, TypeError, KeyError) as exc:
+        except Exception as exc:
             logger.warning("Failed to ensure chat_history indexes: %s", exc)
         try:
             await db.decision_history.create_index(
@@ -126,7 +126,7 @@ async def lifespan(application: FastAPI):
                     name="decision_history_ttl_created_at",
                 )
             logger.info("decision_history indexes ensured")
-        except (Exception, ValueError, TypeError, KeyError) as exc:
+        except Exception as exc:
             logger.warning("Failed to ensure decision_history indexes: %s", exc)
     if db is not None:
         await service_container.initialize(db)
@@ -139,7 +139,7 @@ async def lifespan(application: FastAPI):
         await vector_store.bootstrap_default_collections()
         application.state.vector_store = vector_store
         logger.info("Vector store initialized")
-    except (Exception, ValueError, TypeError, KeyError) as exc:
+    except Exception as exc:
         application.state.vector_store = None
         logger.warning("Vector store initialization failed: %s", exc)
 
@@ -155,7 +155,7 @@ async def lifespan(application: FastAPI):
                 )
                 summary = await ingestion.ingest_all(limit_per_collection=500)
                 logger.info("Startup RAG ingestion completed", extra=summary)
-            except (Exception, ValueError, TypeError, KeyError) as exc:
+            except Exception as exc:
                 logger.warning("Startup RAG ingestion failed (non-fatal): %s", exc)
         
         task = asyncio.create_task(run_rag_ingestion())
@@ -180,7 +180,7 @@ async def lifespan(application: FastAPI):
             logger.info("RealTimeOrchestrator initialized")
         else:
             logger.warning("RealTimeOrchestrator skipped: no MongoDB connection")
-    except (Exception, ValueError, TypeError, KeyError) as exc:
+    except Exception as exc:
         logger.error("Error initializing real-time services: %s", exc)
 
     yield
@@ -195,7 +195,7 @@ async def lifespan(application: FastAPI):
         if realtime_orch:
             await realtime_orch.shutdown()
             logger.info("RealTimeOrchestrator shut down")
-    except (Exception, ValueError, TypeError, KeyError) as exc:
+    except Exception as exc:
         logger.error("Error shutting down real-time services: %s", exc)
 
     stop_scheduler()

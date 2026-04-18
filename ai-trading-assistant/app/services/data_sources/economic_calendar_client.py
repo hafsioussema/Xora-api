@@ -29,7 +29,8 @@ def _parse_event_time(raw: str | None) -> datetime | None:
         if parsed.tzinfo is None:
             return parsed.replace(tzinfo=timezone.utc)
         return parsed.astimezone(timezone.utc)
-    except Exception:
+    except Exception as _exc:
+        logger.debug("Silenced exception", exc_info=True)
         return None
 
 
@@ -83,7 +84,7 @@ class EconomicCalendarClient:
                             "raw": row,
                         }
                     )
-            except (Exception, ValueError, TypeError, KeyError) as exc:
+            except Exception as exc:
                 logger.warning("Economic calendar fetch failed for %s: %s", url, exc)
 
         # Deduplicate by event_id and return chronological order.

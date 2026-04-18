@@ -14,15 +14,6 @@ from apscheduler.triggers.interval import IntervalTrigger
 
 from app.config import settings
 from app.core.database import get_database
-from app.services.data_collector import DataCollectorService
-from app.services.feature_engineering import FeatureEngineeringService
-from app.services.orchestrators import (
-    PredictionOrchestrator,
-    ExplanationOrchestrator,
-    RiskOrchestrator,
-    AlertOrchestrator,
-)
-from app.services.orchestrators_portfolio import PortfolioOrchestrator
 from app.services.rag_ingestion import RAGIngestionService
 from app.services.embedding import EmbeddingService
 from app.services.vector_store import VectorStoreService
@@ -106,13 +97,20 @@ async def _collect_compute_predict_explain_risk_alert():
     try:
         db = get_database()
 
-        collector = DataCollectorService(db)
-        feature_eng = FeatureEngineeringService(db)
-        pred_orch = PredictionOrchestrator(db)
-        explain_orch = ExplanationOrchestrator(db)
-        risk_orch = RiskOrchestrator(db)
-        alert_orch = AlertOrchestrator(db)
-        portfolio_orch = PortfolioOrchestrator(db)
+        # Lazy import to break circular: service_container → chat_agent → scheduler
+        from app.services.service_container import service_container
+
+        # Use DI container singletons instead of creating fresh instances
+        if not service_container.is_initialized():
+            await service_container.initialize(db)
+
+        collector = service_container.get_data_collector()
+        feature_eng = service_container.get_feature_engineering()
+        pred_orch = service_container.get_prediction_orchestrator()
+        explain_orch = service_container.get_explanation_orchestrator()
+        risk_orch = service_container.get_risk_orchestrator()
+        alert_orch = service_container.get_alert_orchestrator()
+        portfolio_orch = service_container.get_portfolio_orchestrator()
 
         symbols = ["HBAR/USDT"]
 
@@ -129,28 +127,28 @@ async def _collect_compute_predict_explain_risk_alert():
             try:
                 logger.info("pipeline_step", step=1, action="collect_data", symbol=symbol)
                 await collector.collect_all(symbol)
-            except (Exception, ValueError, TypeError, KeyError) as exc:
+            except Exception as exc:
                 logger.error("pipeline_stage_failed", step=1, action="collect_data", symbol=symbol, error=str(exc), exc_info=True)
 
             # Stage 2: Feature engineering (non-fatal — prediction uses last-known features)
             try:
                 logger.info("pipeline_step", step=2, action="compute_features", symbol=symbol)
                 await feature_eng.compute_features(symbol, "1h")
-            except (Exception, ValueError, TypeError, KeyError) as exc:
+            except Exception as exc:
                 logger.error("pipeline_stage_failed", step=2, action="compute_features", symbol=symbol, error=str(exc), exc_info=True)
 
             # Stage 3: Prediction (non-fatal — risk eval uses last-known prediction)
             try:
                 logger.info("pipeline_step", step=3, action="run_inference", symbol=symbol, model_type="ensemble")
                 await pred_orch.predict(symbol, "1h", model_type="ensemble")
-            except (Exception, ValueError, TypeError, KeyError) as exc:
+            except Exception as exc:
                 logger.error("pipeline_stage_failed", step=3, action="run_inference", symbol=symbol, error=str(exc), exc_info=True)
 
             # Stage 4: Explanations (non-fatal — informational only)
             try:
                 logger.info("pipeline_step", step=4, action="generate_explanations", symbol=symbol, use_shap=True)
                 await explain_orch.explain(symbol, "1h", use_shap=True, use_llm=False)
-            except (Exception, ValueError, TypeError, KeyError) as exc:
+            except Exception as exc:
                 logger.error("pipeline_stage_failed", step=4, action="generate_explanations", symbol=symbol, error=str(exc), exc_info=True)
 
             # Stage 5: Risk evaluation — resolve risk_per_trade_pct from user profiles (P0-03)
@@ -177,14 +175,14 @@ async def _collect_compute_predict_explain_risk_alert():
                     max_exposure_pct=25.0,
                     max_drawdown_pct=10.0,
                 )
-            except (Exception, ValueError, TypeError, KeyError) as exc:
+            except Exception as exc:
                 logger.error("pipeline_stage_failed", step=5, action="evaluate_risk", symbol=symbol, error=str(exc), exc_info=True)
 
             # Stage 6: Alerts (non-fatal)
             try:
                 logger.info("pipeline_step", step=6, action="check_alerts", symbol=symbol)
                 await alert_orch.check_and_broadcast(symbol, "1h")
-            except (Exception, ValueError, TypeError, KeyError) as exc:
+            except Exception as exc:
                 logger.error("pipeline_stage_failed", step=6, action="check_alerts", symbol=symbol, error=str(exc), exc_info=True)
 
             # Stage 7: RAG ingestion (optional, non-fatal)
@@ -199,7 +197,7 @@ async def _collect_compute_predict_explain_risk_alert():
                     )
                     ingestion_summary = await ingestion_service.ingest_all(limit_per_collection=1000)
                     logger.info("RAG ingestion completed", **ingestion_summary)
-                except (Exception, ValueError, TypeError, KeyError) as exc:
+                except Exception as exc:
                     logger.error("pipeline_stage_failed", step=7, action="rag_ingestion", symbol=symbol, error=str(exc), exc_info=True)
             else:
                 logger.info(
@@ -212,7 +210,7 @@ async def _collect_compute_predict_explain_risk_alert():
 
             logger.info("pipeline_completed", symbol=symbol)
 
-    except (Exception, ValueError, TypeError, KeyError) as exc:
+    except Exception as exc:
         logger.error("scheduled_job_failed", error=str(exc), exc_info=True)
 
 
@@ -246,7 +244,7 @@ async def _generate_weekly_analytics_reports():
             generated += 1
 
         logger.info("weekly_reports_generated", users=generated)
-    except (Exception, ValueError, TypeError, KeyError) as exc:
+    except Exception as exc:
         logger.error("weekly_report_scheduler_failed", error=str(exc), exc_info=True)
 
 
@@ -296,7 +294,7 @@ async def _auto_resolve_decisions_and_dispatch_alerts():
             resolved=resolved_total,
             dispatched=dispatched_total,
         )
-    except (Exception, ValueError, TypeError, KeyError) as exc:
+    except Exception as exc:
         logger.error("decision_automation_scheduler_failed", error=str(exc), exc_info=True)
 
 
@@ -328,8 +326,37 @@ async def _auto_recalibrate_adaptive_weights():
             users_processed += 1
             
         logger.info("recalibration_scheduler_completed", users_processed=users_processed)
-    except (Exception, ValueError, TypeError, KeyError) as exc:
+    except Exception as exc:
         logger.error("recalibration_scheduler_failed", error=str(exc), exc_info=True)
+
+
+async def _auto_evaluate_predictions():
+    """Background task to fetch actual outcomes and grade past predictions, then trigger model health check."""
+    from app.services.ml_engine import MLEngineService
+    from app.services.ml.model_health import ModelHealthMonitor
+
+    if not _chat_idle.is_set():
+        try:
+            await asyncio.wait_for(_chat_idle.wait(), timeout=60.0)
+        except asyncio.TimeoutError:
+            logger.info("recalibration_scheduler_deferred_chat_active")
+            return
+
+    try:
+        db = get_database()
+        if db is None:
+            return
+
+        engine = MLEngineService(db)
+        eval_res = await engine.evaluate_prediction_accuracy(limit=100)
+        logger.info("prediction_accuracy_evaluated", results=eval_res)
+
+        health_monitor = ModelHealthMonitor(db)
+        health_res = await health_monitor.evaluate_live_health(limit=100)
+        logger.info("model_live_health_evaluated", results=health_res)
+
+    except Exception as exc:
+        logger.error("prediction_evaluation_scheduler_failed", error=str(exc), exc_info=True)
 
 
 async def _auto_retrain_models():
@@ -356,7 +383,7 @@ async def _auto_retrain_models():
             # We train xgboost and lightgbm
             result = await svc.train(symbol=symbol, timeframe="1h")
             logger.info("auto_retrain_completed", symbol=symbol, result=result)
-    except (Exception, ValueError, TypeError, KeyError) as exc:
+    except Exception as exc:
         logger.error("auto_retrain_scheduler_failed", error=str(exc), exc_info=True)
 
 
@@ -406,6 +433,17 @@ def start_scheduler():
             replace_existing=True,
             next_run_time=datetime.now(timezone.utc),
         )
+
+    # Added Phase 2: Live evaluation job hook
+    scheduler.add_job(
+        _auto_evaluate_predictions,
+        trigger=IntervalTrigger(hours=1),
+        id="auto_evaluate_predictions_job",
+        name="Auto evaluate predictions and check model health",
+        replace_existing=True,
+        # Try running soonish after boot
+        next_run_time=datetime.now(timezone.utc),
+    )
 
     # Auto retrain every Sunday at midnight globally
     scheduler.add_job(

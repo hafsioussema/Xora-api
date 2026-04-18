@@ -75,7 +75,7 @@ class MarketClient:
         except ccxt.ExchangeError as exc:
             logger.error("   Exchange error fetching %s: %s", symbol, exc)
             return []
-        except (Exception, ValueError, TypeError, KeyError) as exc:
+        except Exception as exc:
             logger.error("   Unexpected error fetching %s: %s", symbol, exc, exc_info=True)
             return []
 

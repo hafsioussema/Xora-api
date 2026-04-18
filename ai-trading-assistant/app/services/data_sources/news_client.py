@@ -89,7 +89,7 @@ class NewsClient:
                 "volume": len(results),
                 "keywords": keywords[:10],
             }
-        except (Exception, ValueError, TypeError, KeyError) as exc:
+        except Exception as exc:
             logger.error("   News sentiment fetch failed: %s", exc)
             return None
 

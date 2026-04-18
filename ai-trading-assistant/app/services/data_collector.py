@@ -47,7 +47,7 @@ class DataCollectorService:
                 await self.market_repo.upsert_candle(candle)
                 inserted += 1
             global_circuit_breaker.record_success("binance")
-        except (Exception, ValueError, TypeError, KeyError) as exc:
+        except Exception as exc:
             global_circuit_breaker.record_failure("binance")
             raise exc
         finally:
@@ -74,7 +74,7 @@ class DataCollectorService:
                 await self.onchain_repo.upsert_metric(metric)
                 inserted += 1
             global_circuit_breaker.record_success("hedera_mirror")
-        except (Exception, ValueError, TypeError, KeyError) as exc:
+        except Exception as exc:
             global_circuit_breaker.record_failure("hedera_mirror")
             raise exc
         finally:
@@ -107,7 +107,7 @@ class DataCollectorService:
 
             global_circuit_breaker.record_success("fear_greed")
             return {"status": "no_data", "source": "fear_greed_index"}
-        except (Exception, ValueError, TypeError, KeyError) as exc:
+        except Exception as exc:
             global_circuit_breaker.record_failure("fear_greed")
             raise exc
         finally:
@@ -133,7 +133,7 @@ class DataCollectorService:
 
             global_circuit_breaker.record_success("cryptopanic")
             return {"status": "skipped", "source": "cryptopanic", "reason": "no API key or no data"}
-        except (Exception, ValueError, TypeError, KeyError) as exc:
+        except Exception as exc:
             global_circuit_breaker.record_failure("cryptopanic")
             raise exc
         finally:

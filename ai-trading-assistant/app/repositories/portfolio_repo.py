@@ -53,7 +53,7 @@ class PortfolioRepository(BaseRepository):
             
             logger.debug(f" Balance snapshot stored (matched={result.matched_count}, upserted={result.upserted_id})")
             return balance_data
-        except (Exception, ValueError, TypeError, KeyError) as e:
+        except Exception as e:
             logger.error(f" Failed to upsert balance: {e}")
             raise
 
@@ -64,7 +64,7 @@ class PortfolioRepository(BaseRepository):
                 {'type': 'balance'},
                 sort=[('timestamp', -1)]
             )
-        except (Exception, ValueError, TypeError, KeyError) as e:
+        except Exception as e:
             logger.error(f" Failed to get latest balance: {e}")
             return None
 
@@ -92,7 +92,7 @@ class PortfolioRepository(BaseRepository):
             
             logger.debug(f" Orders snapshot stored (matched={result.matched_count}, upserted={result.upserted_id})")
             return orders_data
-        except (Exception, ValueError, TypeError, KeyError) as e:
+        except Exception as e:
             logger.error(f" Failed to upsert orders: {e}")
             raise
 
@@ -103,7 +103,7 @@ class PortfolioRepository(BaseRepository):
                 {'type': 'orders'},
                 sort=[('timestamp', -1)]
             )
-        except (Exception, ValueError, TypeError, KeyError) as e:
+        except Exception as e:
             logger.error(f" Failed to get latest orders: {e}")
             return None
 
@@ -136,7 +136,7 @@ class PortfolioRepository(BaseRepository):
             result = await self.collection.insert_one(entry_doc)
             logger.info(f" Position entry recorded: {symbol} @ ${entry_price:.4f} x {amount}")
             return str(result.inserted_id)
-        except (Exception, ValueError, TypeError, KeyError) as e:
+        except Exception as e:
             logger.error(f" Failed to record position entry: {e}")
             raise
 
@@ -182,7 +182,7 @@ class PortfolioRepository(BaseRepository):
             result = await self.collection.insert_one(exit_doc)
             logger.info(f" Position exit recorded: P&L ${pnl} ({pnl_pct}%)")
             return exit_doc
-        except (Exception, ValueError, TypeError, KeyError) as e:
+        except Exception as e:
             logger.error(f" Failed to record position exit: {e}")
             raise
 
@@ -195,7 +195,7 @@ class PortfolioRepository(BaseRepository):
             
             history = await self.collection.find(query).sort('_created_at', -1).limit(limit).to_list(limit)
             return history
-        except (Exception, ValueError, TypeError, KeyError) as e:
+        except Exception as e:
             logger.error(f" Failed to get position history: {e}")
             return []
 
@@ -242,6 +242,6 @@ class PortfolioRepository(BaseRepository):
                 'losing_trades': losing_trades,
                 'win_rate': round(win_rate, 4)
             }
-        except (Exception, ValueError, TypeError, KeyError) as e:
+        except Exception as e:
             logger.error(f" Failed to calculate P&L: {e}")
             return {}

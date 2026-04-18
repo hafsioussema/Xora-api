@@ -234,7 +234,7 @@ async def connect_to_mongo() -> None:
                 "expireAfterSeconds": 7776000,
             })
             logger.info("  Applied sentiment_data TTL (90 days) via collMod.")
-        except (Exception, ValueError, TypeError, KeyError) as exc:
+        except Exception as exc:
             logger.warning("   Could not apply sentiment_data TTL via collMod: %s", exc)
 
         # ── Ensure indexes ───────────────────────────────────
@@ -250,7 +250,7 @@ async def connect_to_mongo() -> None:
                     create_kwargs["expireAfterSeconds"] = idx["expireAfterSeconds"]
                 try:
                     await collection.create_index(idx["keys"], **create_kwargs)
-                except (Exception, ValueError, TypeError, KeyError) as exc:
+                except Exception as exc:
                     logger.warning(
                         "   Failed to ensure index %s on %s: %s",
                         idx["name"],
@@ -260,7 +260,7 @@ async def connect_to_mongo() -> None:
         logger.info("  All indexes ensured.")
         _connected = True
 
-    except (Exception, ValueError, TypeError, KeyError) as exc:
+    except Exception as exc:
         logger.warning(
             "  MongoDB unavailable (%s) — running in degraded mode. "
             "Data endpoints will return errors until MongoDB is reachable.",

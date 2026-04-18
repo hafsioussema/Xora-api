@@ -18,7 +18,7 @@ async def connect_to_redis() -> None:
         _redis = from_url(settings.redis_url, decode_responses=True)
         await _redis.ping()
         logger.info(" Redis connected at %s", settings.redis_url)
-    except (Exception, ValueError, TypeError, KeyError) as exc:
+    except Exception as exc:
         logger.warning("  Redis unavailable (%s) — caching disabled.", exc)
         _redis = None
 

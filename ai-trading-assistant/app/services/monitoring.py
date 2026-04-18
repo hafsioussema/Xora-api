@@ -2,11 +2,11 @@
 Monitoring Service
 Exposes health checks, data freshness, and collection statistics.
 """
-import logging
+import structlog
 from datetime import datetime, timezone
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
-logger = logging.getLogger(__name__)
+logger = structlog.get_logger(__name__)
 
 # Collections to monitor and their acceptable staleness (seconds)
 FRESHNESS_THRESHOLDS: dict[str, int] = {

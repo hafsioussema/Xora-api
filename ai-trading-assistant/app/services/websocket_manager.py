@@ -60,7 +60,7 @@ class BinanceWebSocketManager:
             logger.info(" Binance WebSocket initialized via ccxt.pro")
             return True
 
-        except (Exception, ValueError, TypeError, KeyError) as exc:
+        except Exception as exc:
             logger.error(f" Failed to initialize WebSocket: {exc}")
             return False
 
@@ -111,14 +111,14 @@ class BinanceWebSocketManager:
                             await listener(price_data)
                         else:
                             listener(price_data)
-                    except (Exception, ValueError, TypeError, KeyError) as e:
+                    except Exception as e:
                         logger.error(f" Listener error for {symbol}: {e}")
             
             return price_data
         
         except asyncio.CancelledError:
             raise
-        except (Exception, ValueError, TypeError, KeyError) as exc:
+        except Exception as exc:
             logger.error(f" Failed to watch {symbol}: {exc}")
             raise  # Let stream_loop handle backoff
 
@@ -162,7 +162,7 @@ class BinanceWebSocketManager:
                     logger.info(f" Stream cancelled for {symbol}")
                     break
                 
-                except (Exception, ValueError, TypeError, KeyError) as exc:
+                except Exception as exc:
                     attempt += 1
                     if attempt > self.max_reconnect_attempts:
                         logger.error(f" Max reconnection attempts reached for {symbol} – giving up")

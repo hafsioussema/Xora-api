@@ -58,7 +58,7 @@ class FearGreedClient:
                 "volume": raw_value,  # store raw 0–100 value here
                 "keywords": [classification.lower()],
             }
-        except (Exception, ValueError, TypeError, KeyError) as exc:
+        except Exception as exc:
             logger.error("   Fear & Greed fetch failed: %s", exc)
             return None
 
@@ -86,7 +86,7 @@ class FearGreedClient:
 
             logger.info("   Got %d Fear & Greed entries", len(results))
             return results
-        except (Exception, ValueError, TypeError, KeyError) as exc:
+        except Exception as exc:
             logger.error("   Fear & Greed history fetch failed: %s", exc)
             return []
 

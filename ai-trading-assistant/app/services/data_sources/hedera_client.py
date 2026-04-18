@@ -43,7 +43,7 @@ class HederaClient:
                     "released_supply": released_supply,
                 },
             }
-        except (Exception, ValueError, TypeError, KeyError) as exc:
+        except Exception as exc:
             logger.error("   Network supply fetch failed: %s", exc)
             return None
 
@@ -81,7 +81,7 @@ class HederaClient:
                 "network": "hedera_mainnet",
                 "source": "mirror_node",
             }
-        except (Exception, ValueError, TypeError, KeyError) as exc:
+        except Exception as exc:
             logger.error("   Transaction count fetch failed: %s", exc)
             return None
 

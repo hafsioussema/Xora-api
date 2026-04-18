@@ -165,7 +165,7 @@ async def predict(
         return result
     except HTTPException:
         raise
-    except (Exception, ValueError, TypeError, KeyError) as exc:
+    except Exception as exc:
         elapsed_ms = int((time.perf_counter() - started) * 1000)
         logger.error(
             "predict_endpoint_failed",
@@ -334,7 +334,7 @@ async def get_latest_prediction(
         live_result = {"status": "timeout", "message": "Prediction timed out — try again shortly"}
     except HTTPException:
         raise
-    except (Exception, ValueError, TypeError, KeyError) as exc:
+    except Exception as exc:
         logger.error(
             "latest_prediction_live_failed",
             exc_info=True,

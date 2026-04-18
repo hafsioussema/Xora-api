@@ -51,7 +51,7 @@ async def get_portfolio_correlation(
             'status': 'success',
             **result
         }
-    except (Exception, ValueError, TypeError, KeyError) as exc:
+    except Exception as exc:
         logger.error(f" Failed to calculate correlation: {exc}")
         return {
             'status': 'error',
@@ -87,7 +87,7 @@ async def get_portfolio_summary(db: AsyncIOMotorDatabase = Depends(get_database)
         summary = await portfolio.get_portfolio_summary()
         return summary
     
-    except (Exception, ValueError, TypeError, KeyError) as exc:
+    except Exception as exc:
         logger.error(f" Failed to get portfolio summary: {exc}")
         return {
             'status': 'error',
@@ -111,7 +111,7 @@ async def get_portfolio_value(db: AsyncIOMotorDatabase = Depends(get_database)):
             'currency': 'USD'
         }
     
-    except (Exception, ValueError, TypeError, KeyError) as exc:
+    except Exception as exc:
         logger.error(f" Failed to get portfolio value: {exc}")
         return {
             'status': 'error',
@@ -151,7 +151,7 @@ async def get_account_balance(db: AsyncIOMotorDatabase = Depends(get_database)):
         balance = await portfolio.update_portfolio_state()
         return balance
     
-    except (Exception, ValueError, TypeError, KeyError) as exc:
+    except Exception as exc:
         logger.error(f" Failed to get balance: {exc}")
         return {
             'status': 'error',
@@ -191,7 +191,7 @@ async def get_held_positions(db: AsyncIOMotorDatabase = Depends(get_database)):
             'total_positions': len(positions)
         }
     
-    except (Exception, ValueError, TypeError, KeyError) as exc:
+    except Exception as exc:
         logger.error(f" Failed to get positions: {exc}")
         return {
             'status': 'error',
@@ -234,7 +234,7 @@ async def get_position_allocation(
             **allocation
         }
     
-    except (Exception, ValueError, TypeError, KeyError) as exc:
+    except Exception as exc:
         logger.error(f" Failed to get position allocation: {exc}")
         return {
             'status': 'error',
@@ -273,7 +273,7 @@ async def get_closed_pnl(db: AsyncIOMotorDatabase = Depends(get_database)):
             **pnl
         }
     
-    except (Exception, ValueError, TypeError, KeyError) as exc:
+    except Exception as exc:
         logger.error(f" Failed to get P&L: {exc}")
         return {
             'status': 'error',
@@ -314,7 +314,7 @@ async def record_position_entry(
             'entry_value': round(entry_price * amount, 2)
         }
     
-    except (Exception, ValueError, TypeError, KeyError) as exc:
+    except Exception as exc:
         logger.error(f" Failed to record entry: {exc}")
         return {
             'status': 'error',
@@ -349,7 +349,7 @@ async def record_position_exit(
             **exit_doc
         }
     
-    except (Exception, ValueError, TypeError, KeyError) as exc:
+    except Exception as exc:
         logger.error(f" Failed to record exit: {exc}")
         return {
             'status': 'error',
@@ -400,7 +400,7 @@ async def get_trading_history(
             'history': history
         }
     
-    except (Exception, ValueError, TypeError, KeyError) as exc:
+    except Exception as exc:
         logger.error(f" Failed to get history: {exc}")
         return {
             'status': 'error',

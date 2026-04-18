@@ -165,7 +165,7 @@ async def chat_stream(
                 yield _to_ndjson(event)
         except asyncio.CancelledError:
             raise
-        except (Exception, ValueError, TypeError, KeyError) as exc:
+        except Exception as exc:
             yield _to_ndjson({"type": "error", "message": str(exc)})
 
     return StreamingResponse(generate(), media_type="application/x-ndjson")

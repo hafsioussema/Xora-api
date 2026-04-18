@@ -81,7 +81,7 @@ async def websocket_price_stream(websocket: WebSocket, symbol: str, db: AsyncIOM
                     **price_data
                 }
                 await websocket.send_json(message)
-            except (Exception, ValueError, TypeError, KeyError) as e:
+            except Exception as e:
                 logger.error(f" Failed to send price update: {e}")
         
         # Register callback for this client and start/reuse symbol stream.
@@ -113,7 +113,7 @@ async def websocket_price_stream(websocket: WebSocket, symbol: str, db: AsyncIOM
     except WebSocketDisconnect:
         logger.info(f" WebSocket client disconnected: {symbol}")
     
-    except (Exception, ValueError, TypeError, KeyError) as exc:
+    except Exception as exc:
         logger.error(f" WebSocket error for {symbol}: {exc}", exc_info=True)
     
     finally:
@@ -134,8 +134,8 @@ async def websocket_price_stream(websocket: WebSocket, symbol: str, db: AsyncIOM
         
         try:
             await websocket.close()
-        except Exception:
-            pass
+        except Exception as _exc:
+            logger.debug("Silenced exception", exc_info=True)
 
 
 # ─────────────────────────────────────────────────────────────
@@ -190,9 +190,9 @@ async def websocket_balance_stream(websocket: WebSocket, db: AsyncIOMotorDatabas
                     for client in active_balance_streams:
                         try:
                             await client.send_json(message)
-                        except Exception:
-                            pass
-                except (Exception, ValueError, TypeError, KeyError) as e:
+                        except Exception as _exc:
+                            logger.debug("Silenced exception", exc_info=True)
+                except Exception as e:
                     logger.error(f" Failed to send balance notification: {e}")
             
             detector.register_listener(send_balance_notification)
@@ -228,7 +228,7 @@ async def websocket_balance_stream(websocket: WebSocket, db: AsyncIOMotorDatabas
     except WebSocketDisconnect:
         logger.info(" Balance stream client disconnected")
     
-    except (Exception, ValueError, TypeError, KeyError) as exc:
+    except Exception as exc:
         logger.error(f" Balance stream error: {exc}", exc_info=True)
     
     finally:
@@ -237,8 +237,8 @@ async def websocket_balance_stream(websocket: WebSocket, db: AsyncIOMotorDatabas
         
         try:
             await websocket.close()
-        except Exception:
-            pass
+        except Exception as _exc:
+            logger.debug("Silenced exception", exc_info=True)
 
 
 # ─────────────────────────────────────────────────────────────
@@ -297,7 +297,7 @@ async def websocket_decision_stream(websocket: WebSocket):
                 await websocket.send_json({"type": "heartbeat"})
     except WebSocketDisconnect:
         logger.info(f" Decision stream client disconnected: user={user_id}")
-    except (Exception, ValueError, TypeError, KeyError) as exc:
+    except Exception as exc:
         logger.error(f" Decision stream error: {exc}", exc_info=True)
     finally:
         await bus.unsubscribe(user_id, send_event)
@@ -308,8 +308,8 @@ async def websocket_decision_stream(websocket: WebSocket):
             active_decision_streams_by_user.pop(user_id, None)
         try:
             await websocket.close()
-        except Exception:
-            pass
+        except Exception as _exc:
+            logger.debug("Silenced exception", exc_info=True)
 
 @router.get("/status")
 async def get_streaming_status(
@@ -331,7 +331,7 @@ async def get_streaming_status(
             'realtime_orchestrator': await rt_orch.get_status()
         }
     
-    except (Exception, ValueError, TypeError, KeyError) as exc:
+    except Exception as exc:
         logger.error(f" Failed to get status: {exc}")
         return {'status': 'error', 'message': str(exc)}
 
@@ -361,7 +361,7 @@ async def start_price_monitoring(
                 'message': f'Failed to start monitoring {symbol}'
             }
     
-    except (Exception, ValueError, TypeError, KeyError) as exc:
+    except Exception as exc:
         logger.error(f" Failed to start monitoring: {exc}")
         return {'status': 'error', 'message': str(exc)}
 
@@ -390,7 +390,7 @@ async def stop_price_monitoring(
                 'message': f'Not monitoring {symbol}'
             }
     
-    except (Exception, ValueError, TypeError, KeyError) as exc:
+    except Exception as exc:
         logger.error(f" Failed to stop monitoring: {exc}")
         return {'status': 'error', 'message': str(exc)}
 
@@ -412,7 +412,7 @@ async def get_latest_prices(
             'total_symbols': len(prices)
         }
     
-    except (Exception, ValueError, TypeError, KeyError) as exc:
+    except Exception as exc:
         logger.error(f" Failed to get prices: {exc}")
         return {'status': 'error', 'message': str(exc)}
 
@@ -436,6 +436,6 @@ async def get_latest_price(symbol: str, db: AsyncIOMotorDatabase = Depends(get_d
                 'symbol': symbol
             }
     
-    except (Exception, ValueError, TypeError, KeyError) as exc:
+    except Exception as exc:
         logger.error(f" Failed to get price: {exc}")
         return {'status': 'error', 'message': str(exc)}

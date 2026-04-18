@@ -50,7 +50,7 @@ async def evaluate_risk(
         )
     except HTTPException:
         raise
-    except (Exception, ValueError, TypeError, KeyError) as exc:
+    except Exception as exc:
         logger.error(
             "risk_evaluate_failed",
             exc_info=True,
@@ -70,7 +70,7 @@ async def get_risk_assessment(
         return await svc.get_risk_assessment(symbol, timeframe)
     except HTTPException:
         raise
-    except (Exception, ValueError, TypeError, KeyError) as exc:
+    except Exception as exc:
         logger.error(
             "risk_assessment_failed",
             exc_info=True,
@@ -119,7 +119,7 @@ async def list_alerts(
         )
     except HTTPException:
         raise
-    except (Exception, ValueError, TypeError, KeyError) as exc:
+    except Exception as exc:
         logger.error(
             "risk_alerts_list_failed",
             exc_info=True,

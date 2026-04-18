@@ -94,7 +94,7 @@ async def parse_nl_strategy(
             timeframe=body.timeframe,
             prefer_llm=body.prefer_llm,
         )
-    except (Exception, ValueError, TypeError, KeyError) as exc:
+    except Exception as exc:
         logger.error("nl_strategy_parse_failed", exc_info=True)
         raise HTTPException(status_code=502, detail="NL strategy parser unavailable") from exc
 
@@ -138,7 +138,7 @@ async def parse_and_run_nl_strategy(
         }
     except HTTPException:
         raise
-    except (Exception, ValueError, TypeError, KeyError) as exc:
+    except Exception as exc:
         logger.error("nl_strategy_parse_and_run_failed", exc_info=True)
         raise HTTPException(status_code=502, detail="NL strategy parse-and-run failed") from exc
 
@@ -166,7 +166,7 @@ async def run_backtest(
         )
     except HTTPException:
         raise
-    except (Exception, ValueError, TypeError, KeyError) as exc:
+    except Exception as exc:
         logger.error(
             "backtest_run_failed",
             exc_info=True,
@@ -197,7 +197,7 @@ async def list_backtests(
         )
     except HTTPException:
         raise
-    except (Exception, ValueError, TypeError, KeyError) as exc:
+    except Exception as exc:
         logger.error(
             "backtest_list_failed",
             exc_info=True,
@@ -234,7 +234,7 @@ async def compare_backtests(
         return await svc.compare_backtests(body.backtest_ids, user_id=auth_user_id)
     except HTTPException:
         raise
-    except (Exception, ValueError, TypeError, KeyError) as exc:
+    except Exception as exc:
         logger.error(
             "backtest_compare_failed",
             exc_info=True,
@@ -301,7 +301,7 @@ async def oos_report(
             oos_ratio=body.oos_ratio,
             parameters=body.parameters.model_dump() if body.parameters else None,
         )
-    except (Exception, ValueError, TypeError, KeyError) as exc:
+    except Exception as exc:
         logger.error("oos_report_failed", exc_info=True)
         raise HTTPException(status_code=502, detail="OOS report failed") from exc
 
@@ -323,7 +323,7 @@ async def cost_stress_test(
             fee_multipliers=body.fee_multipliers,
             parameters=body.parameters.model_dump() if body.parameters else None,
         )
-    except (Exception, ValueError, TypeError, KeyError) as exc:
+    except Exception as exc:
         logger.error("cost_stress_failed", exc_info=True)
         raise HTTPException(status_code=502, detail="Cost stress test failed") from exc
 
@@ -344,7 +344,7 @@ async def reliability_score(
             timeframe=body.timeframe,
             parameters=body.parameters.model_dump() if body.parameters else None,
         )
-    except (Exception, ValueError, TypeError, KeyError) as exc:
+    except Exception as exc:
         logger.error("reliability_score_failed", exc_info=True)
         raise HTTPException(status_code=502, detail="Reliability score computation failed") from exc
 
@@ -468,7 +468,7 @@ async def monte_carlo_simulation(
             },
             "percentile_curves": result.percentile_curves,
         }
-    except (Exception, ValueError, TypeError, KeyError) as exc:
+    except Exception as exc:
         logger.error("monte_carlo_failed", exc_info=True, extra={"backtest_id": body.backtest_id})
         raise HTTPException(status_code=502, detail="Monte Carlo simulation failed") from exc
 

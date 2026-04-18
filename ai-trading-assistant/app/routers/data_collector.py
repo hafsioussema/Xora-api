@@ -53,7 +53,7 @@ async def collect_market(
         result = await svc.collect_market_data(symbol, timeframe, limit)
         logger.info(f"✓ Collected {result.get('candles_upserted', 0)} candles for {symbol}")
         return result
-    except (Exception, ValueError, TypeError, KeyError) as exc:
+    except Exception as exc:
         logger.error(f"Market collection failed: {exc}", exc_info=True)
         raise HTTPException(status_code=500, detail=f"Failed to collect market data: {str(exc)}")
 
@@ -97,7 +97,7 @@ async def refresh_market_data(
         result = await svc.collect_market_data(symbol, timeframe, limit)
         logger.info(f"✓ Refreshed {result.get('candles_upserted', 0)} candles for {symbol}")
         return result
-    except (Exception, ValueError, TypeError, KeyError) as exc:
+    except Exception as exc:
         logger.error(f"Market refresh failed: {exc}", exc_info=True)
         raise HTTPException(status_code=500, detail=f"Failed to refresh market data: {str(exc)}")
 

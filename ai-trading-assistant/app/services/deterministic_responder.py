@@ -10,7 +10,7 @@ time from 30-60s to <1s.
 """
 from __future__ import annotations
 
-import logging
+import structlog
 import re
 from datetime import datetime, timezone
 from typing import Any, Dict, Tuple
@@ -19,7 +19,7 @@ from app.config import settings
 from app.services.function_calling import SUPPORTED_SYMBOLS, SUPPORTED_TIMEFRAMES
 from app.services.intent_classifier import UserIntent
 
-logger = logging.getLogger(__name__)
+logger = structlog.get_logger(__name__)
 
 # Intents that can be handled without LLM
 DETERMINISTIC_INTENTS = {
@@ -168,9 +168,9 @@ class DeterministicResponder:
     ) -> Dict[str, Any]:
         """Format a deterministic response from tool execution."""
         if tool_output and isinstance(tool_output, dict) and tool_output.get("error"):
-            response_text = f"⚠️ {tool_output['error']}"
+            response_text = f" {tool_output['error']}"
             if tool_output.get("suggestion"):
-                response_text += f"\n💡 {tool_output['suggestion']}"
+                response_text += f"\n {tool_output['suggestion']}"
         else:
             response_text = _format_tool_output(tool_name, tool_output)
 
@@ -254,15 +254,15 @@ def _extract_amount(msg: str) -> float:
 def _format_tool_output(tool_name: str, output: dict) -> str:
     """Format tool output into user-friendly text."""
     if not output:
-        return "✅ Done."
+        return " Done."
 
     if tool_name == "get_price":
-        return f"💰 **{output.get('symbol')}**: ${output.get('price', 0):,.6f}"
+        return f" **{output.get('symbol')}**: ${output.get('price', 0):,.6f}"
 
     if tool_name == "portfolio":
         bal = output.get("usdt_balance", 0)
         total = output.get("total_value", 0)
-        base = f"👛 **Portfolio**\nTotal Value: **${total:,.2f}**\nUSDT: ${bal:,.2f}"
+        base = f" **Portfolio**\nTotal Value: **${total:,.2f}**\nUSDT: ${bal:,.2f}"
         pos = output.get("positions", {})
         if pos:
             base += "\n\n**Positions:**"
@@ -274,25 +274,25 @@ def _format_tool_output(tool_name: str, output: dict) -> str:
     if tool_name == "predict":
         pred = output.get("prediction", "neutral").upper()
         conf = output.get("confidence", 0) * 100
-        emoji = "📈" if pred == "BULLISH" else "📉" if pred == "BEARISH" else "➡️"
+        emoji = "" if pred == "BULLISH" else "" if pred == "BEARISH" else ""
         return f"{emoji} **Prediction: {pred}**\nConfidence: {conf:.1f}%"
 
     if tool_name == "risk":
         score = output.get("risk_score", 0)
         level = output.get("risk_level", "unknown").upper()
-        return f"🛡️ **Risk Level: {level}** (Score: {score:.1f}/100)"
+        return f" **Risk Level: {level}** (Score: {score:.1f}/100)"
 
     if tool_name == "explain":
         return _format_explain_output(output)
 
-    return "✅ Command completed."
+    return " Command completed."
 
 
 def _format_explain_output(output: dict) -> str:
     """Build a human-readable narrative from ExplanationOrchestrator output."""
     narrative = output.get("narrative")
     if narrative:
-        return f"📊 **Market Analysis**\n\n{narrative}"
+        return f" **Market Analysis**\n\n{narrative}"
 
     symbol = output.get("symbol", "Unknown")
     prediction = output.get("prediction", "")
@@ -301,14 +301,14 @@ def _format_explain_output(output: dict) -> str:
     status = output.get("status", "")
 
     if status == "no_prediction":
-        return f"📊 **Market Analysis** — {symbol}\n\nNo prediction data available yet. Run a prediction first."
+        return f" **Market Analysis** — {symbol}\n\nNo prediction data available yet. Run a prediction first."
     if status == "error":
-        return f"📊 **Market Analysis** — {symbol}\n\n⚠️ {output.get('message', 'Explanation service error.')}"
+        return f" **Market Analysis** — {symbol}\n\n {output.get('message', 'Explanation service error.')}"
 
-    lines = [f"📊 **Market Analysis** — {symbol}"]
+    lines = [f" **Market Analysis** — {symbol}"]
 
     if prediction:
-        emoji = "📈" if prediction.lower() == "bullish" else "📉" if prediction.lower() == "bearish" else "➡️"
+        emoji = "" if prediction.lower() == "bullish" else "" if prediction.lower() == "bearish" else ""
         conf_pct = confidence * 100 if isinstance(confidence, float) and confidence <= 1 else confidence
         lines.append(f"\n{emoji} **Direction: {prediction.upper()}** (Confidence: {conf_pct:.1f}%)")
 

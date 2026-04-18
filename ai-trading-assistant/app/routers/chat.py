@@ -1,6 +1,6 @@
 import asyncio
 import json
-import logging
+import structlog
 import re
 from datetime import date, datetime
 from typing import Any, Dict, List, Optional
@@ -20,7 +20,7 @@ from app.services.sandbox import SandboxService
 from app.services.service_container import service_container
 
 router = APIRouter(prefix="/api/v1", tags=["Chat & Sandbox"])
-logger = logging.getLogger(__name__)
+logger = structlog.get_logger(__name__)
 
 
 class ChatMessageRequest(BaseModel):
@@ -165,7 +165,7 @@ async def chat_stream(
                 yield _to_ndjson(event)
         except asyncio.CancelledError:
             raise
-        except Exception as exc:
+        except (Exception, ValueError, TypeError, KeyError) as exc:
             yield _to_ndjson({"type": "error", "message": str(exc)})
 
     return StreamingResponse(generate(), media_type="application/x-ndjson")

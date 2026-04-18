@@ -2,10 +2,10 @@
 Backtesting router.
 """
 from typing import Optional
-import logging
+import structlog
+from datetime import datetime
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from motor.motor_asyncio import AsyncIOMotorDatabase
 from pydantic import BaseModel, Field
 
 from app.dependencies import (
@@ -16,13 +16,14 @@ from app.dependencies import (
 )
 from app.models.backtests import BacktestCompareRequest, BacktestRunRequest, BacktestOptimizeRequest, BacktestParameters
 from app.services.backtesting import BacktestingService
+from app.services.nl_strategy_parser import NLStrategyParserService
 from app.services.analytics_p0_reference import build_p0_reference_dataset
 from app.services.analytics_intelligence import AnalyticsIntelligenceService
 from app.services.backtest_monte_carlo import run_monte_carlo
 import dataclasses
 
 router = APIRouter(prefix="/api/v1/backtest", tags=["Backtesting"])
-logger = logging.getLogger(__name__)
+logger = structlog.get_logger(__name__)
 
 
 # ── Request Models ───────────────────────────────────────────
@@ -53,12 +54,93 @@ class MonteCarloRequest(BaseModel):
     initial_capital: float = Field(default=10000.0, ge=1.0)
 
 
+class NLStrategyParseRequest(BaseModel):
+    text: str = Field(..., min_length=5, description="Natural language strategy rules")
+    symbol: str = Field(default="HBAR/USDT")
+    timeframe: str = Field(default="1h")
+    prefer_llm: bool = Field(default=True)
+
+
+class NLStrategyParseAndRunRequest(NLStrategyParseRequest):
+    walk_forward: bool = Field(default=True)
+    start_date: datetime | None = Field(default=None)
+    end_date: datetime | None = Field(default=None)
+
+
 # ── Service Factory ──────────────────────────────────────────
 
-def _service(db: AsyncIOMotorDatabase = Depends(get_database)) -> BacktestingService:
+def _service(db=Depends(get_database)) -> BacktestingService:
     if db is None:
         raise HTTPException(status_code=503, detail="MongoDB is not connected")
     return BacktestingService(db)
+
+
+def _nl_parser() -> NLStrategyParserService:
+    return NLStrategyParserService()
+
+
+@router.post("/nl/parse")
+@limiter.limit("20/minute")
+async def parse_nl_strategy(
+    request: Request,
+    body: NLStrategyParseRequest,
+    parser: NLStrategyParserService = Depends(_nl_parser),
+):
+    """Translate natural language trading rules into structured strategy JSON."""
+    try:
+        return await parser.parse(
+            text=body.text,
+            symbol=body.symbol,
+            timeframe=body.timeframe,
+            prefer_llm=body.prefer_llm,
+        )
+    except (Exception, ValueError, TypeError, KeyError) as exc:
+        logger.error("nl_strategy_parse_failed", exc_info=True)
+        raise HTTPException(status_code=502, detail="NL strategy parser unavailable") from exc
+
+
+@router.post("/nl/parse-and-run")
+@limiter.limit("10/minute")
+async def parse_and_run_nl_strategy(
+    request: Request,
+    body: NLStrategyParseAndRunRequest,
+    svc: BacktestingService = Depends(_service),
+    parser: NLStrategyParserService = Depends(_nl_parser),
+    auth_user_id: str = Depends(get_authenticated_user_id),
+):
+    """Parse NL strategy text and immediately execute a backtest using parsed rules."""
+    try:
+        parsed = await parser.parse(
+            text=body.text,
+            symbol=body.symbol,
+            timeframe=body.timeframe,
+            prefer_llm=body.prefer_llm,
+        )
+
+        payload = parsed.get("backtest_payload") or {}
+        parameters = payload.get("parameters") if isinstance(payload.get("parameters"), dict) else {}
+
+        backtest = await svc.run_backtest(
+            user_id=auth_user_id,
+            strategy_name="nl_strategy",
+            symbol=str(payload.get("symbol") or body.symbol),
+            timeframe=str(payload.get("timeframe") or body.timeframe),
+            start_date=body.start_date,
+            end_date=body.end_date,
+            parameters=parameters,
+            walk_forward=body.walk_forward,
+        )
+
+        return {
+            "status": "ok",
+            "parsed": parsed,
+            "backtest": backtest,
+        }
+    except HTTPException:
+        raise
+    except (Exception, ValueError, TypeError, KeyError) as exc:
+        logger.error("nl_strategy_parse_and_run_failed", exc_info=True)
+        raise HTTPException(status_code=502, detail="NL strategy parse-and-run failed") from exc
 
 
 @router.post("/run")
@@ -84,7 +166,7 @@ async def run_backtest(
         )
     except HTTPException:
         raise
-    except Exception as exc:
+    except (Exception, ValueError, TypeError, KeyError) as exc:
         logger.error(
             "backtest_run_failed",
             exc_info=True,
@@ -115,7 +197,7 @@ async def list_backtests(
         )
     except HTTPException:
         raise
-    except Exception as exc:
+    except (Exception, ValueError, TypeError, KeyError) as exc:
         logger.error(
             "backtest_list_failed",
             exc_info=True,
@@ -152,7 +234,7 @@ async def compare_backtests(
         return await svc.compare_backtests(body.backtest_ids, user_id=auth_user_id)
     except HTTPException:
         raise
-    except Exception as exc:
+    except (Exception, ValueError, TypeError, KeyError) as exc:
         logger.error(
             "backtest_compare_failed",
             exc_info=True,
@@ -219,7 +301,7 @@ async def oos_report(
             oos_ratio=body.oos_ratio,
             parameters=body.parameters.model_dump() if body.parameters else None,
         )
-    except Exception as exc:
+    except (Exception, ValueError, TypeError, KeyError) as exc:
         logger.error("oos_report_failed", exc_info=True)
         raise HTTPException(status_code=502, detail="OOS report failed") from exc
 
@@ -241,7 +323,7 @@ async def cost_stress_test(
             fee_multipliers=body.fee_multipliers,
             parameters=body.parameters.model_dump() if body.parameters else None,
         )
-    except Exception as exc:
+    except (Exception, ValueError, TypeError, KeyError) as exc:
         logger.error("cost_stress_failed", exc_info=True)
         raise HTTPException(status_code=502, detail="Cost stress test failed") from exc
 
@@ -262,7 +344,7 @@ async def reliability_score(
             timeframe=body.timeframe,
             parameters=body.parameters.model_dump() if body.parameters else None,
         )
-    except Exception as exc:
+    except (Exception, ValueError, TypeError, KeyError) as exc:
         logger.error("reliability_score_failed", exc_info=True)
         raise HTTPException(status_code=502, detail="Reliability score computation failed") from exc
 
@@ -292,7 +374,7 @@ async def get_regime_comparison(
     symbol: str | None = Query(default=None),
     timeframe: str | None = Query(default=None),
     limit: int = Query(default=300, ge=1, le=2000),
-    db: AsyncIOMotorDatabase = Depends(get_database),
+    db=Depends(get_database),
     auth_user_id: str = Depends(get_authenticated_user_id),
 ):
     """Comparative strategy performance segmented by market regime."""
@@ -312,7 +394,7 @@ async def get_performance_heatmaps(
     symbol: str | None = Query(default=None),
     timeframe: str | None = Query(default=None),
     limit: int = Query(default=300, ge=1, le=2000),
-    db: AsyncIOMotorDatabase = Depends(get_database),
+    db=Depends(get_database),
     auth_user_id: str = Depends(get_authenticated_user_id),
 ):
     """Performance heatmaps across hour/day/timeframe/asset dimensions."""
@@ -330,7 +412,7 @@ async def get_performance_heatmaps(
 @router.post("/analytics/weekly-report/generate")
 async def generate_weekly_report(
     lookback_days: int = Query(default=7, ge=1, le=30),
-    db: AsyncIOMotorDatabase = Depends(get_database),
+    db=Depends(get_database),
     auth_user_id: str = Depends(get_authenticated_user_id),
 ):
     """Generate and persist a weekly analytics report on-demand."""
@@ -386,7 +468,7 @@ async def monte_carlo_simulation(
             },
             "percentile_curves": result.percentile_curves,
         }
-    except Exception as exc:
+    except (Exception, ValueError, TypeError, KeyError) as exc:
         logger.error("monte_carlo_failed", exc_info=True, extra={"backtest_id": body.backtest_id})
         raise HTTPException(status_code=502, detail="Monte Carlo simulation failed") from exc
 
@@ -394,7 +476,7 @@ async def monte_carlo_simulation(
 @router.get("/analytics/weekly-reports")
 async def list_weekly_reports(
     limit: int = Query(default=20, ge=1, le=200),
-    db: AsyncIOMotorDatabase = Depends(get_database),
+    db=Depends(get_database),
     auth_user_id: str = Depends(get_authenticated_user_id),
 ):
     """List persisted weekly analytics reports history for the authenticated user."""

@@ -2,7 +2,7 @@
 Decision Engine Router
 Builds and returns trade recommendations from prediction + risk + portfolio context.
 """
-import logging
+import structlog
 import re
 import time
 from collections import defaultdict, deque
@@ -20,7 +20,7 @@ from app.models.decisions import (
 )
 from app.services.decision_engine import DecisionEngineService
 
-logger = logging.getLogger(__name__)
+logger = structlog.get_logger(__name__)
 
 DECISION_ENGINE_CONFIG = settings.get_decision_engine_config()
 ALLOWED_TIMEFRAMES = set(DECISION_ENGINE_CONFIG.allowed_timeframes)
@@ -125,7 +125,7 @@ async def recommend_trade(
         return await svc.recommend(user_id=user_id, body=body)
     except HTTPException:
         raise
-    except Exception as exc:
+    except (Exception, ValueError, TypeError, KeyError) as exc:
         logger.error(
             "decision_recommend_failed",
             exc_info=True,
@@ -165,7 +165,7 @@ async def get_decision_history(
         raise _decision_http_error(400, "DECISION_HISTORY_INVALID_CURSOR", "Invalid history cursor") from exc
     except HTTPException:
         raise
-    except Exception as exc:
+    except (Exception, ValueError, TypeError, KeyError) as exc:
         logger.error("decision_history_failed", exc_info=True)
         raise _decision_http_error(502, "DECISION_HISTORY_UNAVAILABLE", "Decision history unavailable") from exc
 
@@ -189,7 +189,7 @@ async def update_decision_outcome(
         return result
     except HTTPException:
         raise
-    except Exception as exc:
+    except (Exception, ValueError, TypeError, KeyError) as exc:
         logger.error("decision_outcome_update_failed", exc_info=True)
         raise _decision_http_error(502, "DECISION_OUTCOME_UPDATE_UNAVAILABLE", "Decision outcome update unavailable") from exc
 
@@ -212,7 +212,7 @@ async def get_signal_quality_report(
         )
     except HTTPException:
         raise
-    except Exception as exc:
+    except (Exception, ValueError, TypeError, KeyError) as exc:
         logger.error("signal_quality_report_failed", exc_info=True)
         raise _decision_http_error(502, "DECISION_SIGNAL_QUALITY_UNAVAILABLE", "Signal quality report unavailable") from exc
 
@@ -238,7 +238,7 @@ async def recalibrate_adaptive_weights(
         )
     except HTTPException:
         raise
-    except Exception as exc:
+    except (Exception, ValueError, TypeError, KeyError) as exc:
         logger.error("decision_adaptive_weights_recalibration_failed", exc_info=True)
         raise _decision_http_error(502, "DECISION_ADAPTIVE_RECALIBRATION_UNAVAILABLE", "Adaptive recalibration unavailable") from exc
 
@@ -259,7 +259,7 @@ async def get_adaptive_weights(
         )
     except HTTPException:
         raise
-    except Exception as exc:
+    except (Exception, ValueError, TypeError, KeyError) as exc:
         logger.error("decision_adaptive_weights_get_failed", exc_info=True)
         raise _decision_http_error(502, "DECISION_ADAPTIVE_WEIGHTS_UNAVAILABLE", "Adaptive weights unavailable") from exc
 
@@ -286,7 +286,7 @@ async def get_what_worked_failed_dashboard(
         )
     except HTTPException:
         raise
-    except Exception as exc:
+    except (Exception, ValueError, TypeError, KeyError) as exc:
         logger.error("decision_what_worked_failed_failed", exc_info=True)
         raise _decision_http_error(502, "DECISION_WORKED_FAILED_UNAVAILABLE", "What worked/failed dashboard unavailable") from exc
 
@@ -308,7 +308,7 @@ async def get_decision_explainability_standard(
         return result
     except HTTPException:
         raise
-    except Exception as exc:
+    except (Exception, ValueError, TypeError, KeyError) as exc:
         logger.error("decision_explainability_standard_failed", exc_info=True)
         raise _decision_http_error(502, "DECISION_EXPLAINABILITY_UNAVAILABLE", "Decision explainability unavailable") from exc
 
@@ -321,7 +321,7 @@ async def get_confidence_alert_preferences(
     """Get personalized confidence alert preferences."""
     try:
         return await svc.get_confidence_alert_preferences(user_id=user_id)
-    except Exception as exc:
+    except (Exception, ValueError, TypeError, KeyError) as exc:
         logger.error("confidence_alert_preferences_get_failed", exc_info=True)
         raise _decision_http_error(502, "DECISION_ALERT_PREFERENCES_UNAVAILABLE", "Confidence alert preferences unavailable") from exc
 
@@ -341,7 +341,7 @@ async def update_confidence_alert_preferences(
         return await svc.update_confidence_alert_preferences(user_id=user_id, preferences=body)
     except HTTPException:
         raise
-    except Exception as exc:
+    except (Exception, ValueError, TypeError, KeyError) as exc:
         logger.error("confidence_alert_preferences_update_failed", exc_info=True)
         raise _decision_http_error(502, "DECISION_ALERT_PREFERENCES_UPDATE_UNAVAILABLE", "Confidence alert preferences update unavailable") from exc
 
@@ -355,7 +355,7 @@ async def list_confidence_alerts(
     """List personalized confidence threshold alerts from decision history."""
     try:
         return await svc.get_confidence_alerts(user_id=user_id, limit=limit)
-    except Exception as exc:
+    except (Exception, ValueError, TypeError, KeyError) as exc:
         logger.error("confidence_alerts_list_failed", exc_info=True)
         raise _decision_http_error(502, "DECISION_CONFIDENCE_ALERTS_UNAVAILABLE", "Confidence alerts unavailable") from exc
 
@@ -369,7 +369,7 @@ async def get_confidence_alert_delivery_log(
     """List alert delivery attempts across channels for traceability/audit."""
     try:
         return await svc.get_alert_delivery_log(user_id=user_id, limit=limit)
-    except Exception as exc:
+    except (Exception, ValueError, TypeError, KeyError) as exc:
         logger.error("confidence_alert_delivery_log_failed", exc_info=True)
         raise _decision_http_error(502, "DECISION_ALERT_DELIVERY_LOG_UNAVAILABLE", "Alert delivery log unavailable") from exc
 
@@ -389,7 +389,7 @@ async def auto_resolve_pending_outcomes(
             limit=limit,
             trigger="manual",
         )
-    except Exception as exc:
+    except (Exception, ValueError, TypeError, KeyError) as exc:
         logger.error("decision_auto_resolve_failed", exc_info=True)
         raise _decision_http_error(502, "DECISION_AUTO_RESOLVE_UNAVAILABLE", "Automatic outcome resolution unavailable") from exc
 
@@ -407,7 +407,7 @@ async def dispatch_confidence_alerts(
             limit=limit,
             trigger="manual",
         )
-    except Exception as exc:
+    except (Exception, ValueError, TypeError, KeyError) as exc:
         logger.error("decision_alert_dispatch_failed", exc_info=True)
         raise _decision_http_error(502, "DECISION_ALERT_DISPATCH_UNAVAILABLE", "Confidence alert dispatch unavailable") from exc
 
@@ -426,7 +426,7 @@ async def get_decision_operational_metrics(
             hours=hours,
             limit=limit,
         )
-    except Exception as exc:
+    except (Exception, ValueError, TypeError, KeyError) as exc:
         logger.error("decision_operational_metrics_failed", exc_info=True)
         raise _decision_http_error(502, "DECISION_OPERATIONAL_METRICS_UNAVAILABLE", "Decision operational metrics unavailable") from exc
 
@@ -453,7 +453,7 @@ async def get_confidence_calibration(
         )
     except HTTPException:
         raise
-    except Exception as exc:
+    except (Exception, ValueError, TypeError, KeyError) as exc:
         logger.error("confidence_calibration_report_failed", exc_info=True)
         raise _decision_http_error(502, "DECISION_CONFIDENCE_CALIBRATION_UNAVAILABLE", "Confidence calibration report unavailable") from exc
 
@@ -480,6 +480,6 @@ async def get_confidence_drift(
         )
     except HTTPException:
         raise
-    except Exception as exc:
+    except (Exception, ValueError, TypeError, KeyError) as exc:
         logger.error("confidence_drift_monitor_failed", exc_info=True)
         raise _decision_http_error(502, "DECISION_CONFIDENCE_DRIFT_UNAVAILABLE", "Confidence drift monitor unavailable") from exc

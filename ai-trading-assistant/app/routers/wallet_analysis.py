@@ -8,7 +8,7 @@ analyzer update MongoDB asynchronously.
 from __future__ import annotations
 
 import asyncio
-import logging
+import structlog
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -19,7 +19,7 @@ from app.config import settings
 from app.dependencies import get_database
 from app.services.wallet_analyzer import WalletAnalyzer
 
-logger = logging.getLogger(__name__)
+logger = structlog.get_logger(__name__)
 router = APIRouter(prefix="/api/v1/internal/wallet", tags=["Wallet Analysis"])
 
 _background_tasks: set[asyncio.Task[Any]] = set()

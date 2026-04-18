@@ -2,7 +2,7 @@
 WebSocket/Streaming Router - Exposes real-time data streams to clients.
 Phase 3: WebSocket endpoints for live prices, balance notifications, and alerts.
 """
-import logging
+import structlog
 import asyncio
 import json
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect, Depends
@@ -15,7 +15,7 @@ from app.services.websocket_manager import get_ws_manager
 from app.services.portfolio_change_detector import PortfolioChangeDetector
 from app.services.realtime_orchestrator import get_realtime_orchestrator
 
-logger = logging.getLogger(__name__)
+logger = structlog.get_logger(__name__)
 
 router = APIRouter(
     prefix="/api/v1/stream",
@@ -67,7 +67,7 @@ async def websocket_price_stream(websocket: WebSocket, symbol: str, db: AsyncIOM
         active_price_streams_by_symbol[symbol] = set()
     active_price_streams_by_symbol[symbol].add(websocket)
     
-    logger.info(f"💻 WebSocket client connected: {symbol}")
+    logger.info(f" WebSocket client connected: {symbol}")
     
     try:
         # Get WebSocket manager and start streaming
@@ -81,8 +81,8 @@ async def websocket_price_stream(websocket: WebSocket, symbol: str, db: AsyncIOM
                     **price_data
                 }
                 await websocket.send_json(message)
-            except Exception as e:
-                logger.error(f"❌ Failed to send price update: {e}")
+            except (Exception, ValueError, TypeError, KeyError) as e:
+                logger.error(f" Failed to send price update: {e}")
         
         # Register callback for this client and start/reuse symbol stream.
         ws_manager.register_listener(symbol, send_price_update)
@@ -97,7 +97,7 @@ async def websocket_price_stream(websocket: WebSocket, symbol: str, db: AsyncIOM
                 message = json.loads(data)
                 
                 if message.get('action') == 'stop':
-                    logger.info(f"🛑 Client requested stop for {symbol}")
+                    logger.info(f" Client requested stop for {symbol}")
                     break
                 elif message.get('action') == 'ping':
                     await websocket.send_json({'type': 'pong'})
@@ -111,10 +111,10 @@ async def websocket_price_stream(websocket: WebSocket, symbol: str, db: AsyncIOM
                     break
 
     except WebSocketDisconnect:
-        logger.info(f"🔌 WebSocket client disconnected: {symbol}")
+        logger.info(f" WebSocket client disconnected: {symbol}")
     
-    except Exception as exc:
-        logger.error(f"❌ WebSocket error for {symbol}: {exc}", exc_info=True)
+    except (Exception, ValueError, TypeError, KeyError) as exc:
+        logger.error(f" WebSocket error for {symbol}: {exc}", exc_info=True)
     
     finally:
         if websocket in active_price_streams:
@@ -172,7 +172,7 @@ async def websocket_balance_stream(websocket: WebSocket, db: AsyncIOMotorDatabas
     await websocket.accept()
     active_balance_streams.add(websocket)
     
-    logger.info("💻 Balance stream client connected")
+    logger.info(" Balance stream client connected")
     
     try:
         if db is not None:
@@ -192,8 +192,8 @@ async def websocket_balance_stream(websocket: WebSocket, db: AsyncIOMotorDatabas
                             await client.send_json(message)
                         except Exception:
                             pass
-                except Exception as e:
-                    logger.error(f"❌ Failed to send balance notification: {e}")
+                except (Exception, ValueError, TypeError, KeyError) as e:
+                    logger.error(f" Failed to send balance notification: {e}")
             
             detector.register_listener(send_balance_notification)
             
@@ -226,10 +226,10 @@ async def websocket_balance_stream(websocket: WebSocket, db: AsyncIOMotorDatabas
             return
 
     except WebSocketDisconnect:
-        logger.info("🔌 Balance stream client disconnected")
+        logger.info(" Balance stream client disconnected")
     
-    except Exception as exc:
-        logger.error(f"❌ Balance stream error: {exc}", exc_info=True)
+    except (Exception, ValueError, TypeError, KeyError) as exc:
+        logger.error(f" Balance stream error: {exc}", exc_info=True)
     
     finally:
         if websocket in active_balance_streams:
@@ -281,7 +281,7 @@ async def websocket_decision_stream(websocket: WebSocket):
             logger.debug("decision_event_send_failed", exc_info=True)
 
     await bus.subscribe(user_id, send_event)
-    logger.info(f"💻 Decision stream client connected: user={user_id}")
+    logger.info(f" Decision stream client connected: user={user_id}")
 
     try:
         while True:
@@ -296,9 +296,9 @@ async def websocket_decision_stream(websocket: WebSocket):
             except asyncio.TimeoutError:
                 await websocket.send_json({"type": "heartbeat"})
     except WebSocketDisconnect:
-        logger.info(f"🔌 Decision stream client disconnected: user={user_id}")
-    except Exception as exc:
-        logger.error(f"❌ Decision stream error: {exc}", exc_info=True)
+        logger.info(f" Decision stream client disconnected: user={user_id}")
+    except (Exception, ValueError, TypeError, KeyError) as exc:
+        logger.error(f" Decision stream error: {exc}", exc_info=True)
     finally:
         await bus.unsubscribe(user_id, send_event)
         clients = active_decision_streams_by_user.get(user_id)
@@ -331,12 +331,12 @@ async def get_streaming_status(
             'realtime_orchestrator': await rt_orch.get_status()
         }
     
-    except Exception as exc:
-        logger.error(f"❌ Failed to get status: {exc}")
+    except (Exception, ValueError, TypeError, KeyError) as exc:
+        logger.error(f" Failed to get status: {exc}")
         return {'status': 'error', 'message': str(exc)}
 
 
-@router.post("/price/{symbol}/start")
+@router.post("/price/{symbol:path}/start")
 async def start_price_monitoring(
     symbol: str,
     db: AsyncIOMotorDatabase = Depends(get_database),
@@ -361,12 +361,12 @@ async def start_price_monitoring(
                 'message': f'Failed to start monitoring {symbol}'
             }
     
-    except Exception as exc:
-        logger.error(f"❌ Failed to start monitoring: {exc}")
+    except (Exception, ValueError, TypeError, KeyError) as exc:
+        logger.error(f" Failed to start monitoring: {exc}")
         return {'status': 'error', 'message': str(exc)}
 
 
-@router.post("/price/{symbol}/stop")
+@router.post("/price/{symbol:path}/stop")
 async def stop_price_monitoring(
     symbol: str,
     db: AsyncIOMotorDatabase = Depends(get_database),
@@ -390,8 +390,8 @@ async def stop_price_monitoring(
                 'message': f'Not monitoring {symbol}'
             }
     
-    except Exception as exc:
-        logger.error(f"❌ Failed to stop monitoring: {exc}")
+    except (Exception, ValueError, TypeError, KeyError) as exc:
+        logger.error(f" Failed to stop monitoring: {exc}")
         return {'status': 'error', 'message': str(exc)}
 
 
@@ -412,12 +412,12 @@ async def get_latest_prices(
             'total_symbols': len(prices)
         }
     
-    except Exception as exc:
-        logger.error(f"❌ Failed to get prices: {exc}")
+    except (Exception, ValueError, TypeError, KeyError) as exc:
+        logger.error(f" Failed to get prices: {exc}")
         return {'status': 'error', 'message': str(exc)}
 
 
-@router.get("/price/{symbol}")
+@router.get("/price/{symbol:path}")
 async def get_latest_price(symbol: str, db: AsyncIOMotorDatabase = Depends(get_database)):
     """Get latest price for a specific symbol."""
     try:
@@ -436,6 +436,6 @@ async def get_latest_price(symbol: str, db: AsyncIOMotorDatabase = Depends(get_d
                 'symbol': symbol
             }
     
-    except Exception as exc:
-        logger.error(f"❌ Failed to get price: {exc}")
+    except (Exception, ValueError, TypeError, KeyError) as exc:
+        logger.error(f" Failed to get price: {exc}")
         return {'status': 'error', 'message': str(exc)}

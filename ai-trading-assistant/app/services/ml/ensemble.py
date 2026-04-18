@@ -2,12 +2,12 @@
 Ensemble prediction service.
 Combines predictions from multiple models using soft voting.
 """
-import logging
+import structlog
 
 from app.services.ml.inference import load_model, predict_single
 from app.services.ml.training import LABEL_MAP
 
-logger = logging.getLogger(__name__)
+logger = structlog.get_logger(__name__)
 
 
 def ensemble_predict(
@@ -44,14 +44,18 @@ def ensemble_predict(
 
     # Collect predictions from all models
     votes = []
-    all_probas: dict[str, list[float]] = {"bullish": [], "neutral": [], "bearish": []}
+    weighted_probas: dict[str, float] = {"bullish": 0.0, "neutral": 0.0, "bearish": 0.0}
+    total_weight = 0.0
 
     for mv in model_versions:
         try:
             model = load_model(mv["model_path"], mv["version_id"])
             feature_names = mv.get("feature_names", [])
 
-            result = predict_single(model, features, feature_names)
+            result = predict_single(
+                model, features, feature_names,
+                scaling_stats=mv.get("scaling_stats"),
+            )
 
             votes.append({
                 "model": mv["version_id"],
@@ -60,11 +64,17 @@ def ensemble_predict(
                 "confidence": result["confidence"],
             })
 
-            for label in all_probas:
-                all_probas[label].append(result["probabilities"].get(label, 0.0))
+            metrics = mv.get("metrics", {})
+            weight = float(metrics.get("f1_score", metrics.get("accuracy", 1.0)))
+            if weight <= 0.0:
+                weight = 0.1
 
-        except Exception as exc:
-            logger.warning("  ⚠️  Model %s failed: %s", mv.get("version_id"), exc)
+            total_weight += weight
+            for label in weighted_probas:
+                weighted_probas[label] += result["probabilities"].get(label, 0.0) * weight
+
+        except (Exception, ValueError, TypeError, KeyError) as exc:
+            logger.warning("    Model %s failed: %s", mv.get("version_id"), exc)
             continue
 
     if not votes:
@@ -76,17 +86,20 @@ def ensemble_predict(
             "models_used": 0,
         }
 
-    # Soft voting: average probabilities
+    # Weighted voting: average probabilities scaled by F1/accuracy
     avg_probas = {}
-    for label, proba_list in all_probas.items():
-        avg_probas[label] = round(sum(proba_list) / len(proba_list), 4) if proba_list else 0.0
+    if total_weight > 0:
+        for label in weighted_probas:
+            avg_probas[label] = round(weighted_probas[label] / total_weight, 4)
+    else:
+        avg_probas = {"bullish": 0.33, "neutral": 0.34, "bearish": 0.33}
 
     # Select winning class
     best_label = max(avg_probas, key=lambda k: avg_probas[k])
     confidence = avg_probas[best_label]
 
     logger.info(
-        "  🗳️ Ensemble: %s (%.1f%%) from %d models",
+        "   Ensemble: %s (%.1f%%) from %d models",
         best_label, confidence * 100, len(votes),
     )
 

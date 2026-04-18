@@ -2,7 +2,7 @@
 ML Engine Orchestrator Service.
 Bridges the training pipeline, inference, and ensemble with MongoDB repositories.
 """
-import logging
+import structlog
 from math import fabs
 from datetime import datetime, timezone
 
@@ -18,7 +18,7 @@ from app.services.ml.data_quality import DataQualityValidator
 from app.services.ml.feature_scaling import FeatureScaler, handle_missing_values
 from app.services.ml.dataset_cache import DatasetCacheManager
 
-logger = logging.getLogger(__name__)
+logger = structlog.get_logger(__name__)
 
 
 class MLEngineService:
@@ -207,7 +207,10 @@ class MLEngineService:
             }
 
         model = load_model(version["model_path"], version["version_id"])
-        result = predict_single(model, features, version.get("feature_names", []))
+        result = predict_single(
+            model, features, version.get("feature_names", []),
+            scaling_stats=version.get("scaling_stats"),
+        )
         result["model_version"] = version["version_id"]
         result["monitoring"] = self._compute_drift_alert(features, version)
         return result

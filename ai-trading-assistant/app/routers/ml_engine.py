@@ -2,18 +2,21 @@
 ML Engine Router — training, inference, and model management.
 """
 import asyncio
-import logging
+import structlog
 import re
 import time
+from datetime import datetime, timedelta, timezone
 from fastapi import APIRouter, Depends, Query, HTTPException, Request
-from motor.motor_asyncio import AsyncIOMotorDatabase
 
 from app.dependencies import get_authenticated_user_id, get_database, limiter
+from app.config import settings
 from app.services.ml_engine import MLEngineService
 from app.services.orchestrators import PredictionOrchestrator
+from app.services.data_sources.market_client import MarketClient
+from app.services.indicators import compute_rsi, compute_macd, compute_bollinger
 from app.models.predictions import TrainRequest, PredictRequest
 
-logger = logging.getLogger(__name__)
+logger = structlog.get_logger(__name__)
 
 router = APIRouter(
     prefix="/api/v1/ml",
@@ -26,13 +29,13 @@ ALLOWED_TIMEFRAMES = {"5m", "15m", "1h", "4h", "1d"}
 SYMBOL_PATTERN = re.compile(r"^[A-Z0-9]{2,12}/[A-Z0-9]{2,12}$")
 
 
-def _service(db: AsyncIOMotorDatabase = Depends(get_database)) -> MLEngineService:
+def _service(db=Depends(get_database)) -> MLEngineService:
     if db is None:
         raise HTTPException(status_code=503, detail="MongoDB is not connected")
     return MLEngineService(db)
 
 
-def _get_db(db: AsyncIOMotorDatabase = Depends(get_database)) -> AsyncIOMotorDatabase:
+def _get_db(db=Depends(get_database)):
     if db is None:
         raise HTTPException(status_code=503, detail="MongoDB is not connected")
     return db
@@ -65,6 +68,43 @@ def _validate_model_type(raw_model_type: str) -> str:
     return model_type
 
 
+def _timeframe_to_max_age(timeframe: str) -> timedelta:
+    # Small buffer to avoid needless recomputation on boundary candles.
+    mapping = {
+        "5m": timedelta(minutes=10),
+        "15m": timedelta(minutes=30),
+        "1h": timedelta(hours=2),
+        "4h": timedelta(hours=8),
+        "1d": timedelta(days=2),
+    }
+    return mapping.get(timeframe, timedelta(hours=2))
+
+
+def _is_stale_prediction(pred: dict | None, timeframe: str) -> bool:
+    if not pred:
+        return True
+    raw_ts = pred.get("created_at") or pred.get("timestamp")
+    if raw_ts is None:
+        return True
+
+    parsed: datetime | None = None
+    if isinstance(raw_ts, datetime):
+        parsed = raw_ts
+    elif isinstance(raw_ts, str):
+        try:
+            parsed = datetime.fromisoformat(raw_ts.replace("Z", "+00:00"))
+        except ValueError:
+            parsed = None
+
+    if parsed is None:
+        return True
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+
+    age = datetime.now(timezone.utc) - parsed.astimezone(timezone.utc)
+    return age > _timeframe_to_max_age(timeframe)
+
+
 # ── Training ─────────────────────────────────────────────────
 
 @router.post("/train")
@@ -90,7 +130,7 @@ async def train_models(
 async def predict(
     request: Request,
     body: PredictRequest,
-    db: AsyncIOMotorDatabase = Depends(_get_db),
+    db=Depends(_get_db),
 ):
     """Run inference using ML models or indicator fallback."""
     started = time.perf_counter()
@@ -125,7 +165,7 @@ async def predict(
         return result
     except HTTPException:
         raise
-    except Exception as exc:
+    except (Exception, ValueError, TypeError, KeyError) as exc:
         elapsed_ms = int((time.perf_counter() - started) * 1000)
         logger.error(
             "predict_endpoint_failed",
@@ -140,7 +180,7 @@ async def get_latest_prediction(
     symbol: str,
     timeframe: str = Query(default="1h"),
     model_type: str | None = Query(default=None),
-    db: AsyncIOMotorDatabase = Depends(_get_db),
+    db=Depends(get_database),
 ):
     """
     Get prediction with stored-first behavior for speed.
@@ -156,10 +196,104 @@ async def get_latest_prediction(
         extra={"symbol": symbol_normalized, "timeframe": timeframe_validated, "model_type": model_type_validated},
     )
 
+    if db is None:
+        # Degraded mode fallback: infer from live candles without Mongo.
+        market_client = MarketClient(
+            api_key=settings.binance_api_key,
+            api_secret=settings.binance_api_secret,
+        )
+        try:
+            candles = await market_client.fetch_ohlcv(symbol=symbol_normalized, timeframe=timeframe_validated, limit=120)
+        finally:
+            await market_client.close()
+
+        if not candles or len(candles) < 40:
+            return {
+                "status": "insufficient_data",
+                "symbol": symbol_normalized,
+                "timeframe": timeframe_validated,
+                "message": "MongoDB unavailable and not enough live candles for fallback prediction",
+            }
+
+        candles.sort(key=lambda c: c.get("timestamp", ""))
+        closes = [float(c.get("close", 0.0)) for c in candles if c.get("close") is not None]
+        if len(closes) < 40:
+            return {
+                "status": "insufficient_data",
+                "symbol": symbol_normalized,
+                "timeframe": timeframe_validated,
+                "message": "Invalid live candle set for fallback prediction",
+            }
+
+        rsi = compute_rsi(closes)
+        macd = compute_macd(closes)
+        bb = compute_bollinger(closes)
+
+        signal = 0.0
+        reasons: list[str] = []
+
+        if rsi is not None:
+            if rsi < 35:
+                signal += 0.35
+                reasons.append(f"RSI supportive bullish ({rsi:.1f})")
+            elif rsi > 65:
+                signal -= 0.35
+                reasons.append(f"RSI supportive bearish ({rsi:.1f})")
+
+        macd_hist = macd.get("macd_histogram") if isinstance(macd, dict) else None
+        if isinstance(macd_hist, (int, float)):
+            if macd_hist > 0:
+                signal += 0.35
+                reasons.append("MACD histogram positive")
+            elif macd_hist < 0:
+                signal -= 0.35
+                reasons.append("MACD histogram negative")
+
+        bb_percent_b = bb.get("bb_percent_b") if isinstance(bb, dict) else None
+        if isinstance(bb_percent_b, (int, float)):
+            if bb_percent_b < 0.2:
+                signal += 0.25
+                reasons.append("Price near lower Bollinger band")
+            elif bb_percent_b > 0.8:
+                signal -= 0.25
+                reasons.append("Price near upper Bollinger band")
+
+        if signal > 0.12:
+            prediction = "bullish"
+        elif signal < -0.12:
+            prediction = "bearish"
+        else:
+            prediction = "neutral"
+
+        confidence = round(min(0.9, 0.5 + abs(signal) * 0.35), 4)
+        elapsed_ms = int((time.perf_counter() - started) * 1000)
+        logger.warning(
+            "latest_prediction_degraded_mode_returned",
+            extra={
+                "symbol": symbol_normalized,
+                "timeframe": timeframe_validated,
+                "prediction": prediction,
+                "confidence": confidence,
+                "elapsed_ms": elapsed_ms,
+            },
+        )
+        return {
+            "status": "predicted",
+            "symbol": symbol_normalized,
+            "timeframe": timeframe_validated,
+            "prediction": prediction,
+            "confidence": confidence,
+            "model_type": "indicators",
+            "model_version": "degraded_indicator_v1",
+            "source": "degraded_no_mongo",
+            "reasons": reasons,
+            "created_at": datetime.now(timezone.utc).isoformat(),
+        }
+
     # ── 1. Try stored prediction first (instant, no ML overhead) ──
     svc = MLEngineService(db)
     stored = await svc.get_latest_prediction(symbol_normalized, timeframe_validated, model_type_validated)
-    if stored and stored.get("prediction"):
+    if stored and stored.get("prediction") and not _is_stale_prediction(stored, timeframe_validated):
         elapsed_ms = int((time.perf_counter() - started) * 1000)
         logger.info(
             "latest_prediction_stored_returned",
@@ -172,6 +306,18 @@ async def get_latest_prediction(
             },
         )
         return stored
+
+    if stored and stored.get("prediction"):
+        logger.info(
+            "latest_prediction_stored_stale_recompute",
+            extra={
+                "symbol": symbol_normalized,
+                "timeframe": timeframe_validated,
+                "model_type": model_type_validated,
+                "stored_created_at": stored.get("created_at"),
+                "stored_timestamp": stored.get("timestamp"),
+            },
+        )
 
     # ── 2. No stored prediction: generate live (slow path) ──
     orch = PredictionOrchestrator(db)
@@ -188,7 +334,7 @@ async def get_latest_prediction(
         live_result = {"status": "timeout", "message": "Prediction timed out — try again shortly"}
     except HTTPException:
         raise
-    except Exception as exc:
+    except (Exception, ValueError, TypeError, KeyError) as exc:
         logger.error(
             "latest_prediction_live_failed",
             exc_info=True,

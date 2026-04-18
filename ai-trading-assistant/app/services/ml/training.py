@@ -3,7 +3,7 @@ ML Training Pipeline.
 Loads features from MongoDB, generates labels, trains XGBoost / LightGBM / LSTM,
 evaluates, and saves models to filesystem + metadata to MongoDB.
 """
-import logging
+import structlog
 import os
 import uuid
 from datetime import datetime, timezone
@@ -13,6 +13,7 @@ from statistics import mean, pstdev
 import joblib
 from sklearn.base import clone
 from sklearn.model_selection import train_test_split
+from sklearn.calibration import CalibratedClassifierCV
 from sklearn.metrics import accuracy_score, f1_score, precision_score, recall_score
 
 from app.config import settings
@@ -20,7 +21,7 @@ from app.services.ml.splitters import temporal_holdout_indices, purged_walk_forw
 from app.services.ml.data_quality import DataQualityValidator
 from app.services.ml.feature_scaling import FeatureScaler, handle_missing_values
 
-logger = logging.getLogger(__name__)
+logger = structlog.get_logger(__name__)
 
 LABEL_MAP = {0: "bearish", 1: "neutral", 2: "bullish"}
 LABEL_MAP_INV = {"bearish": 0, "neutral": 1, "bullish": 2}
@@ -47,45 +48,53 @@ def generate_labels(
     horizon: int = 1,
 ) -> tuple[list[dict], list[int]]:
     """
-    Generate 3-class labels from feature documents.
-
-    For each feature doc at index i, the label is based on the
-    close price change between candle i and candle i+horizon:
-      return > +threshold  → Bullish (2)
-      return < -threshold  → Bearish (0)
-      else                 → Neutral (1)
-
-    Returns (features_with_labels, labels) — trimmed to valid indices.
+    Generate 3-class labels dynamically based on dataset volatility.
+    Calculates future returns, grabs the 33rd and 67th percentiles
+    to form equal buckets for Bearish (0), Neutral (1), and Bullish (2).
     """
+    import numpy as np
+    
+    feature_docs = sorted(feature_docs, key=lambda d: d.get("timestamp", ""))
+
     if len(feature_docs) < horizon + 1:
         return [], []
 
-    features_out = []
-    labels = []
+    valid_returns = []
+    pairs = []
 
     for i in range(len(feature_docs) - horizon):
         current = feature_docs[i]
         future = feature_docs[i + horizon]
 
-        current_features = current.get("features", {})
-        current_close = current_features.get("close_lag_1")  # most recent close at time of features
-
-        future_features = future.get("features", {})
-        future_close = future_features.get("close_lag_1")
+        current_close = current.get("features", {}).get("close_lag_1")
+        future_close = future.get("features", {}).get("close_lag_1")
 
         if current_close is None or future_close is None or current_close == 0:
             continue
 
         ret = (future_close - current_close) / current_close
+        valid_returns.append(ret)
+        pairs.append((current, ret))
 
-        if ret > threshold:
+    if not valid_returns:
+        return [], []
+
+    # Dynamic percentiles
+    p33 = np.percentile(valid_returns, 33)
+    p67 = np.percentile(valid_returns, 67)
+
+    features_out = []
+    labels = []
+
+    for doc, ret in pairs:
+        if ret > p67:
             label = 2  # bullish
-        elif ret < -threshold:
+        elif ret < p33:
             label = 0  # bearish
         else:
             label = 1  # neutral
 
-        features_out.append(current)
+        features_out.append(doc)
         labels.append(label)
 
     return features_out, labels
@@ -131,11 +140,10 @@ def train_xgboost(
     """Train an XGBoost classifier and save to disk."""
     from xgboost import XGBClassifier
 
-    def _factory():
-        return XGBClassifier(
-            n_estimators=200,
-            max_depth=6,
-            learning_rate=0.1,
+    from sklearn.model_selection import GridSearchCV
+
+    def _get_calibrated_best_estimator(X, y):
+        base = XGBClassifier(
             objective="multi:softprob",
             num_class=3,
             eval_metric="mlogloss",
@@ -143,10 +151,21 @@ def train_xgboost(
             verbosity=0,
             random_state=_training_seed(),
         )
+        param_grid = {
+            "max_depth": [4, 6],
+            "n_estimators": [100, 200],
+            "learning_rate": [0.05, 0.1]
+        }
+        search = GridSearchCV(base, param_grid, cv=3, scoring="f1_weighted", n_jobs=-1)
+        search.fit(X, y)
+        return search, CalibratedClassifierCV(estimator=search.best_estimator_, method="sigmoid", cv=3)
 
-    model = _factory()
-
-    logger.info("🌳 Training XGBoost (%d samples)…", len(X_train))
+    logger.info(" Tuning and Training XGBoost (%d samples)…", len(X_train))
+    search_cv, model = _get_calibrated_best_estimator(X_train, y_train)
+    
+    def _factory():
+        return CalibratedClassifierCV(estimator=search_cv.best_estimator_, method="sigmoid", cv=3)
+        
     cv_metrics = _compute_cv_metrics(_factory, X_train, y_train)
     model.fit(X_train, y_train)
 
@@ -165,7 +184,8 @@ def train_xgboost(
         "model_path": model_path,
         "feature_names": feature_names,
         "hyperparameters": {
-            "n_estimators": 200, "max_depth": 6, "learning_rate": 0.1,
+            **search_cv.best_params_,
+            "tuned": True
         },
         "split_strategy": "temporal_holdout",
         "evaluation_protocol": "purged_walk_forward",
@@ -184,20 +204,30 @@ def train_lightgbm(
     """Train a LightGBM classifier and save to disk."""
     from lightgbm import LGBMClassifier
 
-    def _factory():
-        return LGBMClassifier(
-            n_estimators=200,
-            max_depth=6,
-            learning_rate=0.1,
+    from sklearn.model_selection import GridSearchCV
+
+    def _get_calibrated_best_estimator(X, y):
+        base = LGBMClassifier(
             objective="multiclass",
             num_class=3,
             verbose=-1,
             random_state=_training_seed(),
         )
+        param_grid = {
+            "max_depth": [4, 6],
+            "n_estimators": [100, 200],
+            "learning_rate": [0.05, 0.1]
+        }
+        search = GridSearchCV(base, param_grid, cv=3, scoring="f1_weighted", n_jobs=-1)
+        search.fit(X, y)
+        return search, CalibratedClassifierCV(estimator=search.best_estimator_, method="sigmoid", cv=3)
 
-    model = _factory()
-
-    logger.info("🌿 Training LightGBM (%d samples)…", len(X_train))
+    logger.info(" Tuning and Training LightGBM (%d samples)…", len(X_train))
+    search_cv, model = _get_calibrated_best_estimator(X_train, y_train)
+    
+    def _factory():
+        return CalibratedClassifierCV(estimator=search_cv.best_estimator_, method="sigmoid", cv=3)
+        
     cv_metrics = _compute_cv_metrics(_factory, X_train, y_train)
     model.fit(X_train, y_train)
 
@@ -216,7 +246,8 @@ def train_lightgbm(
         "model_path": model_path,
         "feature_names": feature_names,
         "hyperparameters": {
-            "n_estimators": 200, "max_depth": 6, "learning_rate": 0.1,
+            **search_cv.best_params_,
+            "tuned": True
         },
         "split_strategy": "temporal_holdout",
         "evaluation_protocol": "purged_walk_forward",
@@ -225,7 +256,7 @@ def train_lightgbm(
     }
 
 
-def train_lstm_placeholder(
+def train_gradient_boosting_alt(
     X_train: list, y_train: list,
     X_test: list, y_test: list,
     symbol: str, timeframe: str,
@@ -233,17 +264,19 @@ def train_lstm_placeholder(
     legacy_split: tuple[list, list, list, list] | None = None,
 ) -> dict:
     """
-    LSTM placeholder — uses a simple sklearn classifier as stand-in.
-    Replace with a real Keras/PyTorch LSTM when ready.
+    Gradient Boosting alternative model — provides ensemble diversity.
+    Uses sklearn GradientBoostingClassifier as a third model type
+    alongside XGBoost and LightGBM.
     """
     from sklearn.ensemble import GradientBoostingClassifier
 
-    logger.info("🧠 Training LSTM placeholder (%d samples)…", len(X_train))
+    logger.info(" Training GradientBoosting alt (%d samples)…", len(X_train))
 
     def _factory():
-        return GradientBoostingClassifier(
+        base = GradientBoostingClassifier(
             n_estimators=100, max_depth=4, random_state=_training_seed(),
         )
+        return CalibratedClassifierCV(estimator=base, method='sigmoid', cv=3)
 
     model = _factory()
     cv_metrics = _compute_cv_metrics(_factory, X_train, y_train)
@@ -253,15 +286,15 @@ def train_lstm_placeholder(
     metrics = {**_compute_metrics(y_test, y_pred), **cv_metrics}
     split_comparison = _compute_split_comparison(_factory, X_train, y_train, X_test, y_test, legacy_split)
 
-    version_id = f"lstm_v{uuid.uuid4().hex[:8]}"
-    model_path = _save_model(model, symbol, "lstm", version_id)
+    version_id = f"gboost_v{uuid.uuid4().hex[:8]}"
+    model_path = _save_model(model, symbol, "gradient_boosting", version_id)
 
     return {
         "version_id": version_id,
-        "model_type": "lstm",
+        "model_type": "gradient_boosting",
         "model_path": model_path,
         "feature_names": feature_names,
-        "hyperparameters": {"type": "placeholder_gradient_boosting"},
+        "hyperparameters": {"type": "sklearn_gradient_boosting", "n_estimators": 100, "max_depth": 4},
         "split_strategy": "temporal_holdout",
         "evaluation_protocol": "purged_walk_forward",
         "split_comparison": split_comparison,
@@ -358,7 +391,7 @@ def _compute_split_comparison(
         model_new.fit(X_train_new, y_train_new)
         y_pred_new = model_new.predict(X_test_new)
         out["new_split"].update(_compute_metrics(y_test_new, y_pred_new))
-    except Exception as exc:
+    except (Exception, ValueError, TypeError, KeyError) as exc:
         out["new_split"]["error"] = str(exc)
 
     if not legacy_split:
@@ -376,7 +409,7 @@ def _compute_split_comparison(
         model_old.fit(X_train_old, y_train_old)
         y_pred_old = model_old.predict(X_test_old)
         out["legacy_split"].update(_compute_metrics(y_test_old, y_pred_old))
-    except Exception as exc:
+    except (Exception, ValueError, TypeError, KeyError) as exc:
         out["legacy_split"]["error"] = str(exc)
 
     return out
@@ -425,7 +458,7 @@ def _save_model(model, symbol: str, model_type: str, version_id: str) -> str:
 
     file_path = symbol_dir / f"{version_id}.joblib"
     joblib.dump(model, file_path)
-    logger.info("  💾 Model saved to %s", file_path)
+    logger.info("   Model saved to %s", file_path)
     return str(file_path)
 
 
@@ -436,7 +469,7 @@ def _save_model(model, symbol: str, model_type: str, version_id: str) -> str:
 TRAINERS = {
     "xgboost": train_xgboost,
     "lightgbm": train_lightgbm,
-    "lstm": train_lstm_placeholder,
+    "gradient_boosting": train_gradient_boosting_alt,
 }
 
 
@@ -456,7 +489,7 @@ def run_training_pipeline(
     4. Train each requested model type
     5. Return list of model metadata dicts
     """
-    logger.info("🏋️ Starting training pipeline for %s (%s)", symbol, timeframe)
+    logger.info(" Starting training pipeline for %s (%s)", symbol, timeframe)
 
     # Generate labels
     labeled_docs, labels = generate_labels(feature_docs, threshold)
@@ -475,10 +508,10 @@ def run_training_pipeline(
     validator = DataQualityValidator()
     quality_report = validator.validate_features(X, feature_names)
     if not quality_report.is_valid():
-        logger.warning("⚠️  Data quality issues detected: %s", quality_report.checks_failed)
+        logger.warning("  Data quality issues detected: %s", quality_report.checks_failed)
     label_report = validator.validate_labels(labels)
     if not label_report.is_valid():
-        logger.warning("⚠️  Label quality issues: %s", label_report.checks_failed)
+        logger.warning("  Label quality issues: %s", label_report.checks_failed)
     
     # Handle missing values in features (Phase 2 Week 5)
     X = handle_missing_values(X, feature_names, method="forward_fill")
@@ -511,7 +544,7 @@ def run_training_pipeline(
         legacy_split = None
 
     logger.info(
-        "  📊 Dataset: %d train / %d test | Labels: %s | split=temporal_holdout",
+        "   Dataset: %d train / %d test | Labels: %s | split=temporal_holdout",
         len(X_train), len(X_test),
         {LABEL_MAP[k]: labels.count(k) for k in set(labels)},
     )
@@ -521,7 +554,7 @@ def run_training_pipeline(
     for mt in model_types:
         trainer = TRAINERS.get(mt)
         if not trainer:
-            logger.warning("  ⚠️  Unknown model type: %s — skipping", mt)
+            logger.warning("    Unknown model type: %s — skipping", mt)
             continue
 
         try:
@@ -545,10 +578,10 @@ def run_training_pipeline(
             }
             results.append(result)
             logger.info(
-                "  ✅ %s trained — accuracy=%.3f, f1=%.3f",
+                "   %s trained — accuracy=%.3f, f1=%.3f",
                 mt, result["accuracy"], result["f1_score"],
             )
-        except Exception as exc:
-            logger.error("  ❌ %s training failed: %s", mt, exc, exc_info=True)
+        except (Exception, ValueError, TypeError, KeyError) as exc:
+            logger.error("   %s training failed: %s", mt, exc, exc_info=True)
 
     return results

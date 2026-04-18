@@ -6,7 +6,7 @@ Enables storing preprocessed train/test datasets in MongoDB for:
 - Reproducibility (exact data versions)
 - Dataset versioning and comparison
 """
-import logging
+import structlog
 import hashlib
 import json
 from datetime import datetime, timezone
@@ -14,7 +14,7 @@ from typing import Optional
 
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
-logger = logging.getLogger(__name__)
+logger = structlog.get_logger(__name__)
 
 
 class DatasetRepository:
@@ -89,7 +89,7 @@ class DatasetRepository:
         await collection.insert_one(doc)
 
         logger.info(
-            f"✅ Dataset saved: {dataset_id} "
+            f" Dataset saved: {dataset_id} "
             f"({len(X_train)} train, {len(X_test)} test samples)"
         )
 
@@ -215,7 +215,7 @@ class DatasetCacheManager:
     async def initialize(self) -> None:
         """Create MongoDB indexes."""
         await self.repo.create_index()
-        logger.info("✅ Dataset cache initialized")
+        logger.info(" Dataset cache initialized")
 
     async def has_cached_dataset(
         self,
@@ -318,5 +318,5 @@ class DatasetCacheManager:
                 )
                 deleted_count += delete_result.deleted_count
 
-        logger.info(f"🧹 Purged {deleted_count} old datasets (kept {keep_recent} recent per pair)")
+        logger.info(f" Purged {deleted_count} old datasets (kept {keep_recent} recent per pair)")
         return deleted_count

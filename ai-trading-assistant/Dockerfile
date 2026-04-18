@@ -1,5 +1,5 @@
-# ── Base image: Python 3.10 slim ──
-FROM python:3.10-slim
+# ── Base image: Python 3.12 slim ──
+FROM python:3.12-slim
 
 # ── System dependencies for ML libs (numpy, scikit-learn, xgboost, etc.) ──
 RUN apt-get update && apt-get install -y --no-install-recommends \

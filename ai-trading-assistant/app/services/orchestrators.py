@@ -2,7 +2,7 @@
 Orchestrator Services — Bridge components for seamless pipeline execution.
 Handles feature→prediction→explanation→risk→alerts flow automatically.
 """
-import logging
+import structlog
 from datetime import datetime, timezone
 
 from motor.motor_asyncio import AsyncIOMotorDatabase
@@ -21,7 +21,7 @@ from app.services.shap_explainer import compute_shap_importance
 from app.services.ml.inference import load_model
 from app.services.indicator_predictor import IndicatorPredictor
 
-logger = logging.getLogger(__name__)
+logger = structlog.get_logger(__name__)
 
 
 # ─────────────────────────────────────────────────────────────
@@ -50,7 +50,7 @@ class PredictionOrchestrator:
         2. Fallback to technical indicators (RSI, MACD, Bollinger)
         """
         try:
-            logger.info("🤖 PredictionOrchestrator: predicting for %s (%s)", symbol, timeframe)
+            logger.info(" PredictionOrchestrator: predicting for %s (%s)", symbol, timeframe)
 
             # Try ML Engine first (will return no_features/no_model when unavailable)
             ml_result = await self.ml_engine.predict(symbol, timeframe, model_type)
@@ -58,17 +58,24 @@ class PredictionOrchestrator:
             indicator_result: dict | None = None
             if ml_result.get("status") != "predicted":
                 logger.info(
-                    "  ℹ️  ML not available (%s), trying indicator fallback",
+                    "    ML not available (%s), evaluating indicator fallback",
                     ml_result.get("message", ml_result.get("status", "no model")),
                 )
+                
+                # Gate fallback by minimum historical accuracy (P1-07)
+                hit_rate = await self._get_indicator_hit_rate(symbol, timeframe)
+                if hit_rate < 0.45:
+                     logger.warning("    Indicator fallback disabled due to poor historical hit rate (%.2f < The minimum 0.45)", hit_rate)
+                     return ml_result # return original failed ML result to halt pipeline
+                     
                 indicator_result = await self.indicator_predictor.predict(symbol, timeframe)
                 if indicator_result.get("status") == "predicted":
                     logger.info(
-                        "  ✅ Indicator Prediction: %s (conf=%.0f%%)",
-                        indicator_result["prediction"], indicator_result["confidence"] * 100,
+                        "   Indicator Prediction: %s (conf=%.0f%%) [hit_rate=%.2f]",
+                        indicator_result["prediction"], indicator_result["confidence"] * 100, hit_rate
                     )
                 else:
-                    logger.warning("  ⚠️  Indicator prediction failed: %s", indicator_result.get("message", "unknown"))
+                    logger.warning("    Indicator prediction failed: %s", indicator_result.get("message", "unknown"))
                 return indicator_result
 
             ml_prediction = ml_result.get("prediction", "neutral")
@@ -100,7 +107,7 @@ class PredictionOrchestrator:
                         "ml_confidence": ml_conf,
                     }
                     logger.info(
-                        "  ✅ Override neutral ML with indicator %s (ind=%.0f%%, ml=%.0f%%)",
+                        "   Override neutral ML with indicator %s (ind=%.0f%%, ml=%.0f%%)",
                         ind_prediction, ind_conf * 100, ml_conf * 100,
                     )
                     return chosen
@@ -117,7 +124,7 @@ class PredictionOrchestrator:
                             "source": "ml_confirmed_by_indicators",
                         }
                         logger.info(
-                            "  ✅ ML confirmed by indicators: %s (%.0f%%)",
+                            "   ML confirmed by indicators: %s (%.0f%%)",
                             ml_prediction, blended_conf * 100,
                         )
                         return chosen
@@ -131,17 +138,44 @@ class PredictionOrchestrator:
                             "ml_confidence": ml_conf,
                         }
                         logger.info(
-                            "  ✅ Conflict resolved to indicators: %s (ind=%.0f%% vs ml=%.0f%%)",
+                            "   Conflict resolved to indicators: %s (ind=%.0f%% vs ml=%.0f%%)",
                             ind_prediction, ind_conf * 100, ml_conf * 100,
                         )
                         return chosen
 
-            logger.info("  ✅ ML Prediction: %s (conf=%.0f%%)", ml_prediction, ml_conf * 100)
+            logger.info("   ML Prediction: %s (conf=%.0f%%)", ml_prediction, ml_conf * 100)
             return {**ml_result, "source": "ml"}
 
-        except Exception as exc:
-            logger.error("  ❌ PredictionOrchestrator failed: %s", exc, exc_info=True)
+        except (Exception, ValueError, TypeError, KeyError) as exc:
+            logger.error("   PredictionOrchestrator failed: %s", exc, exc_info=True)
             return {"status": "error", "message": str(exc)}
+
+    async def _get_indicator_hit_rate(self, symbol: str, timeframe: str) -> float:
+        """Compute the empirical rolling hit rate of the indicator fallback from past outcomes."""
+        pipeline = [
+            {"$match": {
+                "recommendation.symbol": symbol,
+                "recommendation.timeframe": timeframe,
+                "recommendation.source": {"$in": ["indicators", "indicator_override", "indicator_stronger_conflict_resolution"]},
+                "outcome": {"$in": ["profit", "loss"]}
+            }},
+            {"$group": {
+                "_id": None,
+                "wins": {"$sum": {"$cond": [{"$eq": ["$outcome", "profit"]}, 1, 0]}},
+                "total": {"$sum": 1}
+            }}
+        ]
+        
+        try:
+            cursor = self.db["decision_history"].aggregate(pipeline)
+            async for row in cursor:
+                total = row.get("total", 0)
+                # Require at least 5 samples, otherwise default to 0.50
+                if total >= 5:
+                    return row.get("wins", 0) / total
+        except (Exception, ValueError, TypeError, KeyError) as exc:
+             logger.warning("Failed to compute indicator hit rate: %s", exc)
+        return 0.50 # Default baseline if history is empty or error
 
 
 # ─────────────────────────────────────────────────────────────
@@ -168,12 +202,12 @@ class ExplanationOrchestrator:
         Non-blocking — if SHAP fails, still returns cached data.
         """
         try:
-            logger.info("📊 ExplanationOrchestrator: explaining %s (%s)", symbol, timeframe)
+            logger.info(" ExplanationOrchestrator: explaining %s (%s)", symbol, timeframe)
 
             # Check if prediction exists
             prediction = await self.predictions_repo.get_latest(symbol, timeframe)
             if not prediction:
-                logger.warning("  ⚠️  No prediction found for %s — skipping explanation", symbol)
+                logger.warning("    No prediction found for %s — skipping explanation", symbol)
                 return {"status": "no_prediction", "symbol": symbol}
 
             # Generate explanation via ExplanationService
@@ -183,14 +217,14 @@ class ExplanationOrchestrator:
 
             if result.get("feature_importances"):
                 feature_count = len(result["feature_importances"])
-                logger.info("  ✅ Explanation generated: %d features ranked", feature_count)
+                logger.info("   Explanation generated: %d features ranked", feature_count)
             else:
-                logger.warning("  ⚠️  No SHAP values computed (models not available?)")
+                logger.warning("    No SHAP values computed (models not available?)")
 
             return result
 
-        except Exception as exc:
-            logger.error("  ❌ ExplanationOrchestrator failed: %s", exc, exc_info=True)
+        except (Exception, ValueError, TypeError, KeyError) as exc:
+            logger.error("   ExplanationOrchestrator failed: %s", exc, exc_info=True)
             return {"status": "error", "message": str(exc)}
 
 
@@ -224,16 +258,16 @@ class RiskOrchestrator:
         Creates alerts if thresholds breached.
         """
         try:
-            logger.info("🛡️  RiskOrchestrator: evaluating %s (%s)", symbol, timeframe)
+            logger.info("  RiskOrchestrator: evaluating %s (%s)", symbol, timeframe)
 
             # Check prerequisites
             prediction = await self.predictions_repo.get_latest(symbol, timeframe)
             if not prediction:
-                logger.warning("  ⚠️  No prediction for risk evaluation — using defaults")
+                logger.warning("    No prediction for risk evaluation — using defaults")
 
             features_doc = await self.features_repo.get_latest(symbol, timeframe)
             if not features_doc:
-                logger.warning("  ⚠️  No features for risk evaluation — using defaults")
+                logger.warning("    No features for risk evaluation — using defaults")
 
             # Evaluate risk
             result = await self.risk_svc.evaluate_risk(
@@ -251,18 +285,18 @@ class RiskOrchestrator:
             if result.get("status") in ["completed", "signal"]:
                 alerts_count = len(result.get("alerts_created", []))
                 logger.info(
-                    "  ✅ Risk evaluated: score=%d, level=%s, %d alerts created",
+                    "   Risk evaluated: score=%d, level=%s, %d alerts created",
                     result.get("risk_score", 0),
                     result.get("risk_level", "unknown"),
                     alerts_count,
                 )
             else:
-                logger.warning("  ⚠️  Risk evaluation: %s", result.get("message", "unknown"))
+                logger.warning("    Risk evaluation: %s", result.get("message", "unknown"))
 
             return result
 
-        except Exception as exc:
-            logger.error("  ❌ RiskOrchestrator failed: %s", exc, exc_info=True)
+        except (Exception, ValueError, TypeError, KeyError) as exc:
+            logger.error("   RiskOrchestrator failed: %s", exc, exc_info=True)
             return {"status": "error", "message": str(exc)}
 
 
@@ -292,7 +326,7 @@ class AlertOrchestrator:
         Returns alert list for broadcasting.
         """
         try:
-            logger.info("🚨 AlertOrchestrator: checking alerts for %s (%s)", symbol, timeframe)
+            logger.info(" AlertOrchestrator: checking alerts for %s (%s)", symbol, timeframe)
 
             alerts_created = []
 
@@ -312,9 +346,9 @@ class AlertOrchestrator:
             )
 
             if alerts_created:
-                logger.info("  ✅ %d alerts detected and stored", len(alerts_created))
+                logger.info("   %d alerts detected and stored", len(alerts_created))
             else:
-                logger.debug("  ℹ️  No alerts to create")
+                logger.debug("    No alerts to create")
 
             return {
                 "status": "completed",
@@ -322,8 +356,8 @@ class AlertOrchestrator:
                 "alerts_created": alerts_created,
             }
 
-        except Exception as exc:
-            logger.error("  ❌ AlertOrchestrator failed: %s", exc, exc_info=True)
+        except (Exception, ValueError, TypeError, KeyError) as exc:
+            logger.error("   AlertOrchestrator failed: %s", exc, exc_info=True)
             return {"status": "error", "message": str(exc)}
 
     async def _detect_prediction_change(self, symbol: str, timeframe: str) -> list[str]:
@@ -362,10 +396,10 @@ class AlertOrchestrator:
                     symbol, "prediction_change", severity, message
                 )
                 alerts.append(alert_id)
-                logger.info("  🔔 Prediction change alert: %s", alert_id)
+                logger.info("   Prediction change alert: %s", alert_id)
 
-        except Exception as exc:
-            logger.warning("  ⚠️  Prediction change detection failed: %s", exc)
+        except (Exception, ValueError, TypeError, KeyError) as exc:
+            logger.warning("    Prediction change detection failed: %s", exc)
 
         return alerts
 
@@ -403,10 +437,10 @@ class AlertOrchestrator:
                         symbol, "volatility_spike", severity, message
                     )
                     alerts.append(alert_id)
-                    logger.info("  🔔 Volatility spike alert: %s", alert_id)
+                    logger.info("   Volatility spike alert: %s", alert_id)
 
-        except Exception as exc:
-            logger.warning("  ⚠️  Volatility spike detection failed: %s", exc)
+        except (Exception, ValueError, TypeError, KeyError) as exc:
+            logger.warning("    Volatility spike detection failed: %s", exc)
 
         return alerts
 
@@ -435,7 +469,7 @@ class AlertOrchestrator:
                     symbol, "risk_breach", "critical", message
                 )
                 alerts.append(alert_id)
-                logger.info("  🔔 Risk breach alert: %s", alert_id)
+                logger.info("   Risk breach alert: %s", alert_id)
 
             # Check drawdown breach
             if drawdown_breach:
@@ -449,10 +483,10 @@ class AlertOrchestrator:
                     symbol, "drawdown_breach", "critical", message
                 )
                 alerts.append(alert_id)
-                logger.info("  🔔 Drawdown breach alert: %s", alert_id)
+                logger.info("   Drawdown breach alert: %s", alert_id)
 
-        except Exception as exc:
-            logger.warning("  ⚠️  Risk threshold detection failed: %s", exc)
+        except (Exception, ValueError, TypeError, KeyError) as exc:
+            logger.warning("    Risk threshold detection failed: %s", exc)
 
         return alerts
 

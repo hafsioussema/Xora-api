@@ -2,7 +2,7 @@
 Real-time Orchestrator - Triggers pipeline execution on WebSocket/balance events.
 Phase 3: Event-driven pipeline triggering with < 100ms updates.
 """
-import logging
+import structlog
 import asyncio
 from typing import Optional, Dict
 from datetime import datetime, timezone, timedelta
@@ -15,6 +15,7 @@ from app.services.websocket_manager import BinanceWebSocketManager, get_ws_manag
 from app.services.portfolio_change_detector import PortfolioChangeDetector
 from app.services.data_collector import DataCollectorService
 from app.services.feature_engineering import FeatureEngineeringService
+from app.services.macro_alerts import MacroAlertsService
 from app.services.orchestrators import (
     PredictionOrchestrator,
     ExplanationOrchestrator,
@@ -23,7 +24,16 @@ from app.services.orchestrators import (
 )
 from app.services.orchestrators_portfolio import PortfolioOrchestrator
 
-logger = logging.getLogger(__name__)
+# ── Risk-tolerance → risk-per-trade mapping (BF-14 / BF-15) ─────────────────
+# Maps the trader profile's riskTolerance field to a risk-per-trade percentage.
+# Conservative = 1 % | Medium (default) = 2 % | Aggressive = 3 %
+_RISK_TOLERANCE_PCT_MAP: Dict[str, float] = {
+    "conservative": 1.0,
+    "medium":        2.0,
+    "aggressive":    3.0,
+}
+
+logger = structlog.get_logger(__name__)
 
 
 class RealTimeOrchestrator:
@@ -54,6 +64,36 @@ class RealTimeOrchestrator:
             'HBAR/USDT': 5.0,  # Alert on > 5% price move
         }
         self.enabled = True
+
+    # ── Profile helpers ──────────────────────────────────────────────────────
+
+    async def _resolve_risk_pct_for_users(self, user_ids: list[str]) -> float:
+        """
+        Return the *average* risk-per-trade % across the active user set.
+
+        When multiple users share the same signal (multi-user real-time mode),
+        we average their tolerances so the pipeline uses one representative
+        value for position sizing.  Falls back to 2.0 % if DB is unreachable
+        or no users are found.
+        """
+        if not user_ids:
+            return 2.0
+        try:
+            cursor = self.db["users"].find(
+                {"_id": {"$in": user_ids}},
+                {"riskTolerance": 1},
+            )
+            docs = await cursor.to_list(length=len(user_ids))
+            pcts = [
+                _RISK_TOLERANCE_PCT_MAP.get(
+                    str(doc.get("riskTolerance") or "medium"), 2.0
+                )
+                for doc in docs
+            ]
+            return round(sum(pcts) / len(pcts), 2) if pcts else 2.0
+        except Exception:
+            logger.debug("risk_pct_resolve_failed — using default 2.0", exc_info=True)
+            return 2.0
 
     @staticmethod
     def _parse_timeframe_seconds(timeframe: str) -> int:
@@ -101,10 +141,24 @@ class RealTimeOrchestrator:
         target_value = float(target_position.get("amount", 0.0) or 0.0) * float(target_position.get("avg_price", 0.0) or 0.0)
         current_exposure_pct = (target_value / portfolio_value) * 100.0 if portfolio_value > 0 else 0.0
 
+        # Fix peak portfolio value tracking
+        stored_peak = float(portfolio_doc.get("peak_portfolio_value", portfolio_value))
+        peak_portfolio_value = max(portfolio_value, stored_peak)
+        
+        if portfolio_value > stored_peak:
+            # Update DB asynchronously without blocking
+            import asyncio
+            asyncio.create_task(
+                self.db["sandbox_portfolios"].update_one(
+                    {"user_id": user_id},
+                    {"$set": {"peak_portfolio_value": peak_portfolio_value}}
+                )
+            )
+
         return {
             "portfolio_value": portfolio_value,
             "current_exposure_pct": max(0.0, min(current_exposure_pct, 100.0)),
-            "peak_portfolio_value": portfolio_value,
+            "peak_portfolio_value": peak_portfolio_value,
             "current_portfolio_value": portfolio_value,
         }
 
@@ -192,17 +246,17 @@ class RealTimeOrchestrator:
             # Register balance change listener
             self.change_detector.register_listener(self._on_balance_change)
             
-            logger.info("✅ Real-time Orchestrator initialized")
+            logger.info(" Real-time Orchestrator initialized")
             return True
         
-        except Exception as exc:
-            logger.error(f"❌ Failed to initialize: {exc}")
+        except (Exception, ValueError, TypeError, KeyError) as exc:
+            logger.error(f" Failed to initialize: {exc}")
             return False
 
     async def start_monitoring(self, symbol: str = "HBAR/USDT") -> bool:
         """Start monitoring a symbol for price changes."""
         if not self.ws_manager:
-            logger.warning("⚠️  WebSocket manager not initialized")
+            logger.warning("  WebSocket manager not initialized")
             return False
         
         try:
@@ -211,11 +265,11 @@ class RealTimeOrchestrator:
                 asyncio.create_task(self._on_price_update(symbol, price_data))
             
             await self.ws_manager.start_streaming(symbol, callback=price_callback)
-            logger.info(f"✅ Monitoring started for {symbol}")
+            logger.info(f" Monitoring started for {symbol}")
             return True
         
-        except Exception as exc:
-            logger.error(f"❌ Failed to start monitoring: {exc}")
+        except (Exception, ValueError, TypeError, KeyError) as exc:
+            logger.error(f" Failed to start monitoring: {exc}")
             return False
 
     async def stop_monitoring(self, symbol: str) -> bool:
@@ -235,7 +289,7 @@ class RealTimeOrchestrator:
                 return
 
             if self.realtime_enabled and self._is_candle_close_trigger(symbol, self.realtime_timeframe):
-                logger.info(f"🕯️ Candle-close trigger detected for {symbol} @ {self.realtime_timeframe}")
+                logger.info(f" Candle-close trigger detected for {symbol} @ {self.realtime_timeframe}")
                 await self._trigger_pipeline(
                     trigger_type='candle_close',
                     symbol=symbol,
@@ -248,15 +302,15 @@ class RealTimeOrchestrator:
             threshold = self.price_thresholds.get(symbol, 5.0)
 
             if change_pct >= threshold:
-                logger.info(f"📈 Price movement detected: {symbol} {change_pct:+.2f}%")
+                logger.info(f" Price movement detected: {symbol} {change_pct:+.2f}%")
                 await self._trigger_pipeline(
                     trigger_type='price_movement',
                     symbol=symbol,
                     data={'price': last_price, 'change_pct': change_pct}
                 )
 
-        except Exception as exc:
-            logger.error(f"❌ Price update handler error: {exc}")
+        except (Exception, ValueError, TypeError, KeyError) as exc:
+            logger.error(f" Price update handler error: {exc}")
 
     async def _on_balance_change(self, event: Dict):
         """
@@ -267,7 +321,7 @@ class RealTimeOrchestrator:
             if not self.enabled or self.pipeline_running:
                 return
 
-            logger.info(f"💰 Balance change event: {event['event_type']} ({event['severity']})")
+            logger.info(f" Balance change event: {event['event_type']} ({event['severity']})")
             
             if event['severity'] in ['high', 'medium']:
                 await self._trigger_pipeline(
@@ -275,8 +329,8 @@ class RealTimeOrchestrator:
                     data=event
                 )
 
-        except Exception as exc:
-            logger.error(f"❌ Balance change handler error: {exc}")
+        except (Exception, ValueError, TypeError, KeyError) as exc:
+            logger.error(f" Balance change handler error: {exc}")
 
     async def _trigger_pipeline(self, trigger_type: str, symbol: str = "HBAR/USDT", data: Dict = None) -> bool:
         """
@@ -291,16 +345,16 @@ class RealTimeOrchestrator:
             if self.last_pipeline_run:
                 elapsed = (now - self.last_pipeline_run).total_seconds()
                 if elapsed < self.min_pipeline_interval:
-                    logger.debug(f"⏱️  Pipeline rate-limited (ran {elapsed:.0f}s ago)")
+                    logger.debug(f"  Pipeline rate-limited (ran {elapsed:.0f}s ago)")
                     return False
 
             if self.pipeline_running:
-                logger.warning("⏳ Pipeline already running")
+                logger.warning(" Pipeline already running")
                 return False
 
             self.pipeline_running = True
             logger.info(f"\n{'='*70}")
-            logger.info(f"🚀 REAL-TIME PIPELINE TRIGGERED: {trigger_type}")
+            logger.info(f" REAL-TIME PIPELINE TRIGGERED: {trigger_type}")
             logger.info(f"{'='*70}")
 
             try:
@@ -335,6 +389,19 @@ class RealTimeOrchestrator:
                 current_position = await portfolio_orch.get_position_allocation(symbol)
                 current_exposure_pct = current_position.get('pct_of_portfolio', 0.0) * 100
 
+                # Resolve risk-per-trade from active users' profile riskTolerance (BF-14)
+                active_user_ids = await self.db["decision_alert_preferences"].distinct(
+                    "user_id", {"enabled": True}
+                )
+                risk_per_trade_pct = await self._resolve_risk_pct_for_users(
+                    [str(uid) for uid in active_user_ids if uid]
+                )
+                logger.info(
+                    "   risk_per_trade_pct=%.1f%% (from %d active user profiles)",
+                    risk_per_trade_pct,
+                    len(active_user_ids),
+                )
+
                 risk_result = await risk_orch.evaluate(
                     symbol=symbol,
                     timeframe="1h",
@@ -342,13 +409,32 @@ class RealTimeOrchestrator:
                     current_exposure_pct=current_exposure_pct,
                     peak_portfolio_value=portfolio_value,
                     current_portfolio_value=portfolio_value,
-                    risk_per_trade_pct=2.0,
+                    risk_per_trade_pct=risk_per_trade_pct,
                     max_exposure_pct=25.0,
                     max_drawdown_pct=10.0,
                 )
 
-                logger.info("[6/6] Checking alerts...")
+                logger.info("[6/6] Checking price & risk alerts...")
                 alert_result = await alert_orch.check_and_broadcast(symbol, "1h")
+
+                # Stage [6b/6]: Evaluate macro event alert rules (BF-20)
+                # Fire-and-forget — a macro DB miss must never stall the pipeline.
+                logger.info("[6b/6] Evaluating macro event rules...")
+                try:
+                    macro_svc = MacroAlertsService(self.db)
+                    macro_alert_ids = await macro_svc.evaluate_rules()
+                    if macro_alert_ids:
+                        logger.info(
+                            "   %d macro alert(s) created: %s",
+                            len(macro_alert_ids),
+                            macro_alert_ids,
+                        )
+                    else:
+                        logger.debug("    No macro alerts triggered")
+                except (Exception, ValueError, TypeError, KeyError) as macro_exc:
+                    logger.warning(
+                        "    Macro alert evaluation skipped: %s", macro_exc
+                    )
 
                 if self.realtime_enabled:
                     await self._run_event_driven_decisions(
@@ -358,12 +444,12 @@ class RealTimeOrchestrator:
                     )
 
                 self.last_pipeline_run = now
-                logger.info(f"✅ REAL-TIME PIPELINE COMPLETE (triggered by {trigger_type})")
+                logger.info(f" REAL-TIME PIPELINE COMPLETE (triggered by {trigger_type})")
                 logger.info(f"{'='*70}\n")
                 return True
 
-            except Exception as exc:
-                logger.error(f"❌ Pipeline execution failed: {exc}", exc_info=True)
+            except (Exception, ValueError, TypeError, KeyError) as exc:
+                logger.error(f" Pipeline execution failed: {exc}", exc_info=True)
                 return False
 
         finally:
@@ -382,26 +468,28 @@ class RealTimeOrchestrator:
 
     async def shutdown(self):
         """Gracefully shutdown real-time monitoring."""
-        logger.info("🛑 Shutting down real-time orchestrator...")
+        logger.info(" Shutting down real-time orchestrator...")
         
         if self.ws_manager:
             await self.ws_manager.stop_all_streams()
             await self.ws_manager.close()
         
         self.enabled = False
-        logger.info("✅ Real-time orchestrator shutdown complete")
+        logger.info(" Real-time orchestrator shutdown complete")
 
 
 # Global singleton
 _rt_orchestrator: Optional[RealTimeOrchestrator] = None
+_rt_lock = asyncio.Lock()
 
 
 async def get_realtime_orchestrator(db: AsyncIOMotorDatabase) -> RealTimeOrchestrator:
     """Get or create global real-time orchestrator."""
     global _rt_orchestrator
     
-    if _rt_orchestrator is None:
-        _rt_orchestrator = RealTimeOrchestrator(db)
-        await _rt_orchestrator.initialize()
-    
-    return _rt_orchestrator
+    async with _rt_lock:
+        if _rt_orchestrator is None:
+            _rt_orchestrator = RealTimeOrchestrator(db)
+            await _rt_orchestrator.initialize()
+        
+        return _rt_orchestrator

@@ -1,5 +1,8 @@
 import { Injectable, Logger } from '@nestjs/common';
-import { AIWorkflowOrchestratorService } from './ai-workflow-orchestrator.service';
+import {
+    AIProviderGenerationConfig,
+    AIWorkflowOrchestratorService,
+} from './ai-workflow-orchestrator.service';
 
 /**
  * Result of a RAG-based workflow generation
@@ -40,6 +43,7 @@ export class RAGWorkflowGeneratorService {
             integrations?: string[];
             category?: string;
             topK?: number;
+            providerConfig?: AIProviderGenerationConfig;
         } = {},
     ): Promise<RAGGenerationResult> {
         // Delegate to shared orchestrator with 'create' mode

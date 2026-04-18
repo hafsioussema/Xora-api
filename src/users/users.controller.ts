@@ -242,7 +242,8 @@ export class UsersController {
   })
   async getProfile(@Req() req: any) {
     try {
-      const user = await this.usersService.findById(req.user.userId);
+      const userBase = await this.usersService.findById(req.user.userId);
+      const user = userBase ? await this.usersService.grantDailyPctBonusIfDue(userBase._id.toString()) || userBase : null;
       if (!user) {
         throw new HttpException('Utilisateur non trouvé', HttpStatus.NOT_FOUND);
       }

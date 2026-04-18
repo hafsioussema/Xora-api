@@ -14,6 +14,9 @@ import { CreateUserDto, UpdateUserDto } from './dto/user.dto';
 @Injectable()
 export class UsersService {
   private readonly logger = new Logger(UsersService.name);
+  private readonly welcomePctBonus = 30;
+  private readonly dailyPctBonus = 3;
+  private readonly dailyPctBonusWindowMs = 24 * 60 * 60 * 1000;
 
   constructor(@InjectModel(User.name) private userModel: Model<UserDocument>) { }
 
@@ -30,6 +33,8 @@ export class UsersService {
       : createUserDto;
 
     const newUser = new this.userModel(userWithHashedPassword);
+    newUser.pctBalance = this.welcomePctBonus;
+    newUser.lastPctGrantAt = new Date();
     return newUser.save();
   }
 
@@ -67,6 +72,31 @@ export class UsersService {
     return this.userModel.findByIdAndUpdate(id, updateUserDto, {
       new: true,
     });
+  }
+
+  /**
+   * Attribuer le bonus quotidien PCT si le dernier crédit date d'au moins 24h.
+   */
+  async grantDailyPctBonusIfDue(id: string): Promise<UserDocument | null> {
+    const user = await this.userModel.findById(id);
+    if (!user) {
+      return null;
+    }
+
+    const lastGrant = user.lastPctGrantAt ? new Date(user.lastPctGrantAt) : null;
+    const due = !lastGrant || (Date.now() - lastGrant.getTime()) >= this.dailyPctBonusWindowMs;
+    if (!due) {
+      return user;
+    }
+
+    return this.userModel.findByIdAndUpdate(
+      id,
+      {
+        $inc: { pctBalance: this.dailyPctBonus },
+        $set: { lastPctGrantAt: new Date() },
+      },
+      { new: true },
+    );
   }
 
   /**
@@ -172,6 +202,8 @@ export class UsersService {
       walletAddress: normalizedWallet,
       walletLinkVerifiedAt: new Date(),
       isVerified: true,
+      pctBalance: this.welcomePctBonus,
+      lastPctGrantAt: new Date(),
       // ── BF-02: Trader profile smart defaults ──
       traderLevel: 'beginner',
       preferredMarkets: [],

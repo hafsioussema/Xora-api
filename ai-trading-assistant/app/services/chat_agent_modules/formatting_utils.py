@@ -12,12 +12,12 @@ Responsibilities:
 - Generate structured responses
 """
 
-import logging
+import structlog
 from typing import Dict, Any, Optional, List
 from datetime import datetime
 import re
 
-logger = logging.getLogger(__name__)
+logger = structlog.get_logger(__name__)
 
 
 class ResponseFormatter:
@@ -25,14 +25,14 @@ class ResponseFormatter:
     
     # Emoji mappings for verdicts
     VERDICT_EMOJI = {
-        "bullish": "🟢",
-        "bearish": "🔴",
-        "neutral": "🟡",
-        "good": "🟢",
-        "bad": "🔴",
-        "wait": "🟡",
-        "risky": "🔴",
-        "safe": "🟢",
+        "bullish": "",
+        "bearish": "",
+        "neutral": "",
+        "good": "",
+        "bad": "",
+        "wait": "",
+        "risky": "",
+        "safe": "",
     }
     
     @staticmethod
@@ -77,13 +77,13 @@ class ResponseFormatter:
         symbol = output.get('symbol', 'Unknown')
         price = output.get('price', 0)
         
-        return f"💰 **{symbol}**: ${price:,.6f}"
+        return f" **{symbol}**: ${price:,.6f}"
     
     @staticmethod
     def _format_trade(output: dict, tool_name: str) -> str:
         """Format trade output."""
         action = "Bought" if tool_name == "buy" else "Sold"
-        emoji = "🟢" if tool_name == "buy" else "🔴"
+        emoji = "" if tool_name == "buy" else ""
         
         amount = output.get('amount', 0)
         symbol = output.get('symbol', 'Unknown')
@@ -103,7 +103,7 @@ class ResponseFormatter:
         total_value = output.get('total_value', 0)
         
         lines = [
-            f"👛 **Portfolio**",
+            f" **Portfolio**",
             f"Total Value: **${total_value:,.2f}**",
             f"USDT: ${usdt_balance:,.2f}",
         ]
@@ -126,7 +126,7 @@ class ResponseFormatter:
         pred = output.get('prediction', 'neutral').upper()
         conf = output.get('confidence', 0) * 100
         
-        emoji = "📈" if pred == "BULLISH" else "📉" if pred == "BEARISH" else "➡️"
+        emoji = "" if pred == "BULLISH" else "" if pred == "BEARISH" else ""
         
         return f"{emoji} **Prediction: {pred}**\nConfidence: {conf:.1f}%"
     
@@ -136,7 +136,7 @@ class ResponseFormatter:
         score = output.get('risk_score', 0)
         level = output.get('risk_level', 'unknown').upper()
         
-        return f"🛡️ **Risk Level: {level}** (Score: {score:.1f}/100)"
+        return f" **Risk Level: {level}** (Score: {score:.1f}/100)"
     
     @staticmethod
     def _format_explanation(output: dict) -> str:
@@ -144,7 +144,7 @@ class ResponseFormatter:
         # If the orchestrator already provided a narrative, use it
         narrative = output.get('narrative')
         if narrative:
-            return f"📊 **Market Analysis**\n\n{narrative}"
+            return f" **Market Analysis**\n\n{narrative}"
 
         # Build a narrative from the structured data
         symbol = output.get('symbol', 'Unknown')
@@ -154,15 +154,15 @@ class ResponseFormatter:
         status = output.get('status', '')
 
         if status == 'no_prediction':
-            return f"📊 **Market Analysis** — {symbol}\n\nNo prediction data available yet. Run a prediction first."
+            return f" **Market Analysis** — {symbol}\n\nNo prediction data available yet. Run a prediction first."
 
         if status == 'error':
-            return f"📊 **Market Analysis** — {symbol}\n\n⚠️ {output.get('message', 'Explanation service error.')}"
+            return f" **Market Analysis** — {symbol}\n\n {output.get('message', 'Explanation service error.')}"
 
-        lines = [f"📊 **Market Analysis** — {symbol}"]
+        lines = [f" **Market Analysis** — {symbol}"]
 
         if prediction:
-            emoji = "📈" if prediction.lower() == "bullish" else "📉" if prediction.lower() == "bearish" else "➡️"
+            emoji = "" if prediction.lower() == "bullish" else "" if prediction.lower() == "bearish" else ""
             conf_pct = confidence * 100 if isinstance(confidence, float) and confidence <= 1 else confidence
             lines.append(f"\n{emoji} **Direction: {prediction.upper()}** (Confidence: {conf_pct:.1f}%)")
 
@@ -196,12 +196,12 @@ class ResponseFormatter:
             return response
         
         source_labels = {
-            "greeting_response": "✅ Generated from greeting",
-            "fallback_parser": "📝 Generated from local parser",
-            "rag_history": "📚 Based on previous conversation",
-            "market_data": "📊 Using live market data",
-            "ml_prediction": "🤖 AI prediction",
-            "risk_engine": "🛡️ Risk analysis",
+            "greeting_response": " Generated from greeting",
+            "fallback_parser": " Generated from local parser",
+            "rag_history": " Based on previous conversation",
+            "market_data": " Using live market data",
+            "ml_prediction": " AI prediction",
+            "risk_engine": " Risk analysis",
         }
         
         lines = [response, "", "---"]
@@ -364,7 +364,7 @@ class ResponseBuilder:
     def build_error_response(error_message: str, tool: str = "none") -> Dict[str, Any]:
         """Build error response."""
         return {
-            "response": f"❌ {error_message}",
+            "response": f" {error_message}",
             "tool": tool,
             "confidence": 0.0,
             "error": True,

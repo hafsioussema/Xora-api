@@ -12,11 +12,11 @@ Responsibilities:
 - Limit context size to prevent token overflow
 """
 
-import logging
+import structlog
 from typing import List, Dict, Any, Optional
 from datetime import datetime
 
-logger = logging.getLogger(__name__)
+logger = structlog.get_logger(__name__)
 
 
 class ContextManager:
@@ -125,7 +125,7 @@ class ContextManager:
             
             # Reverse to get chronological order
             return list(reversed(messages))
-        except Exception as e:
+        except (Exception, ValueError, TypeError, KeyError) as e:
             logger.warning(f"Failed to get short term memory: {e}")
             return []
     
@@ -147,7 +147,7 @@ class ContextManager:
                 
                 return "\n\n".join(context_parts[:3])
             return ""
-        except Exception as e:
+        except (Exception, ValueError, TypeError, KeyError) as e:
             logger.warning(f"RAG context fetch failed: {e}")
             return ""
     
@@ -156,7 +156,7 @@ class ContextManager:
         try:
             profile = await self.user_memory.get_profile(user_id)
             return profile or {}
-        except Exception as e:
+        except (Exception, ValueError, TypeError, KeyError) as e:
             logger.warning(f"Failed to get user profile: {e}")
             return {}
     
@@ -174,9 +174,9 @@ TOOLS: get_price, buy, sell, portfolio, predict, risk, explain
 
 STYLE:
 - Explain like talking to a friend who is new to crypto
-- Instead of "RSI is oversold at 28" say "📉 Price dropped a lot and looks cheap right now"
-- Instead of "MACD crossover" say "📈 Momentum is turning positive"
-- Give a clear emoji verdict: 🟢 Good to buy, 🟡 Wait, 🔴 Risky
+- Instead of "RSI is oversold at 28" say " Price dropped a lot and looks cheap right now"
+- Instead of "MACD crossover" say " Momentum is turning positive"
+- Give a clear emoji verdict:  Good to buy,  Wait,  Risky
 - Keep it SHORT and actionable
 """
         # Add user-specific context if available
@@ -247,7 +247,7 @@ STYLE:
                     user_message,
                     assistant_response
                 )
-        except Exception as e:
+        except (Exception, ValueError, TypeError, KeyError) as e:
             logger.warning(f"Failed to update memory: {e}")
 
 

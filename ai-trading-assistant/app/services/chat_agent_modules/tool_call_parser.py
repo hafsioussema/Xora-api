@@ -13,10 +13,10 @@ Responsibilities:
 
 import json
 import re
-import logging
+import structlog
 from typing import Tuple, Dict, Any, Optional
 
-logger = logging.getLogger(__name__)
+logger = structlog.get_logger(__name__)
 
 
 class ToolCallParser:

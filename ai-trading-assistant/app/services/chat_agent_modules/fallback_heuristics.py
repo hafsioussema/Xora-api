@@ -12,12 +12,12 @@ Responsibilities:
 """
 
 import re
-import logging
+import structlog
 from typing import Optional, Dict, Any, Tuple
 from datetime import datetime
 import random
 
-logger = logging.getLogger(__name__)
+logger = structlog.get_logger(__name__)
 
 
 class FallbackHeuristics:
@@ -64,24 +64,24 @@ class FallbackHeuristics:
     
     # Response templates
     GREETING_RESPONSES = [
-        "👋 Hey there! I'm MarketMind, your crypto trading assistant. Ask me anything about HBAR or other cryptocurrencies!",
-        "🌟 Hello! I can help you check prices, analyze markets, or manage your portfolio. What would you like to do?",
-        "🤖 Hi! I'm here to help with your trading. I can check prices, run predictions, or explain market conditions.",
+        " Hey there! I'm MarketMind, your crypto trading assistant. Ask me anything about HBAR or other cryptocurrencies!",
+        " Hello! I can help you check prices, analyze markets, or manage your portfolio. What would you like to do?",
+        " Hi! I'm here to help with your trading. I can check prices, run predictions, or explain market conditions.",
     ]
     
     FALLBACK_RESPONSES = {
         "get_price": {
-            "hb": "💰 HBAR is currently trading at ${price}. Would you like more details or want to make a trade?",
+            "hb": " HBAR is currently trading at ${price}. Would you like more details or want to make a trade?",
             "btc": "₿ Bitcoin (BTC) is currently at ${price}. Let me know if you'd like more info!",
             "eth": "Ξ Ethereum (ETH) is currently at ${price}. What would you like to know?",
             "default": "I can check the current price for you. Which crypto would you like to know about?",
         },
-        "buy": "🟢 I can help you buy crypto! Please specify the amount and which coin you'd like to purchase.",
-        "sell": "🔴 I can help you sell! Please tell me how much and which coin you'd like to sell.",
-        "portfolio": "📊 Let me check your portfolio holdings...",
-        "predict": "📈 I'm analyzing the market... I can provide predictions based on technical indicators.",
-        "risk": "🛡️ I can analyze the risk level. Which crypto would you like me to check?",
-        "explain": "📊 I can explain market conditions. What specific aspect would you like to understand better?",
+        "buy": " I can help you buy crypto! Please specify the amount and which coin you'd like to purchase.",
+        "sell": " I can help you sell! Please tell me how much and which coin you'd like to sell.",
+        "portfolio": " Let me check your portfolio holdings...",
+        "predict": " I'm analyzing the market... I can provide predictions based on technical indicators.",
+        "risk": " I can analyze the risk level. Which crypto would you like me to check?",
+        "explain": " I can explain market conditions. What specific aspect would you like to understand better?",
     }
     
     @staticmethod
@@ -236,13 +236,13 @@ class FallbackHeuristics:
         if intent is None:
             # No specific intent detected, return help message
             return {
-                "response": "🤔 I'm not sure what you're asking. I can help with:\n"
-                           "• 📊 Checking prices\n"
-                           "• 🟢 Buying crypto\n"
-"• 🔴 Selling crypto\n"
-                           "• 📈 Market predictions\n"
-                           "• 🛡️ Risk analysis\n"
-                           "• 💼 Portfolio check\n\n"
+                "response": " I'm not sure what you're asking. I can help with:\n"
+                           "•  Checking prices\n"
+                           "•  Buying crypto\n"
+"•  Selling crypto\n"
+                           "•  Market predictions\n"
+                           "•  Risk analysis\n"
+                           "•  Portfolio check\n\n"
                            "What would you like to do?",
                 "intent": "help",
                 "tool": "none",

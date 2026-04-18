@@ -303,6 +303,78 @@ export class N8nService {
         };
     }
 
+    private sanitizeWorkflowForStorage(workflow: any): Record<string, any> {
+        if (!workflow || typeof workflow !== 'object' || Array.isArray(workflow)) {
+            return {
+                name: `Workflow-${Date.now()}`,
+                nodes: [],
+                connections: {},
+                settings: {},
+            };
+        }
+
+        const safe: Record<string, any> = {
+            name: typeof workflow.name === 'string' && workflow.name.trim().length > 0
+                ? workflow.name
+                : `Workflow-${Date.now()}`,
+            nodes: Array.isArray(workflow.nodes) ? workflow.nodes : [],
+            connections:
+                workflow.connections && typeof workflow.connections === 'object' && !Array.isArray(workflow.connections)
+                    ? workflow.connections
+                    : {},
+            settings:
+                workflow.settings && typeof workflow.settings === 'object' && !Array.isArray(workflow.settings)
+                    ? workflow.settings
+                    : {},
+        };
+
+        return safe;
+    }
+
+    private async sleep(ms: number): Promise<void> {
+        await new Promise((resolve) => setTimeout(resolve, ms));
+    }
+
+    private async getWorkflowWithRetry(
+        n8nWorkflowId: string,
+        expectedNodeCount: number,
+    ): Promise<any> {
+        const maxAttempts = expectedNodeCount > 0 ? 6 : 1;
+        let lastWorkflow: any = null;
+
+        for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+            try {
+                const workflow = await this.getWorkflow(n8nWorkflowId);
+                lastWorkflow = workflow;
+
+                const currentNodeCount = Array.isArray(workflow?.nodes) ? workflow.nodes.length : 0;
+                if (expectedNodeCount <= 0 || currentNodeCount > 0) {
+                    if (attempt > 1) {
+                        this.logger.log(
+                            `Workflow ${n8nWorkflowId} became ready on attempt ${attempt}/${maxAttempts} (nodes=${currentNodeCount})`,
+                        );
+                    }
+                    return workflow;
+                }
+
+                this.logger.warn(
+                    `Workflow ${n8nWorkflowId} fetched without nodes on attempt ${attempt}/${maxAttempts}; retrying...`,
+                );
+            } catch (error: any) {
+                if (attempt === maxAttempts) {
+                    throw error;
+                }
+                this.logger.warn(
+                    `Retrying workflow fetch ${n8nWorkflowId} after error on attempt ${attempt}/${maxAttempts}: ${error?.message || error}`,
+                );
+            }
+
+            await this.sleep(Math.min(1200, 250 * attempt));
+        }
+
+        return lastWorkflow;
+    }
+
     /**
      * Creates a Telegram API credential in n8n.
      * @param botToken The Telegram Bot Token from @BotFather
@@ -775,18 +847,32 @@ export class N8nService {
         // Step 6: Fetch the full deployed workflow JSON for storage in DB
         let fullN8nJson = workflowJson;
         try {
-            fullN8nJson = await this.getWorkflow(id);
+            const expectedNodeCount = Array.isArray(workflowJson?.nodes) ? workflowJson.nodes.length : 0;
+            fullN8nJson = await this.getWorkflowWithRetry(id, expectedNodeCount);
+
+            const fetchedNodeCount = Array.isArray(fullN8nJson?.nodes) ? fullN8nJson.nodes.length : 0;
+            if (expectedNodeCount > 0 && fetchedNodeCount === 0) {
+                this.logger.warn(
+                    `Workflow ${id} fetched empty after create (expected ~${expectedNodeCount} nodes). Re-applying workflow payload...`,
+                );
+                await this.updateWorkflow(id, workflowJson);
+                await this.sleep(450);
+                fullN8nJson = await this.getWorkflowWithRetry(id, expectedNodeCount);
+            }
+
             const fetchedSummary = this.summarizeWorkflowForLogs(fullN8nJson);
             this.logger.log(`Workflow fetched from n8n after deploy: ${JSON.stringify(fetchedSummary)}`);
         } catch {
             this.logger.warn(`Could not fetch full workflow JSON for ${id}, using generated instead`);
         }
 
+        const sanitizedForStorage = this.sanitizeWorkflowForStorage(fullN8nJson);
+
         return {
             n8nWorkflowId: id,
             n8nActive: active,
             n8nCredentialId: platformCredId,
-            n8nWorkflowJson: fullN8nJson,
+            n8nWorkflowJson: sanitizedForStorage,
         };
     }
 

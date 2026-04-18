@@ -95,7 +95,7 @@ export class EditorController {
     );
 
     const editorBaseUrl = this.getEditorBaseUrl();
-    const iframeUrl = `${editorBaseUrl}/workflow/${workflow.n8nWorkflowId}?sessionToken=${encodeURIComponent(session.sessionToken)}&pcWorkflowId=${encodeURIComponent(body.workflowId)}`;
+    const iframeUrl = `${editorBaseUrl}/workflow/${workflow.n8nWorkflowId}?sessionToken=${encodeURIComponent(session.sessionToken)}&pcWorkflowId=${encodeURIComponent(workflow.n8nWorkflowId)}&pcTs=${Date.now()}`;
 
     this.logger.log(`Editor session created for workflow ${body.workflowId} (n8n: ${workflow.n8nWorkflowId})`);
 

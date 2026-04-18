@@ -145,12 +145,48 @@ export class WorkflowsService {
                 { ...metadata, googleSheetsCredId, gmailCredId, googleCalendarCredId },
             );
 
+            const persistedWorkflowJson =
+                result?.n8nWorkflowJson &&
+                    typeof result.n8nWorkflowJson === 'object' &&
+                    !Array.isArray(result.n8nWorkflowJson)
+                    ? {
+                        name:
+                            typeof result.n8nWorkflowJson.name === 'string' && result.n8nWorkflowJson.name.trim().length > 0
+                                ? result.n8nWorkflowJson.name
+                                : createWorkflowDto.name,
+                        nodes: Array.isArray(result.n8nWorkflowJson.nodes)
+                            ? result.n8nWorkflowJson.nodes
+                            : [],
+                        connections:
+                            result.n8nWorkflowJson.connections &&
+                                typeof result.n8nWorkflowJson.connections === 'object' &&
+                                !Array.isArray(result.n8nWorkflowJson.connections)
+                                ? result.n8nWorkflowJson.connections
+                                : {},
+                        settings:
+                            result.n8nWorkflowJson.settings &&
+                                typeof result.n8nWorkflowJson.settings === 'object' &&
+                                !Array.isArray(result.n8nWorkflowJson.settings)
+                                ? result.n8nWorkflowJson.settings
+                                : {},
+                    }
+                    : {
+                        name: createWorkflowDto.name,
+                        nodes: [],
+                        connections: {},
+                        settings: {},
+                    };
+
+            this.logger.log(
+                `Persisting workflow ${createWorkflowDto.name} with nodes=${persistedWorkflowJson.nodes.length} connections=${Object.keys(persistedWorkflowJson.connections).length}`,
+            );
+
             const createdWorkflow = new this.workflowModel({
                 ...createWorkflowDto,
                 userId,
                 n8nWorkflowId: result.n8nWorkflowId,
                 n8nActive: result.n8nActive,
-                n8nWorkflowJson: result.n8nWorkflowJson,
+                n8nWorkflowJson: persistedWorkflowJson,
                 templateId: createWorkflowDto.templateId,
                 metadata, // Save the updated metadata with WEBHOOK_ID
                 webhookConfigStatus: 'pending'

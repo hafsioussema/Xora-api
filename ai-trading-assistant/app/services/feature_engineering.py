@@ -4,7 +4,7 @@ Reads raw market / on-chain / sentiment data and computes a full
 feature vector using technical indicators, sentiment, and time features.
 Stores results in the features collection with incremental logic.
 """
-import logging
+import structlog
 from datetime import datetime, timezone
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
@@ -28,7 +28,7 @@ from app.services.indicators import (
     compute_price_action,
 )
 
-logger = logging.getLogger(__name__)
+logger = structlog.get_logger(__name__)
 
 # Minimum candles needed for the slowest indicator (MACD 26+9)
 MIN_CANDLES = 40
@@ -65,7 +65,7 @@ class FeatureEngineeringService:
         For each candle timestamp, we compute a full feature vector using
         a rolling window of closes/volumes up to that point.
         """
-        logger.info("🔧 Computing features for %s (%s) [lookback=%d]", symbol, timeframe, lookback)
+        logger.info(" Computing features for %s (%s) [lookback=%d]", symbol, timeframe, lookback)
 
         # ── 1. Fetch raw candle data (sorted descending → reverse) ───
         candles = await self.market_repo.get_candles(symbol, timeframe, limit=lookback)
@@ -137,7 +137,7 @@ class FeatureEngineeringService:
             computed += 1
 
         logger.info(
-            "  ✅ Features computed: %d new, %d skipped (already existed)",
+            "   Features computed: %d new, %d skipped (already existed)",
             computed, skipped,
         )
 
@@ -242,7 +242,7 @@ class FeatureEngineeringService:
                     "sentiment_score": records[0].get("sentiment_score", 0.0),
                     "sentiment_volume": records[0].get("volume", 0),
                 }
-        except Exception as exc:
+        except (Exception, ValueError, TypeError, KeyError) as exc:
             logger.warning("Could not fetch sentiment: %s", exc)
         return {"sentiment_score": None, "sentiment_volume": None}
 
@@ -259,7 +259,7 @@ class FeatureEngineeringService:
                 "onchain_supply": supply[0]["value"] if supply else None,
                 "onchain_activity": activity[0]["value"] if activity else None,
             }
-        except Exception as exc:
+        except (Exception, ValueError, TypeError, KeyError) as exc:
             logger.warning("Could not fetch on-chain data: %s", exc)
         return {"onchain_supply": None, "onchain_activity": None}
 

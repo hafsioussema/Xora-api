@@ -2,10 +2,10 @@
 SHAP-based feature importance calculator.
 Computes SHAP values for a prediction and returns ranked features.
 """
-import logging
+import structlog
 from pathlib import Path
 
-logger = logging.getLogger(__name__)
+logger = structlog.get_logger(__name__)
 
 _shap_available = False
 try:
@@ -82,7 +82,7 @@ def _compute_shap(
 
         return {name: float(values[i]) for i, name in enumerate(feature_names)}
 
-    except Exception as exc:
+    except (Exception, ValueError, TypeError, KeyError) as exc:
         logger.warning("SHAP computation failed: %s — using fallback", exc)
         return {}
 

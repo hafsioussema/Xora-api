@@ -6,7 +6,7 @@ when no trained ML models are available.
 This provides immediate prediction value without requiring the full
 ML training pipeline (data collection → feature engineering → training).
 """
-import logging
+import structlog
 from datetime import datetime, timezone
 from typing import Optional
 
@@ -20,7 +20,7 @@ from app.services.indicators import (
     compute_volume_features,
 )
 
-logger = logging.getLogger(__name__)
+logger = structlog.get_logger(__name__)
 
 
 class IndicatorPredictor:
@@ -68,8 +68,8 @@ class IndicatorPredictor:
                 collector = DataCollectorService(self.market_repo.db)
                 await collector.collect_market_data(symbol=symbol, timeframe=timeframe, limit=max(limit, 200))
                 candles = await self.market_repo.get_candles(symbol, timeframe, limit=max(limit, 200))
-            except Exception as exc:
-                logger.warning("  ⚠️ IndicatorPredictor auto-fetch failed for %s (%s): %s", symbol, timeframe, exc)
+            except (Exception, ValueError, TypeError, KeyError) as exc:
+                logger.warning("   IndicatorPredictor auto-fetch failed for %s (%s): %s", symbol, timeframe, exc)
 
         if not candles or len(candles) < 40:
             return {
@@ -178,11 +178,11 @@ class IndicatorPredictor:
             }
 
         logger.info(
-            "📊 Indicator prediction: %s (conf=%.0f%%) — %s",
+            " Indicator prediction: %s (conf=%.0f%%) — %s",
             prediction, confidence * 100, ", ".join(reasons) or "mixed signals",
         )
 
-        return {
+        result = {
             "status": "predicted",
             "symbol": symbol,
             "timeframe": timeframe,
@@ -203,6 +203,29 @@ class IndicatorPredictor:
             "reasons": reasons,
             "created_at": datetime.now(timezone.utc).isoformat(),
         }
+
+        # Store indicator prediction for backtesting/tracking
+        try:
+            from app.repositories.predictions_repo import PredictionsRepository
+            prediction_doc = {
+                "timestamp": datetime.now(timezone.utc),
+                "symbol": symbol,
+                "timeframe": timeframe,
+                "prediction": prediction,
+                "confidence": confidence,
+                "probabilities": probabilities,
+                "model_version": "indicator_v1",
+                "model_type": "indicators",
+                "features_snapshot": result["indicators"],
+                "reasons": reasons,
+                "created_at": datetime.now(timezone.utc),
+            }
+            pred_repo = PredictionsRepository(self.market_repo.db)
+            await pred_repo.save_prediction(prediction_doc)
+        except (Exception, ValueError, TypeError, KeyError) as exc:
+            logger.error("Failed to save indicator prediction for tracking: %s", exc)
+
+        return result
 
     # ── Indicator Scoring ───────────────────────────────────────
 

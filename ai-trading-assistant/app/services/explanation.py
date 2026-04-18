@@ -3,7 +3,7 @@ Explanation Layer Service
 Generates SHAP-based feature importance, rule-based factor analysis,
 and optional LLM narrative for ML predictions.
 """
-import logging
+import structlog
 from datetime import datetime, timezone
 
 from motor.motor_asyncio import AsyncIOMotorDatabase
@@ -16,7 +16,7 @@ from app.services.shap_explainer import compute_shap_importance
 from app.services.llm_summarizer import generate_llm_summary
 from app.services.ml.inference import load_model
 
-logger = logging.getLogger(__name__)
+logger = structlog.get_logger(__name__)
 
 
 class ExplanationService:
@@ -151,7 +151,7 @@ class ExplanationService:
             logger.info("No active model found for SHAP — skipping")
             return []
 
-        except Exception as exc:
+        except (Exception, ValueError, TypeError, KeyError) as exc:
             logger.warning("SHAP computation failed: %s", exc)
             return []
 

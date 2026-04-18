@@ -3,12 +3,12 @@ MongoDB connection manager using Motor (async driver).
 Handles client lifecycle, database access, collection creation,
 and index bootstrapping on application startup.
 """
-import logging
+import structlog
 from motor.motor_asyncio import AsyncIOMotorClient, AsyncIOMotorDatabase
 from pymongo import ASCENDING, DESCENDING
 from app.config import settings
 
-logger = logging.getLogger(__name__)
+logger = structlog.get_logger(__name__)
 
 # ── Module-level client reference ────────────────────────────
 _client: AsyncIOMotorClient | None = None
@@ -207,6 +207,9 @@ async def connect_to_mongo() -> None:
     try:
         _client = AsyncIOMotorClient(
             settings.mongo_uri,
+            maxPoolSize=settings.mongo_max_pool_size,
+            minPoolSize=settings.mongo_min_pool_size,
+            maxIdleTimeMS=settings.mongo_max_idle_time_ms,
             serverSelectionTimeoutMS=30000,
             connectTimeoutMS=30000,
         )
@@ -214,14 +217,14 @@ async def connect_to_mongo() -> None:
 
         # Verify connectivity with a ping
         await _client.admin.command("ping")
-        logger.info("✅ MongoDB connected at %s", settings.mongo_uri)
+        logger.info(" MongoDB connected at %s", settings.mongo_uri)
 
         # ── Create time-series collections if missing ────────
         existing = await _db.list_collection_names()
         for col_name, ts_opts in TIME_SERIES_COLLECTIONS.items():
             if col_name not in existing:
                 await _db.create_collection(col_name, timeseries=ts_opts)
-                logger.info("  📦 Created time-series collection: %s", col_name)
+                logger.info("  Created time-series collection: %s", col_name)
 
         # TTL for time-series sentiment_data (90 days).
         # Time-series collections should use collection-level expiry.
@@ -230,9 +233,9 @@ async def connect_to_mongo() -> None:
                 "collMod": "sentiment_data",
                 "expireAfterSeconds": 7776000,
             })
-            logger.info("  🧹 Applied sentiment_data TTL (90 days) via collMod.")
-        except Exception as exc:
-            logger.warning("  ⚠️ Could not apply sentiment_data TTL via collMod: %s", exc)
+            logger.info("  Applied sentiment_data TTL (90 days) via collMod.")
+        except (Exception, ValueError, TypeError, KeyError) as exc:
+            logger.warning("   Could not apply sentiment_data TTL via collMod: %s", exc)
 
         # ── Ensure indexes ───────────────────────────────────
         for col_name, indexes in COLLECTION_INDEXES.items():
@@ -247,19 +250,19 @@ async def connect_to_mongo() -> None:
                     create_kwargs["expireAfterSeconds"] = idx["expireAfterSeconds"]
                 try:
                     await collection.create_index(idx["keys"], **create_kwargs)
-                except Exception as exc:
+                except (Exception, ValueError, TypeError, KeyError) as exc:
                     logger.warning(
-                        "  ⚠️ Failed to ensure index %s on %s: %s",
+                        "   Failed to ensure index %s on %s: %s",
                         idx["name"],
                         col_name,
                         exc,
                     )
-        logger.info("  📇 All indexes ensured.")
+        logger.info("  All indexes ensured.")
         _connected = True
 
-    except Exception as exc:
+    except (Exception, ValueError, TypeError, KeyError) as exc:
         logger.warning(
-            "⚠️  MongoDB unavailable (%s) — running in degraded mode. "
+            "  MongoDB unavailable (%s) — running in degraded mode. "
             "Data endpoints will return errors until MongoDB is reachable.",
             exc,
         )

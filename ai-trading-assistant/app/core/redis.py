@@ -2,11 +2,11 @@
 Optional Redis connection helper.
 If Redis is unavailable the app still works — caching is skipped gracefully.
 """
-import logging
+import structlog
 from redis.asyncio import Redis, from_url
 from app.config import settings
 
-logger = logging.getLogger(__name__)
+logger = structlog.get_logger(__name__)
 
 _redis: Redis | None = None
 
@@ -17,9 +17,9 @@ async def connect_to_redis() -> None:
     try:
         _redis = from_url(settings.redis_url, decode_responses=True)
         await _redis.ping()
-        logger.info("✅ Redis connected at %s", settings.redis_url)
-    except Exception as exc:
-        logger.warning("⚠️  Redis unavailable (%s) — caching disabled.", exc)
+        logger.info(" Redis connected at %s", settings.redis_url)
+    except (Exception, ValueError, TypeError, KeyError) as exc:
+        logger.warning("  Redis unavailable (%s) — caching disabled.", exc)
         _redis = None
 
 

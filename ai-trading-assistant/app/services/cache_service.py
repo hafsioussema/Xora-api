@@ -25,14 +25,14 @@ Usage:
 
 import hashlib
 import json
-import logging
+import structlog
 from typing import Any, Callable, Optional
 import redis.asyncio as redis
 from redis.asyncio.client import PubSub
 
 from app.config import settings
 
-logger = logging.getLogger(__name__)
+logger = structlog.get_logger(__name__)
 
 
 class RedisCacheService:
@@ -99,7 +99,7 @@ class RedisCacheService:
             result = await client.set(key, serialized, ex=ttl, nx=nx)
             logger.debug("cache_set", extra={"key": key, "ttl": ttl, "success": bool(result)})
             return bool(result)
-        except Exception as e:
+        except (Exception, ValueError, TypeError, KeyError) as e:
             logger.error("cache_set_error", extra={"key": key, "error": str(e)})
             return False
     
@@ -119,7 +119,7 @@ class RedisCacheService:
             if value is None:
                 return None
             return json.loads(value)
-        except Exception as e:
+        except (Exception, ValueError, TypeError, KeyError) as e:
             logger.error("cache_get_error", extra={"key": key, "error": str(e)})
             return None
     
@@ -338,13 +338,13 @@ class RedisCacheService:
                         for listener in self._market_listeners:
                             try:
                                 await listener(data)
-                            except Exception as e:
+                            except (Exception, ValueError, TypeError, KeyError) as e:
                                 logger.error("market_listener_error", extra={
                                     "error": str(e)
                                 })
                     except json.JSONDecodeError:
                         pass
-        except Exception as e:
+        except (Exception, ValueError, TypeError, KeyError) as e:
             logger.error("market_subscription_error", extra={"error": str(e)})
     
     async def check_and_invalidate_on_market_event(

@@ -3,7 +3,7 @@ Risk Management Service
 Orchestrates risk evaluation by combining ML predictions, volatility metrics,
 and user risk preferences to produce actionable, explainable risk signals.
 """
-import logging
+import structlog
 import uuid
 from datetime import datetime, timezone
 
@@ -21,7 +21,7 @@ from app.services.risk_calculations import (
     calculate_risk_score,
 )
 
-logger = logging.getLogger(__name__)
+logger = structlog.get_logger(__name__)
 
 
 class RiskManagementService:
@@ -55,65 +55,7 @@ class RiskManagementService:
         4. Store risk signal
         5. Create alerts if thresholds breached
         """
-        logger.info("🛡️ Evaluating risk for %s (%s)", symbol, timeframe)
-"""
-Risk Management Service
-Orchestrates risk evaluation by combining ML predictions, volatility metrics,
-and user risk preferences to produce actionable, explainable risk signals.
-"""
-import logging
-import uuid
-from datetime import datetime, timezone
-
-from motor.motor_asyncio import AsyncIOMotorDatabase
-
-from app.repositories.alerts_repo import AlertsRepository
-from app.repositories.predictions_repo import PredictionsRepository
-from app.repositories.features_repo import FeaturesRepository
-from app.repositories.risk_signals_repo import RiskSignalsRepository
-from app.services.risk_calculations import (
-    calculate_position_size,
-    calculate_stop_loss,
-    calculate_allocation,
-    calculate_drawdown,
-    calculate_risk_score,
-)
-
-logger = logging.getLogger(__name__)
-
-
-class RiskManagementService:
-    """Combines predictions + volatility + user profile → risk signals."""
-
-    def __init__(self, db: AsyncIOMotorDatabase):
-        self.alerts_repo = AlertsRepository(db)
-        self.predictions_repo = PredictionsRepository(db)
-        self.features_repo = FeaturesRepository(db)
-        self.risk_signals_repo = RiskSignalsRepository(db)
-
-    # ── Full Risk Evaluation ─────────────────────────────────
-
-    async def evaluate_risk(
-        self,
-        symbol: str = "HBAR/USDT",
-        timeframe: str = "1h",
-        portfolio_value: float = 10000.0,
-        current_exposure_pct: float = 0.0,
-        peak_portfolio_value: float = 10000.0,
-        current_portfolio_value: float = 10000.0,
-        risk_per_trade_pct: float = 2.0,
-        max_exposure_pct: float = 25.0,
-        max_drawdown_pct: float = 10.0,
-    ) -> dict:
-        """
-        Full risk evaluation pipeline:
-        1. Fetch latest prediction + features
-        2. Extract volatility and sentiment
-        3. Compute all risk components
-        4. Store risk signal
-        5. Create alerts if thresholds breached
-        """
-        logger.info("🛡️ Evaluating risk for %s (%s)", symbol, timeframe)
+        logger.info(" Evaluating risk for %s (%s)", symbol, timeframe)
 
         # ── 1. Fetch latest prediction ───────────────────────
         prediction_data = await self._get_prediction(symbol, timeframe)
@@ -259,7 +201,7 @@ class RiskManagementService:
                     "prediction": latest.get("prediction", "neutral"),
                     "confidence": latest.get("confidence", 0.5),
                 }
-        except Exception as exc:
+        except (Exception, ValueError, TypeError, KeyError) as exc:
             logger.warning("Could not fetch prediction: %s", exc)
         return {"prediction": "neutral", "confidence": 0.5}
 
@@ -276,7 +218,7 @@ class RiskManagementService:
                     "close_price": feats.get("close_lag_1") or 0.0,
                     "atr": feats.get("atr_14") or None,
                 }
-        except Exception as exc:
+        except (Exception, ValueError, TypeError, KeyError) as exc:
             logger.warning("Could not fetch features: %s", exc)
         return defaults
 
@@ -298,5 +240,5 @@ class RiskManagementService:
             "timestamp": now_utc,
             "created_at": now_utc,
         })
-        logger.warning("🚨 Alert created: %s — %s", alert_id, message)
+        logger.warning(" Alert created: %s — %s", alert_id, message)
         return alert_id

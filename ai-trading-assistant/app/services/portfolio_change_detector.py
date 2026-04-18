@@ -2,7 +2,7 @@
 Portfolio Change Detector - Monitors account balance changes and triggers events.
 Phase 3: Real-time balance notifications.
 """
-import logging
+import structlog
 from typing import Dict, Optional, Callable, Set
 from datetime import datetime, timezone
 from motor.motor_asyncio import AsyncIOMotorDatabase
@@ -10,7 +10,7 @@ from motor.motor_asyncio import AsyncIOMotorDatabase
 from app.services.wallet import WalletService
 from app.repositories.portfolio_repo import PortfolioRepository
 
-logger = logging.getLogger(__name__)
+logger = structlog.get_logger(__name__)
 
 
 class PortfolioChangeDetector:
@@ -37,7 +37,7 @@ class PortfolioChangeDetector:
     def register_listener(self, callback: Callable):
         """Register callback for balance change events."""
         self.listeners.add(callback)
-        logger.info(f"✅ Listener registered for portfolio changes")
+        logger.info(f" Listener registered for portfolio changes")
 
     def remove_listener(self, callback: Callable):
         """Unregister callback."""
@@ -61,18 +61,18 @@ class PortfolioChangeDetector:
         }
         """
         try:
-            logger.debug("🔍 Checking for portfolio changes...")
+            logger.debug(" Checking for portfolio changes...")
             
             current_balance = await self.wallet_svc.get_account_balance()
             
             if current_balance.get('status') != 'success':
-                logger.warning(f"⚠️  Could not fetch current balance: {current_balance.get('message')}")
+                logger.warning(f"  Could not fetch current balance: {current_balance.get('message')}")
                 return None
 
             # First time check? Store and return
             if self.last_balance is None:
                 self.last_balance = current_balance
-                logger.debug("📦 Baseline balance recorded")
+                logger.debug(" Baseline balance recorded")
                 return None
 
             # Check for balance change
@@ -104,7 +104,7 @@ class PortfolioChangeDetector:
                     }
                 }
                 events.append(event)
-                logger.info(f"✅ {event['message']}")
+                logger.info(f" {event['message']}")
 
             # Check for position changes
             old_positions = await self._get_positions(self.last_balance)
@@ -129,7 +129,7 @@ class PortfolioChangeDetector:
                                  f"${abs(change):.2f} ({change_pct_pos:+.1f}%)",
                     }
                     events.append(event)
-                    logger.info(f"✅ {event['message']}")
+                    logger.info(f" {event['message']}")
 
             # Update baseline
             self.last_balance = current_balance
@@ -143,13 +143,13 @@ class PortfolioChangeDetector:
                             await listener(event)
                         else:
                             listener(event)
-                    except Exception as e:
-                        logger.error(f"❌ Listener error: {e}")
+                    except (Exception, ValueError, TypeError, KeyError) as e:
+                        logger.error(f" Listener error: {e}")
 
             return events[0] if events else None
 
-        except Exception as exc:
-            logger.error(f"❌ Change detection failed: {exc}", exc_info=True)
+        except (Exception, ValueError, TypeError, KeyError) as exc:
+            logger.error(f" Change detection failed: {exc}", exc_info=True)
             return None
 
     async def _get_positions(self, balance_data: Dict) -> Dict:
@@ -171,7 +171,7 @@ class PortfolioChangeDetector:
         """Adjust detection thresholds (percentages)."""
         if threshold_name in self.thresholds:
             self.thresholds[threshold_name] = value
-            logger.info(f"📊 Threshold {threshold_name} set to {value}%")
+            logger.info(f" Threshold {threshold_name} set to {value}%")
 
     async def get_balance_history(self, limit: int = 10) -> list:
         """Get recent balance snapshots from MongoDB."""
@@ -180,6 +180,6 @@ class PortfolioChangeDetector:
                 {'type': 'balance'}
             ).sort('_updated_at', -1).limit(limit).to_list(limit)
             return history
-        except Exception as e:
-            logger.error(f"❌ Failed to get balance history: {e}")
+        except (Exception, ValueError, TypeError, KeyError) as e:
+            logger.error(f" Failed to get balance history: {e}")
             return []

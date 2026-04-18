@@ -263,7 +263,7 @@ def calculate_drawdown(
             f"Portfolio at ${current_value:.2f} vs peak ${peak_value:.2f} "
             f"→ drawdown={drawdown_pct:.2f}% (threshold={max_drawdown_threshold_pct}%). "
             f"Status: {status.upper()}"
-            + (". ⚠️ THRESHOLD BREACHED!" if breach else ".")
+            + (".  THRESHOLD BREACHED!" if breach else ".")
         ),
     }
 

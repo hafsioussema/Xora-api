@@ -16,7 +16,7 @@ All failures are non-fatal — the user simply keeps the safe defaults.
 """
 from __future__ import annotations
 
-import logging
+import structlog
 import hmac
 import hashlib
 from datetime import datetime, timezone, timedelta
@@ -27,7 +27,7 @@ from motor.motor_asyncio import AsyncIOMotorDatabase
 
 from app.config import settings
 
-logger = logging.getLogger(__name__)
+logger = structlog.get_logger(__name__)
 
 
 # ── Constants ────────────────────────────────────────────────────────────
@@ -103,12 +103,12 @@ class WalletAnalyzer:
             should_skip = await self._was_recently_analyzed(normalized)
             if should_skip:
                 logger.info(
-                    "⏭️  Wallet %s was analysed recently — skipping",
+                    "  Wallet %s was analysed recently — skipping",
                     normalized,
                 )
                 return {"skipped": True, "wallet": normalized}
 
-        logger.info("🔍 Analyzing wallet: %s", normalized)
+        logger.info(" Analyzing wallet: %s", normalized)
 
         try:
             # ── Stage 1: Fetch on-chain data ─────────────────────────────
@@ -140,7 +140,7 @@ class WalletAnalyzer:
             updated = await self._update_user_profile(normalized, profile_update)
 
             logger.info(
-                "✅ Wallet analysis complete: %s → level=%s, markets=%s, risk=%s (updated=%s)",
+                " Wallet analysis complete: %s → level=%s, markets=%s, risk=%s (updated=%s)",
                 normalized,
                 inferred_level,
                 inferred_markets,
@@ -155,9 +155,9 @@ class WalletAnalyzer:
                 "db_updated": updated,
             }
 
-        except Exception as exc:
+        except (Exception, ValueError, TypeError, KeyError) as exc:
             logger.error(
-                "❌ Wallet analysis failed for %s: %s",
+                " Wallet analysis failed for %s: %s",
                 normalized, exc, exc_info=True,
             )
             return {"wallet": normalized, "error": str(exc)}
@@ -255,8 +255,8 @@ class WalletAnalyzer:
                 "total_hbar_transferred": total_hbar / 1e8,  # tinybars → HBAR
             }
 
-        except Exception as exc:
-            logger.warning("⚠️  Failed to fetch transactions for %s: %s", wallet_address, exc)
+        except (Exception, ValueError, TypeError, KeyError) as exc:
+            logger.warning("  Failed to fetch transactions for %s: %s", wallet_address, exc)
             return {"tx_count": 0, "first_tx_date": None, "total_hbar_transferred": 0}
 
     async def _fetch_token_balances(
@@ -299,8 +299,8 @@ class WalletAnalyzer:
                 "nft_count": nft_count,
             }
 
-        except Exception as exc:
-            logger.warning("⚠️  Failed to fetch tokens for %s: %s", wallet_address, exc)
+        except (Exception, ValueError, TypeError, KeyError) as exc:
+            logger.warning("  Failed to fetch tokens for %s: %s", wallet_address, exc)
             return {"unique_tokens": 0, "token_ids": [], "defi_protocols": [], "nft_count": 0}
 
     async def _fetch_account_info(
@@ -316,8 +316,8 @@ class WalletAnalyzer:
             created_ts = data.get("created_timestamp")
             return {"created_timestamp": created_ts}
 
-        except Exception as exc:
-            logger.warning("⚠️  Failed to fetch account info for %s: %s", wallet_address, exc)
+        except (Exception, ValueError, TypeError, KeyError) as exc:
+            logger.warning("  Failed to fetch account info for %s: %s", wallet_address, exc)
             return {"created_timestamp": None}
 
     # ── Inference logic ──────────────────────────────────────────────────
@@ -419,7 +419,7 @@ class WalletAnalyzer:
             message = self._build_internal_sync_message(timestamp, payload)
             secret = settings.wallet_analysis_internal_secret.strip()
             if not secret:
-                logger.warning("⚠️  Wallet internal sync secret is empty — refusing unsigned profile sync")
+                logger.warning("  Wallet internal sync secret is empty — refusing unsigned profile sync")
                 return False
 
             signature = hmac.new(
@@ -443,9 +443,9 @@ class WalletAnalyzer:
 
             return bool(response.json().get("updated", True))
 
-        except Exception as exc:
+        except (Exception, ValueError, TypeError, KeyError) as exc:
             logger.error(
-                "❌ Failed to sync wallet profile to NestJS: %s", exc, exc_info=True
+                " Failed to sync wallet profile to NestJS: %s", exc, exc_info=True
             )
             return False
 

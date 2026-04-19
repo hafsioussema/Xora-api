@@ -1,9 +1,8 @@
-name: Deploy to Production VM
+name: Deploy API and AI stacks to Production VM
 
 on:
-  # Se déclenche après que l'image Docker a bien été construite et poussée
   workflow_run:
-    workflows: ["Build and Push Docker Image"]
+    workflows: ["Build and Push Docker Images"]
     types:
       - completed
     branches: [ "production" ]
@@ -15,10 +14,9 @@ jobs:
     if: ${{ github.event.workflow_run.conclusion == 'success' || github.event_name == 'workflow_dispatch' }}
 
     steps:
-      - name: Deploy to Remote Server via SSH
+      - name: Deploy API + AI to remote server via SSH
         uses: appleboy/ssh-action@v1.0.3
         with:
-          # Settings > Secrets and variables > Actions > New repository secret
           host: ${{ secrets.SERVER_HOST }}
           username: ${{ secrets.SERVER_USERNAME }}
           key: ${{ secrets.SERVER_SSH_KEY }}
@@ -33,7 +31,13 @@ jobs:
             git pull --ff-only origin production
 
             echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u ${{ github.actor }} --password-stdin
-            docker compose --env-file .env.prod -f docker-compose.yml -f docker-compose.prod.yml -f docker-compose.prod-vm.yml config > /tmp/promptchain-compose-config.yaml
-            docker compose --env-file .env.prod -f docker-compose.yml -f docker-compose.prod.yml -f docker-compose.prod-vm.yml pull promptchain-api n8n nginx-n8n
-            docker compose --env-file .env.prod -f docker-compose.yml -f docker-compose.prod.yml -f docker-compose.prod-vm.yml up -d --force-recreate promptchain-api nginx-n8n n8n
+
+            docker compose --env-file .env.prod -f docker-compose.yml -f docker-compose.prod.yml -f docker-compose.prod-vm.yml config > /tmp/promptchain-api-stack-config.yaml
+            docker compose --project-name promptchain-api --env-file .env.prod -f docker-compose.yml -f docker-compose.prod.yml -f docker-compose.prod-vm.yml pull promptchain-api n8n nginx-n8n redis
+            docker compose --project-name promptchain-api --env-file .env.prod -f docker-compose.yml -f docker-compose.prod.yml -f docker-compose.prod-vm.yml up -d --force-recreate promptchain-api nginx-n8n n8n redis
+
+            docker compose --env-file .env.ai.prod -f docker-compose.ai.prod-vm.yml config > /tmp/promptchain-ai-stack-config.yaml
+            docker compose --project-name promptchain-ai --env-file .env.ai.prod -f docker-compose.ai.prod-vm.yml pull ai-trading-assistant
+            docker compose --project-name promptchain-ai --env-file .env.ai.prod -f docker-compose.ai.prod-vm.yml up -d --force-recreate ai-trading-assistant
+
             docker image prune -f

@@ -20,4 +20,3 @@ services:
       - n8n_network
     depends_on:
       - redis
-      - ollama

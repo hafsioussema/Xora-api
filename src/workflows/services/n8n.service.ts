@@ -192,6 +192,189 @@ export class N8nService {
         }
     }
 
+    private isWorkflowShape(candidate: any): boolean {
+        return (
+            !!candidate &&
+            typeof candidate === 'object' &&
+            !Array.isArray(candidate) &&
+            Array.isArray(candidate.nodes)
+        );
+    }
+
+    private resolveAiWorkflowPayload(payload: any): Record<string, any> | null {
+        if (!payload) {
+            return null;
+        }
+
+        if (typeof payload === 'string') {
+            try {
+                const parsed = JSON.parse(payload);
+                return this.resolveAiWorkflowPayload(parsed);
+            } catch {
+                return null;
+            }
+        }
+
+        if (typeof payload !== 'object' || Array.isArray(payload)) {
+            return null;
+        }
+
+        const firstLevelCandidates: any[] = [
+            payload,
+            payload.workflow,
+            payload.n8nWorkflowJson,
+            payload.data?.workflow,
+        ];
+
+        for (const candidate of firstLevelCandidates) {
+            if (this.isWorkflowShape(candidate)) {
+                return candidate as Record<string, any>;
+            }
+        }
+
+        for (const candidate of firstLevelCandidates) {
+            if (typeof candidate === 'string') {
+                try {
+                    const parsed = JSON.parse(candidate);
+                    if (this.isWorkflowShape(parsed)) {
+                        return parsed as Record<string, any>;
+                    }
+                } catch {
+                    // ignore malformed nested JSON strings
+                }
+            }
+        }
+
+        for (const candidate of firstLevelCandidates) {
+            if (candidate && typeof candidate === 'object' && this.isWorkflowShape(candidate.workflow)) {
+                return candidate.workflow as Record<string, any>;
+            }
+        }
+
+        for (const candidate of firstLevelCandidates) {
+            if (candidate && typeof candidate === 'object' && typeof candidate.workflow === 'string') {
+                try {
+                    const parsed = JSON.parse(candidate.workflow);
+                    if (this.isWorkflowShape(parsed)) {
+                        return parsed as Record<string, any>;
+                    }
+                } catch {
+                    // ignore malformed nested workflow string
+                }
+            }
+        }
+
+        return null;
+    }
+
+    private summarizeWorkflowForLogs(workflow: Record<string, any>): {
+        nodeCount: number;
+        connectionKeys: number;
+        minX: number;
+        maxX: number;
+        minY: number;
+        maxY: number;
+    } {
+        const nodes = Array.isArray(workflow?.nodes) ? workflow.nodes : [];
+        const coords = nodes
+            .map((node: any) => {
+                const pos = node?.position;
+                if (!Array.isArray(pos) || pos.length < 2) return null;
+                const x = Number(pos[0]);
+                const y = Number(pos[1]);
+                if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
+                return { x, y };
+            })
+            .filter((item): item is { x: number; y: number } => !!item);
+
+        const xs = coords.map((c) => c.x);
+        const ys = coords.map((c) => c.y);
+
+        return {
+            nodeCount: nodes.length,
+            connectionKeys:
+                workflow?.connections && typeof workflow.connections === 'object'
+                    ? Object.keys(workflow.connections).length
+                    : 0,
+            minX: xs.length ? Math.min(...xs) : 0,
+            maxX: xs.length ? Math.max(...xs) : 0,
+            minY: ys.length ? Math.min(...ys) : 0,
+            maxY: ys.length ? Math.max(...ys) : 0,
+        };
+    }
+
+    private sanitizeWorkflowForStorage(workflow: any): Record<string, any> {
+        if (!workflow || typeof workflow !== 'object' || Array.isArray(workflow)) {
+            return {
+                name: `Workflow-${Date.now()}`,
+                nodes: [],
+                connections: {},
+                settings: {},
+            };
+        }
+
+        const safe: Record<string, any> = {
+            name: typeof workflow.name === 'string' && workflow.name.trim().length > 0
+                ? workflow.name
+                : `Workflow-${Date.now()}`,
+            nodes: Array.isArray(workflow.nodes) ? workflow.nodes : [],
+            connections:
+                workflow.connections && typeof workflow.connections === 'object' && !Array.isArray(workflow.connections)
+                    ? workflow.connections
+                    : {},
+            settings:
+                workflow.settings && typeof workflow.settings === 'object' && !Array.isArray(workflow.settings)
+                    ? workflow.settings
+                    : {},
+        };
+
+        return safe;
+    }
+
+    private async sleep(ms: number): Promise<void> {
+        await new Promise((resolve) => setTimeout(resolve, ms));
+    }
+
+    private async getWorkflowWithRetry(
+        n8nWorkflowId: string,
+        expectedNodeCount: number,
+    ): Promise<any> {
+        const maxAttempts = expectedNodeCount > 0 ? 6 : 1;
+        let lastWorkflow: any = null;
+
+        for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+            try {
+                const workflow = await this.getWorkflow(n8nWorkflowId);
+                lastWorkflow = workflow;
+
+                const currentNodeCount = Array.isArray(workflow?.nodes) ? workflow.nodes.length : 0;
+                if (expectedNodeCount <= 0 || currentNodeCount > 0) {
+                    if (attempt > 1) {
+                        this.logger.log(
+                            `Workflow ${n8nWorkflowId} became ready on attempt ${attempt}/${maxAttempts} (nodes=${currentNodeCount})`,
+                        );
+                    }
+                    return workflow;
+                }
+
+                this.logger.warn(
+                    `Workflow ${n8nWorkflowId} fetched without nodes on attempt ${attempt}/${maxAttempts}; retrying...`,
+                );
+            } catch (error: any) {
+                if (attempt === maxAttempts) {
+                    throw error;
+                }
+                this.logger.warn(
+                    `Retrying workflow fetch ${n8nWorkflowId} after error on attempt ${attempt}/${maxAttempts}: ${error?.message || error}`,
+                );
+            }
+
+            await this.sleep(Math.min(1200, 250 * attempt));
+        }
+
+        return lastWorkflow;
+    }
+
     /**
      * Creates a Telegram API credential in n8n.
      * @param botToken The Telegram Bot Token from @BotFather
@@ -617,9 +800,19 @@ export class N8nService {
 
         // Step 4: Generate or Use AI-Generated workflow JSON
         let workflowJson: any;
+        const resolvedAiWorkflow = this.resolveAiWorkflowPayload(metadata.aiGeneratedWorkflow);
+
         if (isManual && metadata.aiGeneratedWorkflow) {
+            if (!resolvedAiWorkflow) {
+                throw new Error('Invalid aiGeneratedWorkflow payload: expected workflow with nodes/connections');
+            }
+            if (!Array.isArray(resolvedAiWorkflow.nodes) || resolvedAiWorkflow.nodes.length === 0) {
+                throw new Error('Invalid aiGeneratedWorkflow payload: workflow has no nodes');
+            }
+            const inputSummary = this.summarizeWorkflowForLogs(resolvedAiWorkflow);
+            this.logger.log(`AI workflow payload resolved (manual mode): ${JSON.stringify(inputSummary)}`);
             this.logger.log('Using AI-generated workflow JSON in manual mode');
-            workflowJson = this.replaceVariables(metadata.aiGeneratedWorkflow, config);
+            workflowJson = this.replaceVariables(resolvedAiWorkflow, config);
             workflowJson.name = workflowJson.name || botName;
             workflowJson.settings = workflowJson.settings || { executionOrder: 'v1' };
         } else if (isManual) {
@@ -630,11 +823,22 @@ export class N8nService {
                 settings: { executionOrder: 'v1' },
             };
         } else if (metadata.aiGeneratedWorkflow) {
+            if (!resolvedAiWorkflow) {
+                throw new Error('Invalid aiGeneratedWorkflow payload: expected workflow with nodes/connections');
+            }
+            if (!Array.isArray(resolvedAiWorkflow.nodes) || resolvedAiWorkflow.nodes.length === 0) {
+                throw new Error('Invalid aiGeneratedWorkflow payload: workflow has no nodes');
+            }
+            const inputSummary = this.summarizeWorkflowForLogs(resolvedAiWorkflow);
+            this.logger.log(`AI workflow payload resolved (template mode): ${JSON.stringify(inputSummary)}`);
             this.logger.log('Using AI-generated workflow JSON from RAG');
-            workflowJson = this.replaceVariables(metadata.aiGeneratedWorkflow, config);
+            workflowJson = this.replaceVariables(resolvedAiWorkflow, config);
         } else {
             workflowJson = await this.generateWorkflow(templateId, config);
         }
+
+        const generatedSummary = this.summarizeWorkflowForLogs(workflowJson);
+        this.logger.log(`Workflow before n8n deploy: ${JSON.stringify(generatedSummary)}`);
 
         // Step 5: Deploy & activate
         const { id, active } = await this.deployWorkflow(workflowJson, !isManual);
@@ -643,16 +847,32 @@ export class N8nService {
         // Step 6: Fetch the full deployed workflow JSON for storage in DB
         let fullN8nJson = workflowJson;
         try {
-            fullN8nJson = await this.getWorkflow(id);
+            const expectedNodeCount = Array.isArray(workflowJson?.nodes) ? workflowJson.nodes.length : 0;
+            fullN8nJson = await this.getWorkflowWithRetry(id, expectedNodeCount);
+
+            const fetchedNodeCount = Array.isArray(fullN8nJson?.nodes) ? fullN8nJson.nodes.length : 0;
+            if (expectedNodeCount > 0 && fetchedNodeCount === 0) {
+                this.logger.warn(
+                    `Workflow ${id} fetched empty after create (expected ~${expectedNodeCount} nodes). Re-applying workflow payload...`,
+                );
+                await this.updateWorkflow(id, workflowJson);
+                await this.sleep(450);
+                fullN8nJson = await this.getWorkflowWithRetry(id, expectedNodeCount);
+            }
+
+            const fetchedSummary = this.summarizeWorkflowForLogs(fullN8nJson);
+            this.logger.log(`Workflow fetched from n8n after deploy: ${JSON.stringify(fetchedSummary)}`);
         } catch {
             this.logger.warn(`Could not fetch full workflow JSON for ${id}, using generated instead`);
         }
+
+        const sanitizedForStorage = this.sanitizeWorkflowForStorage(fullN8nJson);
 
         return {
             n8nWorkflowId: id,
             n8nActive: active,
             n8nCredentialId: platformCredId,
-            n8nWorkflowJson: fullN8nJson,
+            n8nWorkflowJson: sanitizedForStorage,
         };
     }
 

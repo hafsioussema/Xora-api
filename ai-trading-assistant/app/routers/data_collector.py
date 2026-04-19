@@ -5,7 +5,9 @@ Endpoints for triggering data collection and querying raw data.
 import structlog
 from fastapi import APIRouter, Depends, Query, HTTPException
 
-from app.dependencies import get_authenticated_user_id, get_database
+from app.dependencies import get_authenticated_user_id, get_database, get_redis
+from redis.asyncio import Redis
+import orjson
 from app.services.data_collector import DataCollectorService
 from app.services.data_sources.market_client import MarketClient
 from app.services.pattern_detection import PatternDetectionService
@@ -110,22 +112,41 @@ async def get_market_data(
     timeframe: str = Query(default="1h"),
     limit: int = Query(default=100, le=1000),
     db=Depends(get_database),
+    redis_client: Redis | None = Depends(get_redis),
 ):
-    """Query stored market OHLCV data."""
+    """Query stored market OHLCV data with 30s caching."""
+    cache_key = None
+    if redis_client:
+        cache_key = f"market_data:{symbol}:{timeframe}:{limit}"
+        try:
+            cached = await redis_client.get(cache_key)
+            if cached:
+                return orjson.loads(cached)
+        except Exception as exc:
+            logger.warning(f"Redis get failed for {cache_key}: {exc}")
+
+    result = None
     if db is not None:
         svc = DataCollectorService(db)
-        return await svc.get_market_data(symbol, timeframe, limit)
+        result = await svc.get_market_data(symbol, timeframe, limit)
+    else:
+        # Degraded mode fallback: fetch candles directly from exchange.
+        market_client = MarketClient(
+            api_key=settings.binance_api_key,
+            api_secret=settings.binance_api_secret,
+        )
+        try:
+            result = await market_client.fetch_ohlcv(symbol=symbol, timeframe=timeframe, limit=limit)
+        finally:
+            await market_client.close()
 
-    # Degraded mode fallback: fetch candles directly from exchange.
-    market_client = MarketClient(
-        api_key=settings.binance_api_key,
-        api_secret=settings.binance_api_secret,
-    )
-    try:
-        candles = await market_client.fetch_ohlcv(symbol=symbol, timeframe=timeframe, limit=limit)
-        return candles
-    finally:
-        await market_client.close()
+    if redis_client and result is not None and cache_key:
+        try:
+            await redis_client.setex(cache_key, 30, orjson.dumps(result))
+        except Exception as exc:
+            logger.warning(f"Redis set failed for {cache_key}: {exc}")
+
+    return result
 
 
 @router.get("/patterns/{symbol:path}")

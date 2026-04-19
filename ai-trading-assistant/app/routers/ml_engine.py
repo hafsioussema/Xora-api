@@ -108,7 +108,9 @@ def _is_stale_prediction(pred: dict | None, timeframe: str) -> bool:
 # ── Training ─────────────────────────────────────────────────
 
 @router.post("/train")
+@limiter.limit("2/minute")
 async def train_models(
+    request: Request,
     body: TrainRequest,
     svc: MLEngineService = Depends(_service),
 ):

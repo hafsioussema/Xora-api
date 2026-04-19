@@ -250,17 +250,23 @@ async def websocket_decision_stream(websocket: WebSocket):
     """WebSocket endpoint for user-scoped real-time decision events."""
     await websocket.accept()
 
-    token = websocket.query_params.get("token")
-    if not token:
-        auth_header = websocket.headers.get("authorization", "")
-        if auth_header.lower().startswith("bearer "):
-            token = auth_header[7:].strip()
-    if not token:
-        token = websocket.headers.get("x-auth-token", "").strip()
+    try:
+        raw_auth = await asyncio.wait_for(websocket.receive_text(), timeout=5.0)
+        auth_msg = json.loads(raw_auth)
+        if auth_msg.get("type") != "auth":
+            raise ValueError("Expected auth message type")
+        token = auth_msg.get("token", "").strip()
+    except Exception:
+        try:
+            await websocket.send_json({"type": "error", "message": "Authentication required within 5s"})
+            await websocket.close(code=1008)
+        except Exception:
+            pass  # Client already disconnected
+        return
 
     if settings.auth_enabled:
         try:
-            user_id = await _validate_token_http(token or "")
+            user_id = await _validate_token_http(token)
         except Exception:
             await websocket.send_json({"type": "error", "message": "Unauthorized"})
             await websocket.close(code=1008)

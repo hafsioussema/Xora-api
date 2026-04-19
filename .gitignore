@@ -40,3 +40,4 @@ __pycache__/
 # ML models
 ai-trading-assistant/models/
 *.joblib
+package-lock.json

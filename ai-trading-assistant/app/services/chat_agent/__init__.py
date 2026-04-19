@@ -23,7 +23,7 @@ from app.repositories.market_data_repo import MarketDataRepository
 from app.repositories.risk_signals_repo import RiskSignalsRepository
 from app.repositories.user_memory_repo import UserMemoryRepository
 from app.models.user_memory import SessionSummary, UserPreferences
-from app.tasks.scheduler import pause_scheduler, resume_scheduler
+from app.core.state import pause_scheduler, resume_scheduler
 from app.services.ollama_handler import OllamaHandler
 from app.services.semantic_cache import SemanticCache
 from app.services.deterministic_responder import DeterministicResponder

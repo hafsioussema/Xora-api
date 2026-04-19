@@ -19,28 +19,16 @@ from app.services.embedding import EmbeddingService
 from app.services.vector_store import VectorStoreService
 from app.services.analytics_intelligence import AnalyticsIntelligenceService
 from app.services.decision_engine import DecisionEngineService
+from app.services.service_container import service_container
+from app.services.ml_engine import MLEngineService
+from app.services.ml.model_health import ModelHealthMonitor
+from app.core.state import _chat_idle, pause_scheduler, resume_scheduler
 
 logger = structlog.get_logger(__name__)
 
 scheduler = AsyncIOScheduler()
 _scheduler_vector_store: VectorStoreService | None = None
 _scheduler_embedding_service: EmbeddingService | None = None
-
-# ── Chat priority gate ───────────────────────────────────────
-# When chat is active, the scheduler defers heavy work.
-_chat_idle = asyncio.Event()
-_chat_idle.set()  # idle by default (scheduler may run)
-
-
-def pause_scheduler() -> None:
-    """Signal that a chat request is being processed — scheduler should wait."""
-    _chat_idle.clear()
-
-
-def resume_scheduler() -> None:
-    """Signal that chat processing finished — scheduler may proceed."""
-    _chat_idle.set()
-
 
 def _get_scheduler_rag_dependencies() -> tuple[VectorStoreService, EmbeddingService]:
     """Reuse heavy RAG dependencies across scheduler runs."""
@@ -96,9 +84,6 @@ async def _collect_compute_predict_explain_risk_alert():
 
     try:
         db = get_database()
-
-        # Lazy import to break circular: service_container → chat_agent → scheduler
-        from app.services.service_container import service_container
 
         # Use DI container singletons instead of creating fresh instances
         if not service_container.is_initialized():
@@ -332,9 +317,6 @@ async def _auto_recalibrate_adaptive_weights():
 
 async def _auto_evaluate_predictions():
     """Background task to fetch actual outcomes and grade past predictions, then trigger model health check."""
-    from app.services.ml_engine import MLEngineService
-    from app.services.ml.model_health import ModelHealthMonitor
-
     if not _chat_idle.is_set():
         try:
             await asyncio.wait_for(_chat_idle.wait(), timeout=60.0)

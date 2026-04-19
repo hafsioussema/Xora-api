@@ -1,13 +1,14 @@
-import { IsEnum, IsNotEmpty, IsString } from 'class-validator';
+import { IsEnum, IsNotEmpty, IsString, ValidateIf } from 'class-validator';
 import { AiProvider } from './generate-workflow.dto';
 
 export class ProviderModelsRequestDto {
     @IsEnum(AiProvider)
     provider: AiProvider;
 
+    @ValidateIf((o) => o.provider !== AiProvider.GITHUB)
     @IsString()
     @IsNotEmpty()
-    apiKey: string;
+    apiKey?: string;
 }
 
 export interface ProviderModelItemDto {

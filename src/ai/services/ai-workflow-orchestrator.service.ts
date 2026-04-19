@@ -1,10 +1,11 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, HttpException, HttpStatus } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { GoogleGenerativeAI } from '@google/generative-ai';
 import Groq from 'groq-sdk';
 import OpenAI from 'openai';
 import Anthropic from '@anthropic-ai/sdk';
 import axios from 'axios';
+import { createHash } from 'crypto';
 import { DocEmbedderService } from '../../scraping/services/doc-embedder.service';
 import { WorkflowEmbedderService } from '../../scraping/services/workflow-embedder.service';
 import { InjectModel } from '@nestjs/mongoose';
@@ -63,6 +64,8 @@ export class AIWorkflowOrchestratorService {
     private readonly logger = new Logger(AIWorkflowOrchestratorService.name);
     private gemini: GoogleGenerativeAI;
     private groq: Groq;
+    private readonly githubModelsCache = new Map<string, { expiresAt: number; value: { models: AIProviderModelItem[]; defaultModel?: string } }>();
+    private readonly githubModelsInFlight = new Map<string, Promise<{ models: AIProviderModelItem[]; defaultModel?: string }>>();
 
     constructor(
         private configService: ConfigService,
@@ -229,6 +232,8 @@ export class AIWorkflowOrchestratorService {
                 return this.listOpenAIModels(apiKey);
             case AiProvider.ANTHROPIC:
                 return this.listAnthropicModels(apiKey);
+            case AiProvider.GITHUB:
+                return this.listGitHubModels(apiKey);
             default:
                 throw new Error(`Unsupported provider: ${provider}`);
         }
@@ -246,6 +251,8 @@ export class AIWorkflowOrchestratorService {
                 return this.callOpenAiByok(systemPrompt, userPrompt, config.model, config.apiKey);
             case AiProvider.ANTHROPIC:
                 return this.callAnthropicByok(systemPrompt, userPrompt, config.model, config.apiKey);
+            case AiProvider.GITHUB:
+                return this.callGitHubByok(systemPrompt, userPrompt, config.model, config.apiKey);
             default:
                 throw new Error(`Unsupported provider: ${config.provider}`);
         }
@@ -433,6 +440,277 @@ export class AIWorkflowOrchestratorService {
                 models.find((m) => m.id.includes('sonnet'))?.id ||
                 models[0]?.id,
         };
+    }
+
+    private async listGitHubModels(apiKey: string): Promise<{ models: AIProviderModelItem[]; defaultModel?: string }> {
+        const cacheKey = this.getGitHubCacheKey(apiKey);
+        const now = Date.now();
+        const cached = this.githubModelsCache.get(cacheKey);
+        if (cached && cached.expiresAt > now) {
+            this.logger.log(`Using cached GitHub model availability (${cached.value.models.length} models)`);
+            return cached.value;
+        }
+
+        const inFlight = this.githubModelsInFlight.get(cacheKey);
+        if (inFlight) {
+            return inFlight;
+        }
+
+        const loadPromise = this.loadGitHubAvailableModels(apiKey)
+            .then((result) => {
+                this.githubModelsCache.set(cacheKey, {
+                    expiresAt: Date.now() + (10 * 60 * 1000),
+                    value: result,
+                });
+                return result;
+            })
+            .finally(() => {
+                this.githubModelsInFlight.delete(cacheKey);
+            });
+
+        this.githubModelsInFlight.set(cacheKey, loadPromise);
+        return loadPromise;
+    }
+
+    private async loadGitHubAvailableModels(apiKey: string): Promise<{ models: AIProviderModelItem[]; defaultModel?: string }> {
+        const response = await axios.get('https://models.github.ai/catalog/models', {
+            headers: {
+                Authorization: `Bearer ${apiKey}`,
+                Accept: 'application/vnd.github+json',
+                'X-GitHub-Api-Version': '2026-03-10',
+            },
+        });
+
+        const rawModels = Array.isArray(response.data) ? response.data : [];
+        const catalogModels = rawModels
+            .map((item: any) => {
+                const id = (item?.id || '').toString();
+                const name = (item?.name || id).toString();
+                const displayName = `${name} (${id})`;
+                const inputModalities = Array.isArray(item?.supported_input_modalities)
+                    ? item.supported_input_modalities.map((v: any) => String(v).toLowerCase())
+                    : [];
+                const outputModalities = Array.isArray(item?.supported_output_modalities)
+                    ? item.supported_output_modalities.map((v: any) => String(v).toLowerCase())
+                    : [];
+
+                return { id, displayName, inputModalities, outputModalities };
+            })
+            .filter((item: any) => {
+                const lower = item.id.toLowerCase();
+                const supportsTextInput = item.inputModalities.length === 0 || item.inputModalities.includes('text');
+                const supportsTextOutput = item.outputModalities.length === 0 || item.outputModalities.includes('text');
+                return item.id
+                    && supportsTextInput
+                    && supportsTextOutput
+                    && !lower.includes('embedding')
+                    && !lower.includes('moderation');
+            })
+            .sort((a: any, b: any) => a.id.localeCompare(b.id));
+
+        this.logger.log(`GitHub catalog returned ${catalogModels.length} text-capable candidate models. Validating availability...`);
+
+        const available: AIProviderModelItem[] = [];
+        let unavailableCount = 0;
+
+        for (const model of catalogModels) {
+            const probe = await this.probeGitHubModelAvailability(apiKey, model.id);
+            if (probe.available) {
+                available.push({
+                    id: model.id,
+                    displayName: model.displayName,
+                });
+            } else {
+                unavailableCount += 1;
+                this.logger.warn(`GitHub model filtered out: ${model.id} (${probe.reason || 'unavailable'})`);
+            }
+
+            // Small gap to reduce burst-based throttling while probing all models
+            await this.sleep(60);
+        }
+
+        this.logger.log(
+            `GitHub model validation complete: ${available.length} available / ${catalogModels.length} total (${unavailableCount} filtered)`,
+        );
+
+        if (available.length === 0) {
+            throw new HttpException(
+                {
+                    statusCode: HttpStatus.TOO_MANY_REQUESTS,
+                    code: 'NO_GITHUB_MODELS_AVAILABLE_NOW',
+                    message: 'No GitHub models are currently available for this account.',
+                    detail: 'All catalog models are currently unavailable for your account/tier or are rate-limited. Please retry later.',
+                    retryAfter: '60s',
+                },
+                HttpStatus.TOO_MANY_REQUESTS,
+            );
+        }
+
+        return {
+            models: available,
+            defaultModel:
+                available.find((m) => m.id === 'openai/gpt-4.1-mini')?.id ||
+                available.find((m) => m.id === 'openai/gpt-4.1')?.id ||
+                available[0]?.id,
+        };
+    }
+
+    private async probeGitHubModelAvailability(
+        apiKey: string,
+        modelId: string,
+    ): Promise<{ available: boolean; reason?: string }> {
+        const endpoint = 'https://models.github.ai/inference/chat/completions';
+        const headers = {
+            Authorization: `Bearer ${apiKey}`,
+            Accept: 'application/vnd.github+json',
+            'X-GitHub-Api-Version': '2026-03-10',
+            'Content-Type': 'application/json',
+        };
+
+        const basePayload = {
+            model: modelId,
+            messages: [
+                { role: 'system', content: 'You output compact JSON only.' },
+                { role: 'user', content: 'Return exactly this JSON object: {"ok":true}.' },
+            ],
+            response_format: { type: 'json_object' as const },
+        };
+
+        const payloadCandidates: Array<Record<string, any>> = [
+            { ...basePayload, max_completion_tokens: 12 },
+            { ...basePayload, max_tokens: 12 },
+            { ...basePayload },
+        ];
+
+        for (let i = 0; i < payloadCandidates.length; i++) {
+            const payload = payloadCandidates[i];
+            try {
+                await axios.post(endpoint, payload, { headers });
+                return { available: true };
+            } catch (error: any) {
+                const status = Number(error?.response?.status || 0);
+                const providerMessage = String(
+                    error?.response?.data?.error?.message ||
+                    error?.response?.data?.message ||
+                    error?.message ||
+                    '',
+                );
+
+                if (status === 401) {
+                    throw error;
+                }
+
+                const isParamCompatibilityIssue =
+                    status === 400
+                    && /unsupported parameter|unsupported value|does not support|not supported|unknown parameter|unrecognized request argument|invalid value|invalid parameter/i.test(
+                        providerMessage,
+                    );
+
+                if (isParamCompatibilityIssue && i < payloadCandidates.length - 1) {
+                    continue;
+                }
+
+                if (
+                    status === 429
+                    || status === 403
+                    || status === 404
+                    || status === 422
+                    || /rate limit|quota|not available|not allowed|forbidden|access denied|insufficient permissions/i.test(providerMessage)
+                ) {
+                    return { available: false, reason: providerMessage || `status-${status}` };
+                }
+
+                return { available: false, reason: providerMessage || `status-${status || 'unknown'}` };
+            }
+        }
+
+        return { available: false, reason: 'Probe failed' };
+    }
+
+    private async callGitHubByok(
+        systemPrompt: string,
+        userPrompt: string,
+        modelId: string,
+        apiKey: string,
+    ): Promise<any> {
+        const endpoint = 'https://models.github.ai/inference/chat/completions';
+        const headers = {
+            Authorization: `Bearer ${apiKey}`,
+            Accept: 'application/vnd.github+json',
+            'X-GitHub-Api-Version': '2026-03-10',
+            'Content-Type': 'application/json',
+        };
+
+        const basePayload = {
+            model: modelId,
+            messages: [
+                { role: 'system', content: systemPrompt },
+                { role: 'user', content: userPrompt },
+            ],
+            response_format: { type: 'json_object' as const },
+        };
+
+        const payloadCandidates: Array<Record<string, any>> = [
+            { ...basePayload, max_completion_tokens: 4096 },
+            { ...basePayload, max_tokens: 4096 },
+            { ...basePayload },
+        ];
+
+        let response: any = null;
+        let lastError: any = null;
+
+        for (let i = 0; i < payloadCandidates.length; i++) {
+            const payload = payloadCandidates[i];
+            try {
+                response = await axios.post(endpoint, payload, { headers });
+                break;
+            } catch (error: any) {
+                lastError = error;
+                const providerMessage = String(
+                    error?.response?.data?.error?.message ||
+                    error?.response?.data?.message ||
+                    error?.message ||
+                    '',
+                );
+
+                const shouldRetry =
+                    error?.response?.status === 400
+                    && /unsupported parameter|unsupported value|does not support|not supported|unknown parameter|unrecognized request argument|invalid value|invalid parameter/i.test(
+                        providerMessage,
+                    )
+                    && i < payloadCandidates.length - 1;
+
+                if (shouldRetry) {
+                    this.logger.warn(
+                        `GitHub model request retry (${i + 1}/${payloadCandidates.length}) due to parameter compatibility: ${providerMessage}`,
+                    );
+                    continue;
+                }
+
+                throw error;
+            }
+        }
+
+        if (!response) {
+            throw lastError || new Error('GitHub model request failed');
+        }
+
+        const content = response.data?.choices?.[0]?.message?.content;
+        if (!content || typeof content !== 'string') {
+            throw new Error('Empty response from GitHub Models');
+        }
+
+        const cleaned = content.replace(/```json\n?|```/g, '').trim();
+        const parsed = JSON.parse(cleaned);
+        return this.normalizeAIResponse(parsed);
+    }
+
+    private getGitHubCacheKey(apiKey: string): string {
+        return createHash('sha256').update(apiKey).digest('hex').slice(0, 24);
+    }
+
+    private async sleep(ms: number): Promise<void> {
+        await new Promise((resolve) => setTimeout(resolve, ms));
     }
 
     /**

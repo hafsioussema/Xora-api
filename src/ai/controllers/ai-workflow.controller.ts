@@ -6,6 +6,7 @@ import {
     GenerateWorkflowDto,
     GenerateWorkflowResponseDto,
     AiBillingMode,
+    AiProvider,
 } from '../dto/generate-workflow.dto';
 import { AIScreenshotOrchestratorService } from '../services/ai-screenshot-orchestrator.service';
 import { AIWorkflowOrchestratorService } from '../services/ai-workflow-orchestrator.service';
@@ -25,6 +26,7 @@ import {
 import { ApiTags, ApiOperation, ApiResponse, ApiBearerAuth } from '@nestjs/swagger';
 import { WorkflowsService } from '../../workflows/workflows.service';
 import { PctBillingService } from '../../billing/pct-billing.service';
+import { GithubOAuthService } from '../services/github-oauth.service';
 
 type WorkflowBillableFeature = 'workflow-generation' | 'screenshot-analysis' | 'sketch-analysis';
 
@@ -43,6 +45,7 @@ export class AIWorkflowController {
         private orchestratorService: AIWorkflowOrchestratorService,
         private screenshotService: AIScreenshotOrchestratorService,
         private workflowsService: WorkflowsService,
+        private readonly githubOAuthService: GithubOAuthService,
         private readonly pctBillingService: PctBillingService,
     ) { }
 
@@ -82,6 +85,24 @@ export class AIWorkflowController {
                 httpStatus,
             );
         };
+
+        if (
+            statusCode === 403 ||
+            normalized.includes('forbidden') ||
+            normalized.includes('resource not accessible') ||
+            normalized.includes('insufficient permissions') ||
+            normalized.includes('missing models:read') ||
+            normalized.includes('models: read') ||
+            normalized.includes('models.read')
+        ) {
+            this.logger.error(`❌ Provider permission error: ${providerMessage}`);
+            throwMapped(
+                HttpStatus.FORBIDDEN,
+                'PROVIDER_PERMISSION_DENIED',
+                'Provider permission denied.',
+                'The provider token is missing required permissions (for GitHub: models:read).',
+            );
+        }
 
         if (
             statusCode === 401 ||
@@ -227,9 +248,16 @@ export class AIWorkflowController {
     })
     async listProviderModels(
         @Body() dto: ProviderModelsRequestDto,
+        @Request() req?: any,
     ): Promise<ProviderModelsResponseDto> {
         try {
-            const listed = await this.orchestratorService.listProviderModels(dto.provider, dto.apiKey);
+            const userId = req?.user?.userId;
+            if (!userId) {
+                throw new HttpException('User not authenticated', HttpStatus.UNAUTHORIZED);
+            }
+
+            const resolvedApiKey = await this.resolveProviderApiKey(dto.provider, dto.apiKey, userId);
+            const listed = await this.orchestratorService.listProviderModels(dto.provider, resolvedApiKey);
             return {
                 success: true,
                 provider: dto.provider,
@@ -272,6 +300,7 @@ export class AIWorkflowController {
             const billingMode = dto.billingMode || AiBillingMode.PCT;
 
             if (billingMode === AiBillingMode.BYOK) {
+                const resolvedApiKey = await this.resolveProviderApiKey(dto.provider, dto.apiKey, userId);
                 const result = await this.ragService.generateWorkflow(dto.prompt, {
                     platform: dto.platform,
                     integrations: dto.integrations,
@@ -280,7 +309,7 @@ export class AIWorkflowController {
                     providerConfig: {
                         provider: dto.provider,
                         model: dto.model,
-                        apiKey: dto.apiKey,
+                        apiKey: resolvedApiKey,
                     },
                 });
 
@@ -368,6 +397,35 @@ export class AIWorkflowController {
         } catch (error) {
             this.handleApiError(error);
         }
+    }
+
+    private async resolveProviderApiKey(
+        provider: AiProvider,
+        apiKey: string | undefined,
+        userId: string,
+    ): Promise<string> {
+        if (provider === AiProvider.GITHUB) {
+            const oauthToken = await this.githubOAuthService.getAccessTokenForUser(userId);
+            if (!oauthToken) {
+                throw new HttpException(
+                    {
+                        statusCode: HttpStatus.UNAUTHORIZED,
+                        code: 'GITHUB_OAUTH_REQUIRED',
+                        message: 'GitHub account is not connected.',
+                        detail: 'Connect GitHub Copilot first to load models and generate workflows.',
+                    },
+                    HttpStatus.UNAUTHORIZED,
+                );
+            }
+
+            return oauthToken;
+        }
+
+        const trimmed = String(apiKey || '').trim();
+        if (!trimmed) {
+            throw new HttpException('apiKey is required for selected provider', HttpStatus.BAD_REQUEST);
+        }
+        return trimmed;
     }
 
     /**

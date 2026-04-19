@@ -38,8 +38,7 @@ export class AuthService {
       bio: createUserDto.bio || '',
     });
 
-    const baseUser = await this.usersService.incrementSessionCount(createdUser._id.toString()) || createdUser;
-    const user = await this.usersService.grantDailyPctBonusIfDue(baseUser._id.toString()) || baseUser;
+    const user = await this.usersService.incrementSessionCount(createdUser._id.toString()) || createdUser;
 
     // Générer les tokens
     const { access_token, refresh_token } = await this.generateTokens(user);
@@ -71,8 +70,7 @@ export class AuthService {
     }
 
     // Incrémenter la session de connexion de manière atomique
-    const sessionUserBase = await this.usersService.incrementSessionCount(user._id.toString()) || user;
-    const sessionUser = await this.usersService.grantDailyPctBonusIfDue(sessionUserBase._id.toString()) || sessionUserBase;
+    const sessionUser = await this.usersService.incrementSessionCount(user._id.toString()) || user;
 
     // Générer les tokens
     const { access_token, refresh_token } = await this.generateTokens(sessionUser);
@@ -127,8 +125,7 @@ export class AuthService {
 
     await this.usersService.validateAndInvalidateNonce(walletAddress, nonce);
     const { user: walletUser } = await this.usersService.findOrCreateByWallet(walletAddress);
-    const sessionUserBase = await this.usersService.incrementSessionCount(walletUser._id.toString()) || walletUser;
-    const user = await this.usersService.grantDailyPctBonusIfDue(sessionUserBase._id.toString()) || sessionUserBase;
+    const user = await this.usersService.incrementSessionCount(walletUser._id.toString()) || walletUser;
     void this.usersService.scheduleWalletAnalysis(walletAddress);
 
     return {
@@ -228,8 +225,6 @@ export class AuthService {
       onboardingComplete: user.onboardingComplete,
       sessionCount: user.sessionCount,
       sandboxTradeCount: user.sandboxTradeCount,
-      pctBalance: user.pctBalance,
-      lastPctGrantAt: user.lastPctGrantAt,
     };
   }
 

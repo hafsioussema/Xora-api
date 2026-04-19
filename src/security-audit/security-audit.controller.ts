@@ -48,18 +48,18 @@ export class SecurityAuditController {
     const lines = dto.code.split('\n').filter(l => l.trim()).length;
     const cost = Math.max(10, Math.ceil(lines * 0.10));
 
-    // Check balance first
-    const user = await this.usersService.findById(userId);
-    if (!user || user.pctBalance < cost) {
-      this.logger.warn(`❌ Audit rejected: User ${userId} has insufficient PCT (needed ${cost}, has ${user?.pctBalance})`);
+    // Check live on-chain PCTT balance from Hedera testnet mirror node
+    const pcttBalance = await this.usersService.getPcttBalanceById(userId);
+    if (pcttBalance < cost) {
+      this.logger.warn(`❌ Audit rejected: User ${userId} has insufficient PCTT (needed ${cost}, has ${pcttBalance})`);
       throw new HttpException({
-        message: 'Insufficient PCT balance for security audit',
+        message: 'Insufficient PCTT balance for security audit',
         required: cost,
-        balance: user?.pctBalance || 0
+        pcttBalance,
       }, HttpStatus.PAYMENT_REQUIRED);
     }
 
-    this.logger.log(`🔒 Audit request — Cost: ${cost} PCT, lines: ${lines}`);
+    this.logger.log(`🔒 Audit request — Cost: ${cost} PCTT, lines: ${lines}`);
     const result = await this.securityAuditService.auditContract(
       dto.code,
       dto.contractName,
@@ -67,8 +67,8 @@ export class SecurityAuditController {
       dto.fixedVulnerabilities,
     );
 
-    // Deduct
-    const deduction = await this.usersService.deductPctBalanceById(userId, cost);
+    // Deduct on-chain via Hedera allowance pull
+    const deduction = await this.usersService.deductPcttBalanceById(userId, cost);
     result.pctCost = cost;
     result.pctNewBalance = deduction.newBalance;
     
@@ -93,13 +93,13 @@ export class SecurityAuditController {
     const lines = contract.solidityCode.split('\n').filter(l => l.trim()).length;
     const cost = Math.max(10, Math.ceil(lines * 0.10));
 
-    // Check balance
-    const user = await this.usersService.findById(userId);
-    if (!user || user.pctBalance < cost) {
+    // Check live on-chain PCTT balance from Hedera testnet mirror node
+    const pcttBalance = await this.usersService.getPcttBalanceById(userId);
+    if (pcttBalance < cost) {
       throw new HttpException({
-        message: 'Insufficient PCT balance for security audit',
+        message: 'Insufficient PCTT balance for security audit',
         required: cost,
-        balance: user?.pctBalance || 0
+        pcttBalance,
       }, HttpStatus.PAYMENT_REQUIRED);
     }
 
@@ -112,8 +112,8 @@ export class SecurityAuditController {
     await this.contractStorageService.saveAuditResult(contractId, result as any);
     this.logger.log(`✅ Audit saved for ${contract.contractName} — Score: ${result.overallScore}/100`);
 
-    // Deduct
-    const deduction = await this.usersService.deductPctBalanceById(userId, cost);
+    // Deduct on-chain via Hedera allowance pull
+    const deduction = await this.usersService.deductPcttBalanceById(userId, cost);
     result.pctCost = cost;
     result.pctNewBalance = deduction.newBalance;
 

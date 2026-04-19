@@ -1,4 +1,4 @@
-import { Injectable, Logger } from '@nestjs/common';
+﻿import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { SecurityAuditService } from '../security-audit/security-audit.service';
 import { IntegrationService } from '../integration/integration.service';
@@ -461,7 +461,7 @@ Tone: concise, technical, cyberpunk/hacker but helpful.
         skipFlatChatFee: true,
       };
     }
-    const balance = await this.usersService.getPctBalanceById(userId);
+    const balance = await this.usersService.getPcttBalanceById(userId);
     if (balance < total) {
       return {
         type: 'text',
@@ -520,7 +520,7 @@ Tone: concise, technical, cyberpunk/hacker but helpful.
       };
     }
     const { costs, payload } = rec;
-    const balance = await this.usersService.getPctBalanceById(userId);
+    const balance = await this.usersService.getPcttBalanceById(userId);
     if (balance < costs.total) {
       return {
         type: 'text',
@@ -560,7 +560,7 @@ Tone: concise, technical, cyberpunk/hacker but helpful.
     }
     let pctNewBalance: number | undefined;
     if (userId && toolPct > 0) {
-      const deduct = await this.usersService.deductPctBalanceById(userId, toolPct);
+      const deduct = await this.usersService.deductPcttBalanceById(userId, toolPct);
       if (deduct.success) {
         pctNewBalance = deduct.newBalance;
       }
@@ -597,7 +597,7 @@ Tone: concise, technical, cyberpunk/hacker but helpful.
     ar.contractName = name;
     let pctNewBalance: number | undefined;
     if (userId && toolPct > 0) {
-      const deduct = await this.usersService.deductPctBalanceById(userId, toolPct);
+      const deduct = await this.usersService.deductPcttBalanceById(userId, toolPct);
       if (deduct.success) {
         pctNewBalance = deduct.newBalance;
       }
@@ -629,7 +629,7 @@ Tone: concise, technical, cyberpunk/hacker but helpful.
       });
       let pctNewBalance: number | undefined;
       if (userId && toolPct > 0) {
-        const deduct = await this.usersService.deductPctBalanceById(userId, toolPct);
+        const deduct = await this.usersService.deductPcttBalanceById(userId, toolPct);
         if (deduct.success) {
           pctNewBalance = deduct.newBalance;
         }

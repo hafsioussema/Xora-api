@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+﻿import { Injectable } from '@nestjs/common';
 import { randomUUID } from 'crypto';
 import { UsersService } from '../users/users.service';
 import {
@@ -47,13 +47,13 @@ export class PctBillingService {
   }
 
   async ensureCanAfford(userId: string, minimumPct: number): Promise<{ canAfford: boolean; balance: number }> {
-    const balance = await this.usersService.getPctBalanceById(userId);
+    const balance = await this.usersService.getPcttBalanceById(userId);
     return { canAfford: balance >= minimumPct, balance };
   }
 
   async settleCharge(userId: string, estimate: BillingEstimate): Promise<BillingSettlement | null> {
-    const balanceBefore = await this.usersService.getPctBalanceById(userId);
-    const deduction = await this.usersService.deductPctBalanceById(userId, estimate.estimatedPct);
+    const balanceBefore = await this.usersService.getPcttBalanceById(userId);
+    const deduction = await this.usersService.deductPcttBalanceById(userId, estimate.estimatedPct);
 
     if (!deduction.success) {
       return null;

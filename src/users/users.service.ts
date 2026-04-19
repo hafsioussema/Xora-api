@@ -14,9 +14,6 @@ import { CreateUserDto, UpdateUserDto } from './dto/user.dto';
 @Injectable()
 export class UsersService {
   private readonly logger = new Logger(UsersService.name);
-  private readonly welcomePctBonus = 30;
-  private readonly dailyPctBonus = 3;
-  private readonly dailyPctBonusWindowMs = 24 * 60 * 60 * 1000;
 
   constructor(@InjectModel(User.name) private userModel: Model<UserDocument>) { }
 
@@ -33,8 +30,6 @@ export class UsersService {
       : createUserDto;
 
     const newUser = new this.userModel(userWithHashedPassword);
-    newUser.pctBalance = this.welcomePctBonus;
-    newUser.lastPctGrantAt = new Date();
     return newUser.save();
   }
 
@@ -74,30 +69,7 @@ export class UsersService {
     });
   }
 
-  /**
-   * Attribuer le bonus quotidien PCT si le dernier crédit date d'au moins 24h.
-   */
-  async grantDailyPctBonusIfDue(id: string): Promise<UserDocument | null> {
-    const user = await this.userModel.findById(id);
-    if (!user) {
-      return null;
-    }
 
-    const lastGrant = user.lastPctGrantAt ? new Date(user.lastPctGrantAt) : null;
-    const due = !lastGrant || (Date.now() - lastGrant.getTime()) >= this.dailyPctBonusWindowMs;
-    if (!due) {
-      return user;
-    }
-
-    return this.userModel.findByIdAndUpdate(
-      id,
-      {
-        $inc: { pctBalance: this.dailyPctBonus },
-        $set: { lastPctGrantAt: new Date() },
-      },
-      { new: true },
-    );
-  }
 
   /**
    * Mettre à jour le refresh token
@@ -202,8 +174,6 @@ export class UsersService {
       walletAddress: normalizedWallet,
       walletLinkVerifiedAt: new Date(),
       isVerified: true,
-      pctBalance: this.welcomePctBonus,
-      lastPctGrantAt: new Date(),
       // ── BF-02: Trader profile smart defaults ──
       traderLevel: 'beginner',
       preferredMarkets: [],
@@ -521,42 +491,40 @@ export class UsersService {
     );
   }
 
-  // ─── PCT Balance Management (MongoDB-backed) ───
+  // ─── PCTT On-Chain Balance Management (Hedera Mirror Node) ───
 
   /**
-   * Obtenir le solde PCT d'un utilisateur par wallet address (accountId Hedera)
+   * Obtenir le solde PCTT On-Chain d'un utilisateur par wallet address (accountId Hedera)
    */
-  async getPctBalance(walletAddress: string): Promise<number> {
-    const user = await this.findByWalletAddress(walletAddress);
-    return user?.pctBalance ?? 0;
-  }
-
-  /**
-   * Créditer des PCT tokens au solde d'un utilisateur (après achat HBAR)
-   * ✅ ATOMIC OPERATION: Uses $inc to prevent race conditions
-   */
-  async creditPctBalance(walletAddress: string, amount: number): Promise<{ newBalance: number }> {
-    if (amount <= 0) throw new Error('Credit amount must be positive');
-
-    const user = await this.userModel.findOneAndUpdate(
-      { walletAddress: walletAddress.toLowerCase() },
-      { $inc: { pctBalance: amount } },
-      { new: true },
-    );
-
-    if (!user) {
-      throw new Error(`No user found with wallet ${walletAddress}`);
+  async getPcttBalance(walletAddress: string): Promise<number> {
+    try {
+      const network = (process.env.HEDERA_NETWORK || 'testnet').toLowerCase();
+      const mirrorBaseUrl = network === 'mainnet'
+        ? 'https://mainnet-public.mirrornode.hedera.com'
+        : 'https://testnet.mirrornode.hedera.com';
+      const tokenId = process.env.PCTT_TOKEN_ID || process.env.HEDERA_TEST_TOKEN_ID || '0.0.8628580';
+      const url = `${mirrorBaseUrl}/api/v1/accounts/${walletAddress}/tokens?token.id=${tokenId}`;
+      
+      const res = await fetch(url);
+      if (!res.ok) return 0;
+      
+      const data = await res.json();
+      const tokenEntry = (data.tokens || []).find((t: any) => t.token_id === tokenId);
+      if (!tokenEntry) return 0;
+      
+      const decimals = parseInt(process.env.PCTT_DECIMALS || '2', 10);
+      return Number(tokenEntry.balance) / Math.pow(10, decimals);
+    } catch (e) {
+      this.logger.error(`Error fetching on-chain balance for ${walletAddress}: ${e.message}`);
+      return 0;
     }
-
-    return { newBalance: user.pctBalance };
   }
 
   /**
-   * Déduire des PCT tokens du solde d'un utilisateur (après génération de contrat)
-   * ✅ ATOMIC OPERATION: Uses $inc with negative value + balance check in one query
-   * ✅ Prevents negative balance via query filter
+   * Déduire des PCTT tokens du solde d'un utilisateur (après génération de contrat)
+   * ✅ ATOMIC OPERATION: pulls from token allowance on-chain via Hedera SDK
    */
-  async deductPctBalance(
+  async deductPcttBalance(
     walletAddress: string,
     amount: number,
   ): Promise<{ success: boolean; newBalance: number; error?: string }> {
@@ -564,67 +532,69 @@ export class UsersService {
       return { success: false, newBalance: 0, error: 'Deduct amount must be positive' };
     }
 
-    // Atomic: only decrement if current balance >= amount (prevents negative balance)
-    const user = await this.userModel.findOneAndUpdate(
-      {
-        walletAddress: walletAddress.toLowerCase(),
-        pctBalance: { $gte: amount },
-      },
-      { $inc: { pctBalance: -amount } },
-      { new: true },
-    );
+    const { TransferTransaction, Client, AccountId, PrivateKey, TokenId, TransactionId } = require('@hashgraph/sdk');
 
-    if (!user) {
-      // Check if user exists but has insufficient balance
+    try {
       const existing = await this.findByWalletAddress(walletAddress);
       if (!existing) {
         return { success: false, newBalance: 0, error: `No user found with wallet ${walletAddress}` };
       }
-      return {
-        success: false,
-        newBalance: existing.pctBalance,
-        error: `Insufficient balance: ${existing.pctBalance} PCT available, ${amount} PCT required`,
-      };
-    }
 
-    return { success: true, newBalance: user.pctBalance };
+      const network = (process.env.HEDERA_NETWORK || 'testnet').toLowerCase();
+      const client = network === 'mainnet' ? Client.forMainnet() : Client.forTestnet();
+      const treasuryIdStr = process.env.TREASURY_ACCOUNT_ID;
+      const treasuryKeyStr = process.env.TREASURY_PRIVATE_KEY;
+      const tokenIdStr = process.env.PCTT_TOKEN_ID;
+
+      if (!treasuryIdStr || !treasuryKeyStr || !tokenIdStr) {
+        return { success: false, newBalance: 0, error: 'Missing Hedera environment variables' };
+      }
+
+      const treasuryId = AccountId.fromString(treasuryIdStr);
+      const treasuryKey = PrivateKey.fromString(treasuryKeyStr);
+      const tokenId = TokenId.fromString(tokenIdStr);
+      const userAccountId = AccountId.fromString(walletAddress);
+
+      client.setOperator(treasuryId, treasuryKey);
+
+      const transaction = new TransferTransaction()
+        .addApprovedTokenTransfer(tokenId, userAccountId, -amount)
+        .addTokenTransfer(tokenId, treasuryId, amount)
+        .setTransactionId(TransactionId.generate(treasuryId))
+        .freezeWith(client);
+
+      const txResponse = await transaction.execute(client);
+      const receipt = await txResponse.getReceipt(client);
+
+      if (receipt.status.toString() === 'SUCCESS') {
+        this.logger.log(`✅ Successfully pulled ${amount} PCTT from ${walletAddress} via allowance.`);
+        return { success: true, newBalance: 0 };
+      } else {
+        return { success: false, newBalance: 0, error: `Hedera tx failed with status: ${receipt.status}` };
+      }
+    } catch (error: any) {
+      if (error.status?.toString() === 'SPENDER_DOES_NOT_HAVE_ALLOWANCE') {
+        return { success: false, newBalance: 0, error: `Insufficient allowance. Please approve PCTT spending.` };
+      }
+      this.logger.error(`❌ Allowance pull failed for wallet: ${error.message}`);
+      return { success: false, newBalance: 0, error: error.message };
+    }
   }
 
-  // ─── PCT Balance Management by User ID (JWT-based) ───
-
   /**
-   * Obtenir le solde PCT d'un utilisateur par son ID MongoDB
+   * Obtenir le solde PCTT On-Chain d'un utilisateur par son ID MongoDB
    */
-  async getPctBalanceById(userId: string): Promise<number> {
+  async getPcttBalanceById(userId: string): Promise<number> {
     const user = await this.findById(userId);
-    return user?.pctBalance ?? 0;
+    if (!user || !user.walletAddress) return 0;
+    return this.getPcttBalance(user.walletAddress);
   }
 
   /**
-   * Créditer des PCT tokens par user ID (après achat HBAR)
-   * ✅ ATOMIC OPERATION
+   * Déduire des PCTT tokens par user ID (après génération de contrat)
+   * ✅ ATOMIC OPERATION: pulls from token allowance on-chain via Hedera SDK
    */
-  async creditPctBalanceById(userId: string, amount: number): Promise<{ newBalance: number }> {
-    if (amount <= 0) throw new Error('Credit amount must be positive');
-
-    const user = await this.userModel.findByIdAndUpdate(
-      userId,
-      { $inc: { pctBalance: amount } },
-      { new: true },
-    );
-
-    if (!user) {
-      throw new Error(`No user found with id ${userId}`);
-    }
-
-    return { newBalance: user.pctBalance };
-  }
-
-  /**
-   * Déduire des PCT tokens par user ID (après génération de contrat)
-   * ✅ ATOMIC OPERATION: prevents negative balance
-   */
-  async deductPctBalanceById(
+  async deductPcttBalanceById(
     userId: string,
     amount: number,
   ): Promise<{ success: boolean; newBalance: number; error?: string }> {
@@ -632,28 +602,53 @@ export class UsersService {
       return { success: false, newBalance: 0, error: 'Deduct amount must be positive' };
     }
 
-    const user = await this.userModel.findOneAndUpdate(
-      {
-        _id: userId,
-        pctBalance: { $gte: amount },
-      },
-      { $inc: { pctBalance: -amount } },
-      { new: true },
-    );
+    const { TransferTransaction, Client, AccountId, PrivateKey, TokenId, TransactionId } = require('@hashgraph/sdk');
 
-    if (!user) {
-      const existing = await this.findById(userId);
-      if (!existing) {
-        return { success: false, newBalance: 0, error: `No user found with id ${userId}` };
+    try {
+      const user = await this.findById(userId);
+      if (!user || !user.walletAddress) {
+        return { success: false, newBalance: 0, error: `No wallet found for user id ${userId}` };
       }
-      return {
-        success: false,
-        newBalance: existing.pctBalance,
-        error: `Insufficient balance: ${existing.pctBalance} PCT available, ${amount} PCT required`,
-      };
-    }
 
-    return { success: true, newBalance: user.pctBalance };
+      const network = (process.env.HEDERA_NETWORK || 'testnet').toLowerCase();
+      const client = network === 'mainnet' ? Client.forMainnet() : Client.forTestnet();
+      const treasuryIdStr = process.env.TREASURY_ACCOUNT_ID;
+      const treasuryKeyStr = process.env.TREASURY_PRIVATE_KEY;
+      const tokenIdStr = process.env.PCTT_TOKEN_ID;
+
+      if (!treasuryIdStr || !treasuryKeyStr || !tokenIdStr) {
+        return { success: false, newBalance: 0, error: 'Missing Hedera environment variables' };
+      }
+
+      const treasuryId = AccountId.fromString(treasuryIdStr);
+      const treasuryKey = PrivateKey.fromString(treasuryKeyStr);
+      const tokenId = TokenId.fromString(tokenIdStr);
+      const userAccountId = AccountId.fromString(user.walletAddress);
+
+      client.setOperator(treasuryId, treasuryKey);
+
+      const transaction = new TransferTransaction()
+        .addApprovedTokenTransfer(tokenId, userAccountId, -amount)
+        .addTokenTransfer(tokenId, treasuryId, amount)
+        .setTransactionId(TransactionId.generate(treasuryId))
+        .freezeWith(client);
+
+      const txResponse = await transaction.execute(client);
+      const receipt = await txResponse.getReceipt(client);
+
+      if (receipt.status.toString() === 'SUCCESS') {
+        this.logger.log(`✅ Successfully pulled ${amount} PCTT from ${user.walletAddress} via allowance.`);
+        return { success: true, newBalance: 0 };
+      } else {
+        return { success: false, newBalance: 0, error: `Hedera tx failed with status: ${receipt.status}` };
+      }
+    } catch (error: any) {
+      if (error.status?.toString() === 'SPENDER_DOES_NOT_HAVE_ALLOWANCE') {
+        return { success: false, newBalance: 0, error: `Insufficient allowance. Please approve PCTT spending.` };
+      }
+      this.logger.error(`❌ Allowance pull failed: ${error.message}`);
+      return { success: false, newBalance: 0, error: error.message };
+    }
   }
 
   /**

@@ -30,6 +30,7 @@ import { ChatModule } from './chat/chat.module';
 import { BudgetGuardModule } from './budget-guard/budget-guard.module';
 import { NewsModule } from './news/news.module';
 import { TeachableModule } from './teachable/teachable.module';
+import { ExchangeModule } from './exchange/exchange.module';
 
 const isRedisEnabled = ['true', '1', 'yes', 'on'].includes(
   (process.env.REDIS_ENABLED ?? 'true').toLowerCase(),
@@ -72,6 +73,7 @@ const isRedisEnabled = ['true', '1', 'yes', 'on'].includes(
     ChatModule,
     BudgetGuardModule,
     NewsModule,
+    ExchangeModule,
   ],
   controllers: [AppController],
   providers: [AppService],

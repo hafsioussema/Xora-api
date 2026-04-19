@@ -144,32 +144,21 @@ export class DeploymentService {
   }
 
   /**
-   * Credit PCT tokens to an account after verified HBAR transfer
-   * ✅ Uses MongoDB (atomic $inc)
-   */
-  async creditPctTokens(accountId: string, amount: number): Promise<void> {
-    await this.usersService.creditPctBalance(accountId, amount);
-    this.logger.log(`💎 Credited ${amount} PCT to ${accountId}`);
-  }
-
-  /**
-   * Deduct PCT tokens from an account (for contract generation costs)
-   * ✅ Uses MongoDB (atomic $inc with balance check)
+   * Deduct PCTT tokens from an account via Hedera allowance pull (on-chain)
    */
   async deductPctTokens(accountId: string, amount: number): Promise<{ success: boolean; newBalance: number; error?: string }> {
-    const result = await this.usersService.deductPctBalance(accountId, amount);
+    const result = await this.usersService.deductPcttBalance(accountId, amount);
     if (result.success) {
-      this.logger.log(`💸 Deducted ${amount} PCT from ${accountId} (new balance: ${result.newBalance})`);
+      this.logger.log(`💸 Deducted ${amount} PCTT from ${accountId} via on-chain allowance pull`);
     }
     return result;
   }
 
   /**
-   * Get PCT balance for an account
-   * ✅ Uses MongoDB
+   * Get PCTT balance for an account from Hedera testnet mirror node
    */
-  async getPctBalance(accountId: string): Promise<number> {
-    return this.usersService.getPctBalance(accountId);
+  async getPcttBalance(accountId: string): Promise<number> {
+    return this.usersService.getPcttBalance(accountId);
   }
 
   /**
@@ -659,8 +648,8 @@ export class DeploymentService {
     network: string = 'hedera-testnet',
   ): Promise<{
     success: boolean;
-    pctAmount?: number;
-    pctBalance?: number;
+    pcttAmount?: number;
+    pcttBalance?: number;
     transactionHash?: string;
     error?: string;
   }> {
@@ -671,19 +660,19 @@ export class DeploymentService {
         return { success: false, error: 'Amount must be between 0 and 10,000 HBAR' };
       }
 
-      const PCT_PER_HBAR = 100;
-      const pctAmount = amountHbar * PCT_PER_HBAR;
+      // NOTE: On-chain PCTT tokens are transferred directly on Hedera.
+      // The frontend sends HBAR to treasury and receives PCTT via exchange service.
+      // This endpoint logs the event and returns a live on-chain balance check.
+      const PCTT_PER_HBAR = 100;
+      const pcttAmount = amountHbar * PCTT_PER_HBAR;
+      const pcttBalance = await this.getPcttBalance(accountId); // reads from mirror node
 
-      // Credit PCT tokens to the user's account (MongoDB + fallback)
-      await this.creditPctTokens(accountId, pctAmount);
-      const pctBalance = await this.getPctBalance(accountId);
-
-      this.logger.log(`✅ Purchase complete: ${pctAmount} PCT credited to ${accountId} (balance: ${pctBalance})`);
+      this.logger.log(`✅ Purchase logged: ~${pcttAmount} PCTT expected for ${accountId} (current on-chain: ${pcttBalance})`);
 
       return {
         success: true,
-        pctAmount,
-        pctBalance,
+        pcttAmount,
+        pcttBalance,
       };
     } catch (error) {
       this.logger.error(`❌ Token purchase failed: ${error.message}`);
@@ -702,7 +691,7 @@ export class DeploymentService {
     network: string = 'hedera-testnet',
   ): Promise<{
     hbarBalance: string;
-    pctBalance: string;
+    pcttBalance: string;
   }> {
     try {
       const baseUrl = network === 'hedera'
@@ -716,17 +705,18 @@ export class DeploymentService {
 
       const data = await response.json();
       const hbarBalance = (Number(data.balance?.balance || 0) / 1e8).toFixed(4);
-      const pctBalance = this.getPctBalance(accountId).toString();
+      // Fetch PCTT balance live from Hedera mirror node
+      const pcttBalance = (await this.getPcttBalance(accountId)).toString();
 
       return {
         hbarBalance,
-        pctBalance,
+        pcttBalance,
       };
     } catch (error) {
       this.logger.error(`❌ Could not fetch account balance: ${error.message}`);
       return {
         hbarBalance: '0',
-        pctBalance: this.getPctBalance(accountId).toString(),
+        pcttBalance: '0',
       };
     }
   }

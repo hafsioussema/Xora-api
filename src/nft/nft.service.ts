@@ -155,7 +155,7 @@ export class NFTService {
         message: 'NFT batch validation queued perfectly.',
         jobIds,
         creditsUsed: 0,
-        remainingCredits: user.pctBalance || 0,
+        remainingCredits: user.credits || 0,
       };
     } catch (error: any) {
       console.error('NFT Generation Queue Error:', error);

@@ -1,4 +1,4 @@
-// ═══════════════════════════════════════════════════════════════════════════════
+﻿// ═══════════════════════════════════════════════════════════════════════════════
 // PromptChain — Cross-Chain Migration Controller
 // REST API for blockchain-to-blockchain smart contract migration
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -193,7 +193,7 @@ export class MigrationController {
 
     // ── Step 2: Check user balance ──
     if (userId) {
-      const balance = await this.usersService.getPctBalanceById(userId);
+      const balance = await this.usersService.getPcttBalanceById(userId);
       if (balance < pctCost) {
         throw new HttpException(
           {
@@ -222,7 +222,7 @@ export class MigrationController {
       // ── Step 4: Deduct PCT coins after successful migration ──
       let newBalance: number | undefined;
       if (userId && pctCost > 0) {
-        const deductResult = await this.usersService.deductPctBalanceById(userId, pctCost);
+        const deductResult = await this.usersService.deductPcttBalanceById(userId, pctCost);
         if (deductResult.success) {
           newBalance = deductResult.newBalance;
           this.logger.log(`💰 Deducted ${pctCost} PCT from user ${userId} — new balance: ${newBalance}`);

@@ -279,21 +279,23 @@ export class WebMakerGateway implements OnGatewayInit, OnGatewayConnection, OnGa
     const trialUsed = user.webMakerTrialUsed ?? 0;
     if (trialUsed < this.freeTrialLimit) {
       this.logger.log(
-        `[Billing][web-maker] user=${userId} eligible mode=trial trialUsed=${trialUsed}/${this.freeTrialLimit} balance=${user.pctBalance ?? 0}`,
+        `[Billing][web-maker] user=${userId} eligible mode=trial trialUsed=${trialUsed}/${this.freeTrialLimit}`,
       );
-      return { mode: 'trial', balanceBefore: user.pctBalance ?? 0, trialUsedBefore: trialUsed };
+      return { mode: 'trial', balanceBefore: 0, trialUsedBefore: trialUsed };
     }
 
-    if ((user.pctBalance ?? 0) < this.webMakerCost) {
+    // Fetch live on-chain PCTT balance from Hedera testnet mirror node
+    const pcttBalance = await this.usersService.getPcttBalanceById(userId);
+    if (pcttBalance < this.webMakerCost) {
       throw new Error(
-        `Insufficient PCT balance. Required: ${this.webMakerCost} PCT, current: ${user.pctBalance ?? 0} PCT.`,
+        `Insufficient PCTT balance. Required: ${this.webMakerCost} PCTT, current: ${pcttBalance} PCTT.`,
       );
     }
 
     this.logger.log(
-      `[Billing][web-maker] user=${userId} eligible mode=paid trialUsed=${trialUsed}/${this.freeTrialLimit} balance=${user.pctBalance ?? 0} nextCharge=${this.webMakerCost}`,
+      `[Billing][web-maker] user=${userId} eligible mode=paid trialUsed=${trialUsed}/${this.freeTrialLimit} pcttBalance=${pcttBalance} nextCharge=${this.webMakerCost}`,
     );
-    return { mode: 'paid', balanceBefore: user.pctBalance ?? 0, trialUsedBefore: trialUsed };
+    return { mode: 'paid', balanceBefore: pcttBalance, trialUsedBefore: trialUsed };
   }
 
   private async settleGenerationBilling(userId: string, billingDecision: BillingDecision): Promise<string> {
@@ -311,15 +313,15 @@ export class WebMakerGateway implements OnGatewayInit, OnGatewayConnection, OnGa
       );
     }
 
-    const deduction = await this.usersService.deductPctBalanceById(userId, this.webMakerCost);
+    const deduction = await this.usersService.deductPcttBalanceById(userId, this.webMakerCost);
     if (!deduction.success) {
       throw new Error(deduction.error || 'Billing failed after generation');
     }
 
     this.logger.log(
-      `[Billing][web-maker] user=${userId} mode=paid chargedPct=${this.webMakerCost} balanceBefore=${billingDecision.balanceBefore} balanceAfter=${deduction.newBalance}`,
+      `[Billing][web-maker] user=${userId} mode=paid chargedPctt=${this.webMakerCost} balanceBefore=${billingDecision.balanceBefore} balanceAfter=${deduction.newBalance}`,
     );
 
-    return `${this.webMakerCost} PCT charged. New balance: ${deduction.newBalance} PCT.`;
+    return `${this.webMakerCost} PCTT charged. New balance: ${deduction.newBalance} PCTT.`;
   }
 }

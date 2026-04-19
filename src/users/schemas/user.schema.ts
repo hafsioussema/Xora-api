@@ -69,11 +69,7 @@ export class User extends Document {
   @Prop({ default: 100 })
   credits: number;
 
-  @Prop({ default: 0 })
-  pctBalance: number;
 
-  @Prop({ default: null })
-  lastPctGrantAt: Date | null;
 
   @Prop({ default: 0 })
   webMakerTrialUsed: number;

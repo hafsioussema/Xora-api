@@ -4,6 +4,10 @@ __pycache__/
 *.pyo
 venv/
 .venv/
+lib/
+bin/
+include/
+share/
 *.egg-info/
 
 # Environment / secrets
@@ -25,3 +29,5 @@ models/
 # IDE
 .vscode/
 .idea/
+
+

@@ -1,4 +1,4 @@
-import { Controller, Post, Get, Delete, Patch, Body, Param, Query, HttpException, HttpStatus, UseGuards, Req } from '@nestjs/common';
+﻿import { Controller, Post, Get, Delete, Patch, Body, Param, Query, HttpException, HttpStatus, UseGuards, Req } from '@nestjs/common';
 import { randomUUID } from 'crypto';
 import { ChatService } from './chat.service';
 import { ChatPersistenceService } from './chat-persistence.service';
@@ -183,7 +183,7 @@ export class ChatController {
           return result;
         }
 
-        const deduction = await this.usersService.deductPctBalanceById(userId, cost);
+        const deduction = await this.usersService.deductPcttBalanceById(userId, cost);
         const finalBalance = deduction.newBalance;
         const payload: any = {
           ...result,
@@ -198,12 +198,14 @@ export class ChatController {
         return payload;
       }
 
-      if (user.pctBalance < cost) {
+      // Check live on-chain PCTT balance from Hedera testnet mirror node
+      const pcttBalance = await this.usersService.getPcttBalanceById(userId);
+      if (pcttBalance < cost) {
         throw new HttpException(
           {
-            message: 'Insufficient PCT balance to chat with AI',
+            message: 'Insufficient PCTT balance to chat with AI',
             required: cost,
-            balance: user.pctBalance || 0,
+            pcttBalance,
           },
           HttpStatus.PAYMENT_REQUIRED,
         );
@@ -221,7 +223,7 @@ export class ChatController {
         return result;
       }
 
-      const deduction = await this.usersService.deductPctBalanceById(userId, cost);
+      const deduction = await this.usersService.deductPcttBalanceById(userId, cost);
       const finalBalance = deduction.newBalance;
       const payload: any = {
         ...result,
@@ -262,7 +264,7 @@ export class ChatController {
         return result;
       }
 
-      const deduction = await this.usersService.deductPctBalanceById(userId, cost);
+      const deduction = await this.usersService.deductPcttBalanceById(userId, cost);
       const finalBalance = deduction.newBalance;
       const payload: any = {
         ...result,
@@ -277,14 +279,14 @@ export class ChatController {
       return payload;
     }
 
-    // Check balance
-    const user = await this.usersService.findById(userId);
-    if (user!.pctBalance < cost) {
+    // Check live on-chain PCTT balance from Hedera testnet mirror node
+    const pcttBalance = await this.usersService.getPcttBalanceById(userId);
+    if (pcttBalance < cost) {
       throw new HttpException(
         {
-          message: 'Insufficient PCT balance to chat with AI',
+          message: 'Insufficient PCTT balance to chat with AI',
           required: cost,
-          balance: user!.pctBalance || 0,
+          pcttBalance,
         },
         HttpStatus.PAYMENT_REQUIRED,
       );
@@ -302,7 +304,7 @@ export class ChatController {
       return result;
     }
 
-    const deduction = await this.usersService.deductPctBalanceById(userId, cost);
+    const deduction = await this.usersService.deductPcttBalanceById(userId, cost);
     const finalBalance = deduction.newBalance;
     const payload: any = {
       ...result,

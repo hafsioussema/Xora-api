@@ -1,4 +1,4 @@
-import { Controller, Post, Get, Body, Param, Logger, UseGuards } from '@nestjs/common';
+﻿import { Controller, Post, Get, Body, Param, Logger, UseGuards } from '@nestjs/common';
 import { DeploymentService } from './deployment.service';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { ApiBearerAuth } from '@nestjs/swagger';
@@ -152,13 +152,13 @@ export class DeploymentController {
   }
 
   /**
-   * GET /api/deployment/pct-balance/:accountId
-   * Get PCT token balance for an account (PUBLIC)
+   * GET /api/deployment/pctt-balance/:accountId
+   * Get PCTT token balance for an account from Hedera testnet mirror node (PUBLIC)
    */
-  @Get('pct-balance/:accountId')
-  async getPctBalance(@Param('accountId') accountId: string): Promise<any> {
-    const balance = await this.deploymentService.getPctBalance(accountId);
-    return { accountId, pctBalance: balance };
+  @Get('pctt-balance/:accountId')
+  async getPcttBalance(@Param('accountId') accountId: string): Promise<any> {
+    const balance = await this.deploymentService.getPcttBalance(accountId);
+    return { accountId, pcttBalance: balance };
   }
 
   /**
@@ -195,13 +195,13 @@ export class DeploymentController {
       reason?: string;
     },
   ): Promise<any> {
-    this.logger.log(`💸 Deduct request: ${request.amount} PCT from ${request.accountId} (${request.reason || 'contract-generation'})`);
+    this.logger.log(`💸 Deduct request: ${request.amount} PCTT from ${request.accountId} (${request.reason || 'contract-generation'})`);
     const result = await this.deploymentService.deductPctTokens(request.accountId, request.amount);
     return {
       ...result,
       accountId: request.accountId,
       amountDeducted: result.success ? request.amount : 0,
-      pctBalance: result.newBalance,
+      pcttBalance: result.newBalance,
     };
   }
 

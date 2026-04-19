@@ -71,6 +71,8 @@ export class User extends Document {
 
   @Prop({ default: 0 })
   pctBalance: number;
+  @Prop({ default: 0 })
+  webMakerTrialUsed: number;
   @Prop({ type: Object, default: null })
   googleTokens?: {
     accessToken: string;      // Encrypted

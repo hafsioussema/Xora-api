@@ -1,6 +1,6 @@
 services:
   n8n:
-    image: n8nio/n8n:latest
+    image: ${N8N_IMAGE:-n8nio/n8n:latest}
     ports:
       - "5678:5678"
     environment:
@@ -83,32 +83,30 @@ services:
   promptchain-api:
     build:
       context: .
-      dockerfile: Dockerfile.dev   # On utilise l'image adaptée pour le DEV
+      dockerfile: Dockerfile.dev
     ports:
       - "3001:3001"
     environment:
       - NODE_ENV=development
       - PORT=3001
-      - NODE_OPTIONS=--max-old-space-size=4096
+      - NODE_OPTIONS=${PROMPTCHAIN_API_NODE_OPTIONS:---max-old-space-size=3072}
       - REDIS_HOST=redis
-      - OLLAMA_API_URL=http://ollama:11434
       - MONGODB_URI=mongodb://host.docker.internal:27017/promptchain
       - N8N_URL=http://n8n:5678/api/v1
       - N8N_EMBED_URL=http://localhost:5680
       - NEXT_PUBLIC_N8N_URL=http://n8n:5678
     env_file:
       - .env
+    command: sh -c "if [ ! -d /app/node_modules/@nestjs ]; then npm install --ignore-scripts --no-audit --no-fund; fi && npm run start:dev"
+    mem_limit: ${PROMPTCHAIN_API_MEM_LIMIT:-4g}
+    mem_reservation: ${PROMPTCHAIN_API_MEM_RESERVATION:-1500m}
     volumes:
-      # MAGIE DU DEV : Le dossier de ton ordi est synchronisé *en direct* dans le conteneur !
-      # Modifier un fichier dans VSCode mettra à jour l'API sans rebuild de l'image.
       - ./:/app
-      # Cache les node_modules isolés dans le conteneur (évite les conflits mac/alpine)
-      - /app/node_modules
+      - promptchain_api_node_modules:/app/node_modules
     networks:
       - n8n_network
     depends_on:
       - redis
-      - ollama
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://localhost:3001/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
       interval: 10s
@@ -121,48 +119,21 @@ services:
     ports:
       - "6379:6379"
     command: redis-server --appendonly yes
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
     volumes:
       - redis_data:/data
-    networks:
-      - n8n_network
-
-  ollama:
-    image: ollama/ollama:latest
-    ports:
-      - "11434:11434"
-    volumes:
-      - ollama_data:/root/.ollama
-    networks:
-      - n8n_network
-
-  ai-trading-assistant:
-    build:
-      context: ./ai-trading-assistant
-      dockerfile: Dockerfile
-    ports:
-      - "8001:8001"
-    volumes:
-      - ./ai-trading-assistant:/app
-    environment:
-      - MONGODB_URI=mongodb://host.docker.internal:27017/promptchain
-      - REDIS_URL=redis://redis:6379/0
-      - OLLAMA_BASE_URL=http://ollama:11434
-      - AUTH_VALIDATE_URL=http://promptchain-api:3001/api/users/me
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
-    depends_on:
-      redis:
-        condition: service_healthy
-      ollama:
-        condition: service_started
-    restart: unless-stopped
     networks:
       - n8n_network
 
 volumes:
   n8n_data:
   redis_data:
-  ollama_data:
+  promptchain_api_node_modules:
 
 networks:
   n8n_network:

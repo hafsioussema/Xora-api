@@ -1,4 +1,6 @@
 .env
+.env.prod
+.env.ai.prod
 .env.local
 .backups/
 node_modules/
@@ -22,6 +24,8 @@ __pycache__/
 ai-trading-assistant/server_log*.txt
 ai-trading-assistant/__pycache__/
 ai-trading-assistant/chroma_data/
+ai-trading-assistant/bin/
+ai-trading-assistant/lib/
 # Local benchmark/model artifacts
 ai-trading-assistant/CHAT_BENCHMARK_REPORT_*.md
 ai-trading-assistant/chat_benchmark_authenticated.json
@@ -35,4 +39,6 @@ ai-trading-assistant/debug_output.txt
 ai-trading-assistant/test_binance_direct.py
 ai-trading-assistant/tests/
 *.md
+!DEPLOY_VM_PROD_GUIDE.md
+!OVH_DOMAIN_PURCHASE_GUIDE.md
 START_LOCAL.sh

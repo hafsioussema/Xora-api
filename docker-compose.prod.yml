@@ -1,25 +1,22 @@
 services:
   promptchain-api:
-    # EN PRODUCTION: On utilise l'image pré-compilée sur le GitHub Container Registry
-    # Pas de 'build:', on tire directement l'image !
-    image: ghcr.io/${GITHUB_REPOSITORY_OWNER:-hafsioussema}/promptchain-api:latest
+    # Production image published by GitHub Actions
+    image: ${PROMPTCHAIN_API_IMAGE:-ghcr.io/${GITHUB_REPOSITORY_OWNER:-hafsioussema}/promptchain-api:latest}
     build: !reset null
+    command: ["node", "dist/main.js"]
+    pull_policy: always
     restart: always
     ports:
       - "3001:3001"
     environment:
       - NODE_ENV=production
       - PORT=3001
+      - NODE_OPTIONS=--max-old-space-size=1024
     env_file:
       - .env
-    # ATTENTION: on neutralise les volumes herites du fichier de base
+    # Disable development bind mounts in production
     volumes: !reset []
     networks:
       - n8n_network
     depends_on:
       - redis
-      - ollama
-
-  # Note: Les services 'redis' et 'ollama' utilisent les configurations du fichier 'docker-compose.yml' de base.
-  # Quand tu feras `docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d`
-  # ce fichier "écrasera" la configuration du service 'promptchain-api' avec celles de la production.

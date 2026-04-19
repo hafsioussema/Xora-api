@@ -3,14 +3,38 @@ import { InjectModel } from '@nestjs/mongoose';
 import { Model, Types } from 'mongoose';
 import { randomBytes } from 'crypto';
 import * as tf from '@tensorflow/tfjs';
+import * as fs from 'fs';
+import * as fsPromises from 'fs/promises';
+import * as path from 'path';
 import { TeachableProject, TeachableProjectDocument } from './schemas/teachable-project.schema';
+import { DatasetListing, DatasetListingDocument } from './schemas/dataset-marketplace.schema';
+import { UsersService } from '../users/users.service';
+
+// Directory for dataset sample files
+const DATASETS_DIR = path.join(process.cwd(), 'uploads', 'datasets');
 
 @Injectable()
 export class TeachableService {
+    // ── PCT Pricing Constants ──
+    private static readonly PCT_COST_ADVANCED_TRAINING = 50;
+    private static readonly PCT_COST_API_DEPLOYMENT = 100;
+    private static readonly PLATFORM_COMMISSION_RATE = 0.10; // 10% platform fee
+
+    // ── Model Cache for API Inference ──
+    private modelCache: Map<string, tf.LayersModel> = new Map();
+
     constructor(
         @InjectModel(TeachableProject.name)
         private projectModel: Model<TeachableProjectDocument>,
-    ) {}
+        @InjectModel(DatasetListing.name)
+        private datasetModel: Model<DatasetListingDocument>,
+        private readonly usersService: UsersService,
+    ) {
+        // Ensure uploads directory exists
+        if (!fs.existsSync(DATASETS_DIR)) {
+            fs.mkdirSync(DATASETS_DIR, { recursive: true });
+        }
+    }
 
     async createProject(userId: string, data: Partial<TeachableProject>) {
         const shareToken = randomBytes(16).toString('hex');
@@ -77,6 +101,16 @@ export class TeachableService {
         return project;
     }
 
+    // ── Advanced Training PCT Deduction ──
+
+    async deductForAdvancedTraining(userId: string): Promise<{ success: boolean; pctBalance: number; error?: string }> {
+        const result = await this.usersService.deductPctBalanceById(userId, TeachableService.PCT_COST_ADVANCED_TRAINING);
+        if (!result.success) {
+            return { success: false, pctBalance: result.newBalance, error: result.error || `Insufficient PCT balance: ${TeachableService.PCT_COST_ADVANCED_TRAINING} PCT required` };
+        }
+        return { success: true, pctBalance: result.newBalance };
+    }
+
     // ── API Deployment ──
 
     async deployAsApi(userId: string, data: {
@@ -90,35 +124,48 @@ export class TeachableService {
         hyperparameters?: any;
         modelWeights?: string;
     }) {
-        const apiKey = `tm_${randomBytes(24).toString('hex')}`;
+        // ── Backend PCT deduction ──
+        const deductResult = await this.usersService.deductPctBalanceById(userId, TeachableService.PCT_COST_API_DEPLOYMENT);
+        if (!deductResult.success) {
+            throw new BadRequestException(deductResult.error || `Insufficient PCT balance: ${TeachableService.PCT_COST_API_DEPLOYMENT} PCT required for deployment`);
+        }
 
-        // Create a new project (or could update existing)
-        const project = new this.projectModel({
-            userId: new Types.ObjectId(userId),
-            name: data.name || 'API Model',
-            modality: data.modality || 'image',
-            classes: data.classes || data.classLabels.map(l => ({ id: l.id, name: l.name, sampleCount: 0 })),
-            modelWeights: data.modelWeights || '{}',
-            hyperparameters: data.hyperparameters || { epochs: 50, learningRate: 0.001, batchSize: 16 },
-            shareToken: randomBytes(16).toString('hex'),
-            isPublic: false,
-            apiKey,
-            isDeployed: true,
-            deployedModelTopology: data.modelTopology,
-            deployedModelWeightSpecs: data.modelWeightSpecs,
-            deployedModelWeightData: data.modelWeightData,
-            deployedClassLabels: data.classLabels,
-            apiCallCount: 0,
-        });
+        try {
+            const apiKey = `tm_${randomBytes(24).toString('hex')}`;
 
-        await project.save();
+            // Create a new project (or could update existing)
+            const project = new this.projectModel({
+                userId: new Types.ObjectId(userId),
+                name: data.name || 'API Model',
+                modality: data.modality || 'image',
+                classes: data.classes || data.classLabels.map(l => ({ id: l.id, name: l.name, sampleCount: 0 })),
+                modelWeights: data.modelWeights || '{}',
+                hyperparameters: data.hyperparameters || { epochs: 50, learningRate: 0.001, batchSize: 16 },
+                shareToken: randomBytes(16).toString('hex'),
+                isPublic: false,
+                apiKey,
+                isDeployed: true,
+                deployedModelTopology: data.modelTopology,
+                deployedModelWeightSpecs: data.modelWeightSpecs,
+                deployedModelWeightData: data.modelWeightData,
+                deployedClassLabels: data.classLabels,
+                apiCallCount: 0,
+            });
 
-        return {
-            apiKey,
-            projectId: project._id.toString(),
-            endpoint: `/teachable/api/predict`,
-            classLabels: data.classLabels,
-        };
+            await project.save();
+
+            return {
+                apiKey,
+                projectId: project._id.toString(),
+                endpoint: `/teachable/api/predict`,
+                classLabels: data.classLabels,
+                pctBalance: deductResult.newBalance,
+            };
+        } catch (error: any) {
+            // Refund PCT on deployment failure
+            try { await this.usersService.creditPctBalanceById(userId, TeachableService.PCT_COST_API_DEPLOYMENT); } catch (_) {}
+            throw new InternalServerErrorException(`Deployment failed: ${error.message}`);
+        }
     }
 
     async predictWithApiKey(apiKey: string, inputData: number[]) {
@@ -138,18 +185,23 @@ export class TeachableService {
                 throw new BadRequestException('API Inference is currently only supported for Advanced Training (Transfer Learning) models, not Quick KNN models.');
             } else if (project.deployedModelTopology && project.deployedModelWeightData) {
                 // Transfer Learning Sequential Model
-                const topology = JSON.parse(project.deployedModelTopology);
-                const weightSpecs = JSON.parse(project.deployedModelWeightSpecs);
-                const b = Buffer.from(project.deployedModelWeightData, 'base64');
-                const arrayBuffer = b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength);
+                // Check cache first to avoid expensive model reloading
+                let model = this.modelCache.get(project.id);
+                
+                if (!model) {
+                    // Load model from memory (expensive - only do once per project)
+                    const topology = JSON.parse(project.deployedModelTopology);
+                    const weightSpecs = JSON.parse(project.deployedModelWeightSpecs);
+                    const b = Buffer.from(project.deployedModelWeightData, 'base64');
+                    const arrayBuffer = b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength);
 
-                // Load TF.js sequentially
-                const ioHandler = tf.io.fromMemory(
-                    topology,
-                    weightSpecs,
-                    arrayBuffer
-                );
-                const model = await tf.loadLayersModel(ioHandler);
+                    const ioHandler = tf.io.fromMemory(topology, weightSpecs, arrayBuffer);
+                    model = await tf.loadLayersModel(ioHandler);
+                    
+                    // Cache for future requests
+                    this.modelCache.set(project.id, model);
+                    console.log(`[TeachableService] Model cached for project ${project.id}`);
+                }
 
                 // Assuming inputData contains the exact extracted feature array [1xDIM]
                 let inputTensor = tf.tensor2d([inputData]);
@@ -164,7 +216,7 @@ export class TeachableService {
                     predictions[lbl.name || lbl.id] = probabilities[idx];
                 });
 
-                // Cleanup
+                // Cleanup tensors only (model stays cached)
                 inputTensor.dispose();
                 predTensor.dispose();
             } else {
@@ -210,5 +262,324 @@ export class TeachableService {
         await project.save();
 
         return { message: 'API key revoked' };
+    }
+
+    // ════════════════════════════════════════════════════════════════════════
+    // Dataset Marketplace
+    // ════════════════════════════════════════════════════════════════════════
+
+    private readonly PLATFORM_COMMISSION_RATE = 0.10; // 10%
+
+    async publishDataset(userId: string, publisherName: string, data: {
+        name: string;
+        description: string;
+        modality: string;
+        category: string;
+        tags?: string[];
+        price: number;
+        classes: Array<{
+            name: string;
+            sampleCount: number;
+            samples: string[];
+            previewThumbnails?: string[];
+        }>;
+    }) {
+        // Build preview data (store in MongoDB) and full sample data (store on disk)
+        const totalSamples = data.classes.reduce((sum, c) => sum + c.sampleCount, 0);
+        if (totalSamples === 0) {
+            throw new BadRequestException('Dataset must have at least one sample.');
+        }
+
+        // Generate file ID for disk storage
+        const fileId = `${userId}_${Date.now()}_${randomBytes(8).toString('hex')}`;
+        const sampleFilePath = path.join(DATASETS_DIR, `${fileId}.json`);
+
+        // Prepare preview classes (small thumbnails stored in Mongo)
+        const previewClasses = data.classes.map(c => ({
+            name: c.name,
+            sampleCount: c.sampleCount,
+            // Take first 4 samples as preview thumbnails
+            previewThumbnails: (c.previewThumbnails || c.samples).slice(0, 4),
+        }));
+
+        // Full sample data → write to disk as JSON
+        const fullSampleData = data.classes.map(c => ({
+            name: c.name,
+            samples: c.samples,
+        }));
+        fs.writeFileSync(sampleFilePath, JSON.stringify(fullSampleData));
+
+        // Get cover image from first class's first sample
+        const coverImage = previewClasses[0]?.previewThumbnails?.[0] || null;
+
+        const dataset = new this.datasetModel({
+            publisherId: new Types.ObjectId(userId),
+            publisherName,
+            name: data.name,
+            description: data.description,
+            modality: data.modality,
+            category: data.category.toLowerCase(),
+            tags: (data.tags || []).map(t => t.toLowerCase().trim()),
+            price: data.price,
+            classes: previewClasses,
+            totalSamples,
+            sampleDataPath: sampleFilePath,
+            coverImage,
+            downloads: 0,
+            rating: 0,
+            ratingCount: 0,
+            ratings: [],
+            isCurated: false,
+            isPublished: true,
+            purchasedBy: [],
+        });
+
+        const saved = await dataset.save();
+        return {
+            _id: saved._id.toString(),
+            name: saved.name,
+            message: 'Dataset published to marketplace!',
+        };
+    }
+
+    async browseDatasets(query: {
+        search?: string;
+        modality?: string;
+        category?: string;
+        sort?: string;
+        page?: number;
+        limit?: number;
+    }) {
+        const page = query.page || 1;
+        const limit = Math.min(query.limit || 20, 50);
+        const skip = (page - 1) * limit;
+
+        // Build filter
+        const filter: any = { isPublished: true };
+
+        if (query.search) {
+            filter.$text = { $search: query.search };
+        }
+        if (query.modality) {
+            filter.modality = query.modality;
+        }
+        if (query.category) {
+            filter.category = query.category.toLowerCase();
+        }
+
+        // Build sort
+        let sortObj: any = { downloads: -1 }; // default: popular
+        if (query.sort === 'newest') sortObj = { createdAt: -1 };
+        else if (query.sort === 'price_asc') sortObj = { price: 1 };
+        else if (query.sort === 'price_desc') sortObj = { price: -1 };
+        else if (query.sort === 'rating') sortObj = { rating: -1 };
+
+        const [datasets, total] = await Promise.all([
+            this.datasetModel
+                .find(filter)
+                .sort(sortObj)
+                .skip(skip)
+                .limit(limit)
+                .select('-sampleDataPath -ratings -purchasedBy')
+                .lean(),
+            this.datasetModel.countDocuments(filter),
+        ]);
+
+        return {
+            datasets,
+            total,
+            page,
+            pages: Math.ceil(total / limit),
+        };
+    }
+
+    async getDatasetById(datasetId: string) {
+        const dataset = await this.datasetModel
+            .findById(datasetId)
+            .select('-sampleDataPath -purchasedBy')
+            .lean();
+        if (!dataset) throw new NotFoundException('Dataset not found');
+        return dataset;
+    }
+
+    async useDataset(userId: string, datasetId: string) {
+        const dataset = await this.datasetModel.findById(datasetId);
+        if (!dataset) throw new NotFoundException('Dataset not found');
+
+        const userObjId = new Types.ObjectId(userId);
+
+        // Check if user is the publisher (free access to own datasets)
+        const isOwner = dataset.publisherId.toString() === userId;
+
+        // For paid datasets, check if already purchased or handle payment
+        if (dataset.price > 0 && !isOwner) {
+            const alreadyPurchased = dataset.purchasedBy.some(
+                id => id.toString() === userId,
+            );
+            if (!alreadyPurchased) {
+                // Return payment required — frontend handles PCT deduction
+                return {
+                    requiresPayment: true,
+                    price: dataset.price,
+                    datasetId: dataset._id.toString(),
+                    name: dataset.name,
+                };
+            }
+        }
+
+        // Read full sample data from disk (async to prevent event loop blocking)
+        if (!dataset.sampleDataPath) {
+            throw new InternalServerErrorException('Dataset sample data path not set.');
+        }
+
+        let rawData: string;
+        try {
+            rawData = await fsPromises.readFile(dataset.sampleDataPath, 'utf-8');
+        } catch (err: any) {
+            throw new InternalServerErrorException('Dataset sample data not found on server.');
+        }
+        
+        // Stream parse for large JSON files to avoid blocking
+        const sampleData = JSON.parse(rawData);
+
+        // Increment download count
+        dataset.downloads = (dataset.downloads || 0) + 1;
+        await dataset.save();
+
+        return {
+            requiresPayment: false,
+            datasetId: dataset._id.toString(),
+            name: dataset.name,
+            modality: dataset.modality,
+            classes: sampleData, // [{name, samples: string[]}]
+        };
+    }
+
+    async confirmDatasetPurchase(userId: string, datasetId: string) {
+        const dataset = await this.datasetModel.findById(datasetId);
+        if (!dataset) throw new NotFoundException('Dataset not found');
+        if (dataset.price === 0) throw new BadRequestException('This is a free dataset.');
+
+        const userObjId = new Types.ObjectId(userId);
+        const alreadyPurchased = dataset.purchasedBy.some(
+            id => id.toString() === userId,
+        );
+        if (alreadyPurchased) {
+            throw new BadRequestException('Already purchased.');
+        }
+
+        // ── Backend PCT deduction ──
+        const deductResult = await this.usersService.deductPctBalanceById(userId, dataset.price);
+        if (!deductResult.success) {
+            throw new BadRequestException(deductResult.error || `Insufficient PCT balance: ${dataset.price} PCT required`);
+        }
+
+        // ── Credit the publisher (creator earnings) ──
+        const creatorEarnings = Math.round(dataset.price * (1 - this.PLATFORM_COMMISSION_RATE));
+        try {
+            await this.usersService.creditPctBalanceById(dataset.publisherId.toString(), creatorEarnings);
+        } catch (creditErr: any) {
+            console.error(`[TeachableService] Failed to credit publisher ${dataset.publisherId}: ${creditErr.message}`);
+            // Don't fail the purchase if crediting fails - log for manual reconciliation
+        }
+
+        // Record the purchase
+        dataset.purchasedBy.push(userObjId);
+        dataset.downloads = (dataset.downloads || 0) + 1;
+        await dataset.save();
+
+        // Read and return full sample data
+        if (!dataset.sampleDataPath || !fs.existsSync(dataset.sampleDataPath)) {
+            throw new InternalServerErrorException('Dataset sample data not found on server.');
+        }
+        const rawData = fs.readFileSync(dataset.sampleDataPath, 'utf-8');
+        const sampleData = JSON.parse(rawData);
+
+        return {
+            requiresPayment: false,
+            datasetId: dataset._id.toString(),
+            name: dataset.name,
+            modality: dataset.modality,
+            classes: sampleData,
+            commission: Math.round(dataset.price * this.PLATFORM_COMMISSION_RATE),
+            creatorEarnings: Math.round(dataset.price * (1 - this.PLATFORM_COMMISSION_RATE)),
+            pctBalance: deductResult.newBalance,
+        };
+    }
+
+    async rateDataset(userId: string, datasetId: string, score: number, comment?: string) {
+        const dataset = await this.datasetModel.findById(datasetId);
+        if (!dataset) throw new NotFoundException('Dataset not found');
+
+        // Check if user already rated
+        const existingIdx = dataset.ratings.findIndex(
+            r => r.userId.toString() === userId,
+        );
+
+        if (existingIdx >= 0) {
+            // Update existing rating
+            dataset.ratings[existingIdx].score = score;
+            dataset.ratings[existingIdx].comment = comment || '';
+        } else {
+            // Add new rating
+            dataset.ratings.push({
+                userId: new Types.ObjectId(userId),
+                score,
+                comment: comment || '',
+                createdAt: new Date(),
+            });
+        }
+
+        // Recalculate average
+        dataset.ratingCount = dataset.ratings.length;
+        dataset.rating = dataset.ratings.reduce((sum, r) => sum + r.score, 0) / dataset.ratingCount;
+        await dataset.save();
+
+        return {
+            rating: dataset.rating,
+            ratingCount: dataset.ratingCount,
+        };
+    }
+
+    async getMyDatasets(userId: string) {
+        return this.datasetModel
+            .find({ publisherId: new Types.ObjectId(userId) })
+            .sort({ createdAt: -1 })
+            .select('-sampleDataPath -ratings -purchasedBy')
+            .lean();
+    }
+
+    async updateDataset(userId: string, datasetId: string, data: {
+        name?: string;
+        description?: string;
+        category?: string;
+        tags?: string[];
+        price?: number;
+    }) {
+        const dataset = await this.datasetModel.findById(datasetId);
+        if (!dataset) throw new NotFoundException('Dataset not found');
+        if (dataset.publisherId.toString() !== userId) throw new ForbiddenException('Not your dataset');
+
+        if (data.name !== undefined) dataset.name = data.name;
+        if (data.description !== undefined) dataset.description = data.description;
+        if (data.category !== undefined) dataset.category = data.category.toLowerCase();
+        if (data.tags !== undefined) dataset.tags = data.tags.map(t => t.toLowerCase().trim());
+        if (data.price !== undefined) dataset.price = data.price;
+
+        return dataset.save();
+    }
+
+    async deleteDataset(userId: string, datasetId: string) {
+        const dataset = await this.datasetModel.findById(datasetId);
+        if (!dataset) throw new NotFoundException('Dataset not found');
+        if (dataset.publisherId.toString() !== userId) throw new ForbiddenException('Not your dataset');
+
+        // Clean up sample file from disk
+        if (dataset.sampleDataPath && fs.existsSync(dataset.sampleDataPath)) {
+            fs.unlinkSync(dataset.sampleDataPath);
+        }
+
+        await dataset.deleteOne();
+        return { message: 'Dataset deleted' };
     }
 }

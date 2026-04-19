@@ -59,76 +59,6 @@ async def lifespan(application: FastAPI):
     application.state.redis = get_redis_client()
     application.state.service_container = service_container
     if db is not None:
-        try:
-            await db.chat_sessions.create_index(
-                [("user_id", 1), ("session_id", 1)],
-                unique=True,
-                name="user_session_compound",
-            )
-            logger.info("chat_sessions compound index ensured on (user_id, session_id)")
-        except Exception as exc:
-            logger.warning("Failed to ensure chat_sessions index: %s", exc)
-        try:
-            await db.chat_history.create_index(
-                [("user_id", 1), ("session_id", 1), ("timestamp", -1)],
-                name="chat_history_user_session_ts",
-            )
-            await db.chat_history.create_index(
-                [("user_id", 1), ("timestamp", -1)],
-                name="chat_history_user_ts",
-            )
-            await db.chat_history.create_index(
-                [("user_id", 1), ("session_id", 1), ("id", 1)],
-                unique=True,
-                sparse=True,
-                name="chat_history_user_session_message_id",
-            )
-            logger.info("chat_history indexes ensured")
-        except Exception as exc:
-            logger.warning("Failed to ensure chat_history indexes: %s", exc)
-        try:
-            await db.decision_history.create_index(
-                [("user_id", 1), ("created_at", -1)],
-                name="decision_history_user_created_at",
-            )
-            await db.decision_history.create_index(
-                [("user_id", 1), ("_id", -1)],
-                name="decision_history_user_id_pagination",
-            )
-            await db.decision_history.create_index(
-                [
-                    ("user_id", 1),
-                    ("recommendation.symbol", 1),
-                    ("recommendation.timeframe", 1),
-                    ("created_at", -1),
-                ],
-                name="decision_history_user_symbol_timeframe_created_at",
-            )
-            await db.decision_history.create_index(
-                [
-                    ("user_id", 1),
-                    ("recommendation.confidence", -1),
-                    ("recommendation.action", 1),
-                    ("created_at", -1),
-                ],
-                name="decision_history_user_confidence_action_created_at",
-            )
-            await db.decision_history.create_index(
-                [("user_id", 1), ("recommendation.signal_id", 1)],
-                unique=True,
-                sparse=True,
-                name="decision_history_user_signal_id",
-            )
-            if settings.decision_history_ttl_days > 0:
-                await db.decision_history.create_index(
-                    [("created_at", 1)],
-                    expireAfterSeconds=int(settings.decision_history_ttl_days) * 24 * 60 * 60,
-                    name="decision_history_ttl_created_at",
-                )
-            logger.info("decision_history indexes ensured")
-        except Exception as exc:
-            logger.warning("Failed to ensure decision_history indexes: %s", exc)
-    if db is not None:
         await service_container.initialize(db)
         logger.info("Service container initialized")
     else:
@@ -225,6 +155,7 @@ configured_origins = [
 if not configured_origins:
     configured_origins = ["http://localhost:3000", "http://127.0.0.1:3000"]
 
+app.add_middleware(AuthTokenMiddleware)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=configured_origins,
@@ -232,7 +163,6 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
-app.add_middleware(AuthTokenMiddleware)
 
 
 @app.exception_handler(AppException)

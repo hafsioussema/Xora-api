@@ -62,5 +62,4 @@ N8nDocSchema.index({
     nodeType: 'text',
 }, {
     weights: { title: 10, nodeType: 8, content: 1 },
-    name: 'DocTextIndex',
 });

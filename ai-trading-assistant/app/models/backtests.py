@@ -2,7 +2,7 @@
 Backtest document schemas.
 """
 from datetime import datetime
-from typing import Literal, Optional
+from typing import Literal
 from pydantic import BaseModel, Field
 
 
@@ -27,14 +27,6 @@ class BacktestParameters(BaseModel):
     test_window: int = Field(
         default=50, ge=5,
         description="Walk-forward test window (bars)",
-    )
-    backtest_mode: Literal["strict", "assisted"] = Field(
-        default="assisted",
-        description="strict = no fallbacks, fail fast; assisted = auto-fallback to indicators/fetch",
-    )
-    intrabar_sequence: Literal["auto", "conservative", "optimistic"] = Field(
-        default="auto",
-        description="Intrabar tick sequence for OHLC evaluation",
     )
     extra: dict[str, float | int | str] = Field(default_factory=dict)
 
@@ -104,8 +96,6 @@ class BacktestDocument(BaseModel):
     )
     data_points_used: int = 0
     predictions_used: int = 0
-    backtest_mode: Literal["strict", "assisted"] = "assisted"
-    fallback_used: list[str] = Field(default_factory=list)
     status: Literal["pending", "running", "completed", "failed"] = "pending"
     error_message: str | None = None
     created_at: datetime = Field(default_factory=datetime.utcnow)

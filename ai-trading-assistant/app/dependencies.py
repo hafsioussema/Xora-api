@@ -8,8 +8,7 @@ import json
 import httpx
 from motor.motor_asyncio import AsyncIOMotorDatabase
 from redis.asyncio import Redis
-from fastapi import Depends, HTTPException, Request, Security
-from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from fastapi import Depends, HTTPException, Request
 from starlette.requests import HTTPConnection
 from slowapi import Limiter
 from slowapi.util import get_remote_address
@@ -18,7 +17,6 @@ from app.config import settings
 
 # Global rate limiter
 limiter = Limiter(key_func=get_remote_address)
-bearer_scheme = HTTPBearer(auto_error=False)
 
 
 async def get_database(conn: HTTPConnection) -> AsyncIOMotorDatabase:
@@ -139,8 +137,7 @@ async def _validate_token_http(token: str) -> str:
 
 
 async def get_authenticated_user_id(
-    conn: HTTPConnection,
-    bearer: HTTPAuthorizationCredentials | None = Security(bearer_scheme),
+    request: Request,
     redis: Redis | None = Depends(get_redis),
 ) -> str:
     """
@@ -149,20 +146,18 @@ async def get_authenticated_user_id(
     """
     if not settings.auth_enabled:
         if settings.api_debug:
-            fallback_user = conn.headers.get("x-user-id", "").strip()
+            fallback_user = request.headers.get("x-user-id", "").strip()
             if fallback_user:
                 return fallback_user
         raise HTTPException(status_code=401, detail="Authentication required")
 
-    token = getattr(conn.state, "auth_token", None)
-    if not token and bearer is not None:
-        token = (bearer.credentials or "").strip()
+    token = getattr(request.state, "auth_token", None)
     if not token:
-        auth_header = conn.headers.get("authorization", "")
+        auth_header = request.headers.get("authorization", "")
         if auth_header.lower().startswith("bearer "):
             token = auth_header[7:].strip()
     if not token:
-        token = conn.headers.get("x-auth-token", "").strip()
+        token = request.headers.get("x-auth-token", "").strip()
     if not token:
         raise HTTPException(status_code=401, detail="Missing authentication token")
 

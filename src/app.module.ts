@@ -1,5 +1,5 @@
 import 'dotenv/config';
-import { Module } from '@nestjs/common';
+import { Module, DynamicModule } from '@nestjs/common';
 import { MongooseModule } from '@nestjs/mongoose';
 import { ConfigModule, ConfigService } from '@nestjs/config';
 import { BullModule } from '@nestjs/bullmq';
@@ -47,26 +47,15 @@ const isRedisEnabled = ['true', '1', 'yes', 'on'].includes(
       }),
       inject: [ConfigService],
     }),
-    ...(isRedisEnabled
-      ? [
-          BullModule.forRootAsync({
-            imports: [ConfigModule],
-            useFactory: async (configService: ConfigService) => ({
-              connection: {
-                host: configService.get<string>('REDIS_HOST') || 'localhost',
-                port: configService.get<string>('REDIS_PORT')
-                  ? parseInt(configService.get<string>('REDIS_PORT') as string, 10)
-                  : 6379,
-              },
-            }),
-            inject: [ConfigService],
-          }),
-        ]
-      : []),
+    // Only load BullModule if Redis is enabled
+    ...(process.env.REDIS_ENABLED !== 'false' ? [BullModule.forRoot({
+      connection: {
+        host: process.env.REDIS_HOST || 'localhost',
+        port: process.env.REDIS_PORT ? parseInt(process.env.REDIS_PORT, 10) : 6379,
+      },
+    }), NFTModule, WorkflowsModule, TeachableModule] : []),
     AuthModule,
     UsersModule,
-    ...(isRedisEnabled ? [NFTModule] : []),
-    WorkflowsModule,
     AnalysisModule,
     TemplateModule,
     CodegenModule,
@@ -83,7 +72,6 @@ const isRedisEnabled = ['true', '1', 'yes', 'on'].includes(
     ChatModule,
     BudgetGuardModule,
     NewsModule,
-    TeachableModule,
   ],
   controllers: [AppController],
   providers: [AppService],

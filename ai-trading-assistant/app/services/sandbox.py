@@ -2,7 +2,6 @@ import structlog
 import asyncio
 from datetime import datetime, timezone
 from typing import Dict, Any, List
-from uuid import uuid4
 from motor.motor_asyncio import AsyncIOMotorDatabase
 from bson import ObjectId
 
@@ -11,10 +10,6 @@ from app.repositories.market_data_repo import MarketDataRepository
 logger = structlog.get_logger(__name__)
 
 INITIAL_BALANCE = 10000.0  # $10k USDT
-DEFAULT_FEE_BPS = 10.0
-DEFAULT_SLIPPAGE_BPS = 5.0
-DEFAULT_SPREAD_BPS = 2.0
-MAX_SIMULATED_LATENCY_MS = 30000
 
 class SandboxService:
     def __init__(self, db: AsyncIOMotorDatabase):
@@ -34,7 +29,6 @@ class SandboxService:
                     "usdt_balance": INITIAL_BALANCE,
                     "positions": {},  # { "HBAR": { "amount": 1000, "avg_price": 0.08 } }
                     "trades": [],
-                    "orders": [],
                     "created_at": datetime.now(timezone.utc),
                     "updated_at": datetime.now(timezone.utc)
                 }
@@ -72,224 +66,56 @@ class SandboxService:
                 "positions_value": round(positions_value, 2),
                 "total_value": round(total_value + positions_value, 2),
                 "positions": current_positions,
-                "trades": portfolio.get("trades", [])[-10:],  # Last 10 trades
-                "orders": portfolio.get("orders", [])[-10:],  # Last 10 orders with state transitions
+                "trades": portfolio.get("trades", [])[-10:]  # Last 10 trades
             }
         except Exception as e:
             logger.error(f"Error fetching portfolio: {e}")
-            raise
-
-    @staticmethod
-    def _normalize_position_lots(position: Dict[str, Any], symbol: str) -> List[Dict[str, Any]]:
-        lots = position.get("lots")
-        if isinstance(lots, list) and lots:
-            normalized: List[Dict[str, Any]] = []
-            for lot in lots:
-                if not isinstance(lot, dict):
-                    continue
-                qty = float(lot.get("amount", 0) or 0)
-                entry_price = float(lot.get("entry_price", 0) or 0)
-                if qty <= 0 or entry_price <= 0:
-                    continue
-                normalized.append({
-                    "lot_id": lot.get("lot_id") or uuid4().hex[:10],
-                    "amount": qty,
-                    "entry_price": entry_price,
-                    "entry_time": lot.get("entry_time") or datetime.now(timezone.utc),
-                    "strategy_id": lot.get("strategy_id"),
-                    "signal_id": lot.get("signal_id"),
+    async def get_orders(self, user_id: str = "default", limit: int = 100, symbol: str | None = None, sort_by: str = "created_at", sort_dir: str = "desc") -> Dict[str, Any]:
+        """Get sandbox order history for user."""
+        try:
+            portfolio = await self.get_portfolio(user_id)
+            trades = portfolio.get("trades", [])
+            
+            # Filter by symbol if provided
+            if symbol:
+                trades = [t for t in trades if t.get("symbol") == symbol]
+                
+            # Default sorting in the model is by timestamp asc, let's sort properly
+            # sort_by and sort_dir matching
+            reverse = (sort_dir == "desc")
+            if sort_by == "created_at" or sort_by == "timestamp":
+                trades.sort(key=lambda x: x.get("timestamp", ""), reverse=reverse)
+            
+            # Pagination
+            paginated_trades = trades[:limit]
+            
+            # Map 'trades' to 'orders' format expected by frontend
+            formatted_orders = []
+            for t in paginated_trades:
+                formatted_orders.append({
+                    "id": str(ObjectId()),  # generate a mock ID for frontend
+                    "symbol": t.get("symbol"),
+                    "side": t.get("action", "").upper(),
+                    "type": "MARKET",
+                    "status": "FILLED",
+                    "quantity": t.get("amount", 0),
+                    "price": t.get("price", 0),
+                    "value": t.get("cost", t.get("revenue", 0)),
+                    "created_at": str(t.get("timestamp", datetime.now(timezone.utc)))
                 })
-            if normalized:
-                return normalized
-
-        amount = float(position.get("amount", 0) or 0)
-        avg_price = float(position.get("avg_price", 0) or 0)
-        if amount <= 0 or avg_price <= 0:
-            return []
-        return [{
-            "lot_id": uuid4().hex[:10],
-            "amount": amount,
-            "entry_price": avg_price,
-            "entry_time": datetime.now(timezone.utc),
-            "strategy_id": position.get("strategy_id"),
-            "signal_id": position.get("signal_id"),
-        }]
-
-    @staticmethod
-    def _build_position_payload(lots: List[Dict[str, Any]]) -> Dict[str, Any]:
-        total_amount = sum(float(lot.get("amount", 0) or 0) for lot in lots)
-        total_cost = sum((float(lot.get("amount", 0) or 0) * float(lot.get("entry_price", 0) or 0)) for lot in lots)
-        avg_price = (total_cost / total_amount) if total_amount > 0 else 0.0
-        strategy_ids = {str(lot.get("strategy_id")) for lot in lots if lot.get("strategy_id")}
-        signal_ids = {str(lot.get("signal_id")) for lot in lots if lot.get("signal_id")}
-        payload: Dict[str, Any] = {
-            "amount": total_amount,
-            "avg_price": avg_price,
-            "lots": lots,
-        }
-        if len(strategy_ids) == 1:
-            payload["strategy_id"] = next(iter(strategy_ids))
-        if len(signal_ids) == 1:
-            payload["signal_id"] = next(iter(signal_ids))
-        return payload
-
-    @staticmethod
-    def _build_order_payload(
-        order_id: str,
-        symbol: str,
-        action: str,
-        amount: float,
-        user_id: str,
-        price: float | None,
-        status: str,
-        now: datetime,
-        strategy_id: str | None = None,
-        signal_id: str | None = None,
-        reject_reason: str | None = None,
-        trade_id: str | None = None,
-        requested_amount: float | None = None,
-        filled_amount: float | None = None,
-        remaining_amount: float | None = None,
-        execution: Dict[str, Any] | None = None,
-        state_transitions: List[Dict[str, Any]] | None = None,
-    ) -> Dict[str, Any]:
-        events = state_transitions or [{"status": "pending", "at": now}, {"status": status, "at": now}]
-
-        order: Dict[str, Any] = {
-            "order_id": order_id,
-            "user_id": user_id,
-            "symbol": symbol,
-            "side": action,
-            "amount": float(amount),
-            "requested_amount": float(requested_amount if requested_amount is not None else amount),
-            "filled_amount": float(filled_amount if filled_amount is not None else amount),
-            "remaining_amount": float(remaining_amount if remaining_amount is not None else 0.0),
-            "price": float(price) if price is not None else None,
-            "status": status,
-            "state_transitions": events,
-            "created_at": now,
-            "updated_at": now,
-        }
-        if strategy_id:
-            order["strategy_id"] = strategy_id
-        if signal_id:
-            order["signal_id"] = signal_id
-        if reject_reason:
-            order["reject_reason"] = reject_reason
-        if trade_id:
-            order["trade_id"] = trade_id
-        if execution:
-            order["execution"] = execution
-        return order
-
-    @staticmethod
-    def _sanitize_latency_ms(simulate_latency_ms: int | None) -> int:
-        if simulate_latency_ms is None:
-            return 0
-        return max(0, min(int(simulate_latency_ms), MAX_SIMULATED_LATENCY_MS))
-
-    @staticmethod
-    def _sanitize_bps(value: float | None, default: float) -> float:
-        if value is None:
-            return default
-        return max(0.0, float(value))
-
-    @staticmethod
-    def _compute_fill_price(action: str, market_price: float, slippage_bps: float, spread_bps: float) -> float:
-        impact_bps = slippage_bps + (spread_bps / 2.0)
-        if action == "buy":
-            return market_price * (1.0 + impact_bps / 10000.0)
-        return market_price * (1.0 - impact_bps / 10000.0)
-
-    @staticmethod
-    def _compute_initial_fill(
-        requested_amount: float,
-        allow_partial: bool,
-        partial_fill_ratio: float | None,
-    ) -> tuple[float, str]:
-        if not allow_partial:
-            return requested_amount, "filled"
-        ratio = float(partial_fill_ratio if partial_fill_ratio is not None else 0.6)
-        ratio = max(0.05, min(ratio, 1.0))
-        filled = requested_amount * ratio
-        if filled >= requested_amount - 1e-12:
-            return requested_amount, "filled"
-        return filled, "partial"
-
-    async def _record_rejected_order(
-        self,
-        user_id: str,
-        symbol: str,
-        action: str,
-        amount: float,
-        message: str,
-        current_price: float | None = None,
-        strategy_id: str | None = None,
-        signal_id: str | None = None,
-    ) -> Dict[str, Any]:
-        now = datetime.now(timezone.utc)
-        order_id = f"ord_{uuid4().hex[:10]}"
-        order = self._build_order_payload(
-            order_id=order_id,
-            symbol=symbol,
-            action=action,
-            amount=amount,
-            user_id=user_id,
-            price=current_price,
-            status="rejected",
-            now=now,
-            strategy_id=strategy_id,
-            signal_id=signal_id,
-            reject_reason=message,
-        )
-
-        await self.collection.update_one(
-            {"user_id": user_id},
-            {
-                "$set": {"updated_at": now},
-                "$push": {"orders": order},
-            },
-        )
-
-        return {
-            "status": "error",
-            "message": message,
-            "order_id": order_id,
-            "order_status": "rejected",
-            "order": order,
-        }
-
-    async def execute_trade(
-        self,
-        symbol: str,
-        action: str,
-        amount: float,
-        user_id: str = "default",
-        current_price: float = None,
-        strategy_id: str | None = None,
-        signal_id: str | None = None,
-        timeframe: str | None = None,
-        fee_bps: float | None = None,
-        slippage_bps: float | None = None,
-        spread_bps: float | None = None,
-        simulate_latency_ms: int | None = None,
-        allow_partial: bool = False,
-        partial_fill_ratio: float | None = None,
-    ) -> Dict[str, Any]:
-        """Execute a buy/sell trade in sandbox with order state transitions."""
-        action = action.lower()
-        requested_amount = float(amount)
-        if requested_amount <= 0:
+                
             return {
-                "status": "error",
-                "message": "Amount must be greater than 0",
+                "items": formatted_orders,
+                "total": len(trades),
+                "limit": limit
             }
+        except Exception as e:
+            logger.error(f"Error fetching orders: {e}")
+            return {"items": [], "total": 0, "limit": limit}
 
-        fee_bps_value = self._sanitize_bps(fee_bps, DEFAULT_FEE_BPS)
-        slippage_bps_value = self._sanitize_bps(slippage_bps, DEFAULT_SLIPPAGE_BPS)
-        spread_bps_value = self._sanitize_bps(spread_bps, DEFAULT_SPREAD_BPS)
-        latency_ms = self._sanitize_latency_ms(simulate_latency_ms)
-
+    async def execute_trade(self, symbol: str, action: str, amount: float, user_id: str = "default", current_price: float = None) -> Dict[str, Any]:
+        """Execute a buy/sell trade in sandbox."""
+        action = action.lower()
         portfolio = await self.get_portfolio(user_id)
         
         # Get real price from Repo
@@ -298,310 +124,78 @@ class SandboxService:
         # For now, assume data collection is running.
         
         # If current_price is provided by frontend via WS, use it, else fallback
-        market_price = current_price if current_price else await self._get_current_price(symbol)
+        price = current_price if current_price else await self._get_current_price(symbol)
         
-        if market_price <= 0:
-            return await self._record_rejected_order(
-                user_id=user_id,
-                symbol=symbol,
-                action=action,
-                amount=requested_amount,
-                message=f"Could not fetch price for {symbol}. Ensure data collection is running.",
-                current_price=current_price,
-                strategy_id=strategy_id,
-                signal_id=signal_id,
-            )
-
-        if latency_ms > 0:
-            await asyncio.sleep(latency_ms / 1000.0)
-
-        filled_amount, order_status = self._compute_initial_fill(
-            requested_amount=requested_amount,
-            allow_partial=allow_partial,
-            partial_fill_ratio=partial_fill_ratio,
-        )
-        fill_price = self._compute_fill_price(
-            action=action,
-            market_price=market_price,
-            slippage_bps=slippage_bps_value,
-            spread_bps=spread_bps_value,
-        )
-        notional = filled_amount * fill_price
-        fee_paid = notional * (fee_bps_value / 10000.0)
-        remaining_amount = max(requested_amount - filled_amount, 0.0)
-
-        execution = {
-            "timeframe": timeframe,
-            "market_price": market_price,
-            "fill_price": fill_price,
-            "notional": notional,
-            "fee_bps": fee_bps_value,
-            "fee_paid": fee_paid,
-            "slippage_bps": slippage_bps_value,
-            "spread_bps": spread_bps_value,
-            "simulated_latency_ms": latency_ms,
-        }
-
-        now = datetime.now(timezone.utc)
-        transitions: List[Dict[str, Any]] = [{"status": "pending", "at": now}]
-        final_transition: Dict[str, Any] = {"status": order_status, "at": now}
-        if order_status == "partial":
-            final_transition["reason"] = "partial_fill"
-        transitions.append(final_transition)
+        if price <= 0:
+            return {"status": "error", "message": f"Could not fetch price for {symbol}. Ensure data collection is running."}
             
-        cost = notional
+        cost = amount * price
         base_currency = symbol.split("/")[0] if "/" in symbol else symbol
         
         if action == "buy":
-            total_cost = cost + fee_paid
-            if portfolio["usdt_balance"] < total_cost:
-                if not allow_partial:
-                    return await self._record_rejected_order(
-                        user_id=user_id,
-                        symbol=symbol,
-                        action=action,
-                        amount=requested_amount,
-                        message=f"Insufficient funds: Have ${portfolio['usdt_balance']:.2f}, need ${total_cost:.2f}",
-                        current_price=market_price,
-                        strategy_id=strategy_id,
-                        signal_id=signal_id,
-                    )
-
-                affordable_qty = portfolio["usdt_balance"] / (fill_price * (1 + fee_bps_value / 10000.0))
-                filled_amount = max(0.0, min(filled_amount, affordable_qty))
-                remaining_amount = max(requested_amount - filled_amount, 0.0)
-                if filled_amount <= 1e-9:
-                    return await self._record_rejected_order(
-                        user_id=user_id,
-                        symbol=symbol,
-                        action=action,
-                        amount=requested_amount,
-                        message=f"Insufficient funds: Have ${portfolio['usdt_balance']:.2f}, need ${total_cost:.2f}",
-                        current_price=market_price,
-                        strategy_id=strategy_id,
-                        signal_id=signal_id,
-                    )
-                order_status = "partial"
-                transitions[-1] = {"status": "partial", "at": now, "reason": "insufficient_funds_partial_fill"}
-                notional = filled_amount * fill_price
-                fee_paid = notional * (fee_bps_value / 10000.0)
-                cost = notional
-                total_cost = cost + fee_paid
-                execution["notional"] = notional
-                execution["fee_paid"] = fee_paid
-
-            if filled_amount <= 1e-9:
-                return await self._record_rejected_order(
-                    user_id=user_id,
-                    symbol=symbol,
-                    action=action,
-                    amount=requested_amount,
-                    message="Computed fill quantity is zero",
-                    current_price=market_price,
-                    strategy_id=strategy_id,
-                    signal_id=signal_id,
-                )
+            if portfolio["usdt_balance"] < cost:
+                return {"status": "error", "message": f"Insufficient funds: Have ${portfolio['usdt_balance']:.2f}, need ${cost:.2f}"}
             
             # Update State
-            new_balance = portfolio["usdt_balance"] - total_cost
+            new_balance = portfolio["usdt_balance"] - cost
             
             # Update Position (Average Entry Price logic)
-            current_pos = portfolio["positions"].get(base_currency, {"amount": 0, "avg_price": 0, "lots": []})
-            lots = self._normalize_position_lots(current_pos, symbol)
-            lots.append({
-                "lot_id": uuid4().hex[:10],
-                "amount": filled_amount,
-                "entry_price": fill_price,
-                "entry_time": now,
-                "strategy_id": strategy_id,
-                "signal_id": signal_id,
-            })
-            position_payload = self._build_position_payload(lots)
-            trade_id = f"sbx_{uuid4().hex[:10]}"
+            current_pos = portfolio["positions"].get(base_currency, {"amount": 0, "avg_price": 0})
+            current_amt = current_pos["amount"]
+            current_avg = current_pos.get("avg_price", 0)
+            
+            new_amt = current_amt + amount
+            new_avg = ((current_amt * current_avg) + (amount * price)) / new_amt
             
             update = {
                 "$set": {
                     "usdt_balance": new_balance,
-                    f"positions.{base_currency}": position_payload,
-                    "updated_at": now,
+                    f"positions.{base_currency}": {"amount": new_amt, "avg_price": new_avg},
+                    "updated_at": datetime.now(timezone.utc)
                 },
                 "$push": {
                     "trades": {
-                        "trade_id": trade_id,
                         "symbol": symbol,
                         "action": "buy",
-                        "amount": filled_amount,
-                        "requested_amount": requested_amount,
-                        "remaining_amount": remaining_amount,
-                        "price": fill_price,
-                        "market_price": market_price,
+                        "amount": amount,
+                        "price": price,
                         "cost": cost,
-                        "fee_paid": fee_paid,
-                        "net_cash_flow": -(cost + fee_paid),
-                        "status": order_status,
-                        "timestamp": now,
-                        "strategy_id": strategy_id,
-                        "signal_id": signal_id,
-                        "execution": execution,
-                    },
+                        "timestamp": datetime.now(timezone.utc)
+                    }
                 }
             }
-             
+            
         elif action == "sell":
-            current_pos = portfolio["positions"].get(base_currency, {"amount": 0, "avg_price": 0, "lots": []})
-            available_amount = float(current_pos.get("amount", 0) or 0)
-            if available_amount <= 0:
-                return await self._record_rejected_order(
-                    user_id=user_id,
-                    symbol=symbol,
-                    action=action,
-                    amount=requested_amount,
-                    message=f"Insufficient assets: Have 0 {base_currency}",
-                    current_price=market_price,
-                    strategy_id=strategy_id,
-                    signal_id=signal_id,
-                )
-
-            if available_amount < filled_amount:
-                if not allow_partial:
-                    return await self._record_rejected_order(
-                        user_id=user_id,
-                        symbol=symbol,
-                        action=action,
-                        amount=requested_amount,
-                        message=f"Insufficient assets: Have {available_amount} {base_currency}",
-                        current_price=market_price,
-                        strategy_id=strategy_id,
-                        signal_id=signal_id,
-                    )
-                filled_amount = available_amount
-                remaining_amount = max(requested_amount - filled_amount, 0.0)
-                notional = filled_amount * fill_price
-                fee_paid = notional * (fee_bps_value / 10000.0)
-                cost = notional
-                order_status = "partial"
-                transitions[-1] = {"status": "partial", "at": now, "reason": "insufficient_assets_partial_fill"}
-                execution["notional"] = notional
-                execution["fee_paid"] = fee_paid
-
-            new_balance = portfolio["usdt_balance"] + max(cost - fee_paid, 0.0)
-            lots = self._normalize_position_lots(current_pos, symbol)
-            remaining_to_sell = filled_amount
-            remaining_lots: List[Dict[str, Any]] = []
-            strategy_allocations: Dict[str, Dict[str, Any]] = {}
-            realized_pnl = 0.0
-
-            for lot in lots:
-                lot_amount = float(lot.get("amount", 0) or 0)
-                if lot_amount <= 0:
-                    continue
-                if remaining_to_sell <= 0:
-                    remaining_lots.append(lot)
-                    continue
-                consumed = min(lot_amount, remaining_to_sell)
-                remaining = lot_amount - consumed
-                lot_pnl = (fill_price - float(lot.get("entry_price", 0) or 0)) * consumed
-                realized_pnl += lot_pnl
-                strategy_ref = lot.get("strategy_id")
-                if strategy_ref:
-                    bucket = strategy_allocations.setdefault(str(strategy_ref), {
-                        "strategy_id": str(strategy_ref),
-                        "quantity": 0.0,
-                        "realized_pnl": 0.0,
-                        "signal_ids": [],
-                    })
-                    bucket["quantity"] += consumed
-                    bucket["realized_pnl"] += lot_pnl
-                    if lot.get("signal_id"):
-                        bucket["signal_ids"].append(str(lot.get("signal_id")))
-                if remaining > 0:
-                    next_lot = dict(lot)
-                    next_lot["amount"] = remaining
-                    remaining_lots.append(next_lot)
-                remaining_to_sell -= consumed
-
-            if remaining_to_sell > 1e-9:
-                return await self._record_rejected_order(
-                    user_id=user_id,
-                    symbol=symbol,
-                    action=action,
-                    amount=requested_amount,
-                    message=f"Position lot mismatch for {base_currency}",
-                    current_price=market_price,
-                    strategy_id=strategy_id,
-                    signal_id=signal_id,
-                )
-
-            pos_update = self._build_position_payload(remaining_lots)
-            trade_id = f"sbx_{uuid4().hex[:10]}"
-             
+            current_pos = portfolio["positions"].get(base_currency, {"amount": 0})
+            if current_pos["amount"] < amount:
+                return {"status": "error", "message": f"Insufficient assets: Have {current_pos['amount']} {base_currency}"}
+            
+            new_balance = portfolio["usdt_balance"] + cost
+            new_amt = current_pos["amount"] - amount
+            
+            # If sold all, remove key, else update
+            pos_update = {"amount": new_amt, "avg_price": current_pos.get("avg_price", 0)}
+            
             update = {
                 "$set": {
                     "usdt_balance": new_balance,
                     f"positions.{base_currency}": pos_update,
-                    "updated_at": now,
+                    "updated_at": datetime.now(timezone.utc)
                 },
                 "$push": {
                     "trades": {
-                        "trade_id": trade_id,
                         "symbol": symbol,
                         "action": "sell",
-                        "amount": filled_amount,
-                        "requested_amount": requested_amount,
-                        "remaining_amount": remaining_amount,
-                        "price": fill_price,
-                        "market_price": market_price,
+                        "amount": amount,
+                        "price": price,
                         "revenue": cost,
-                        "fee_paid": fee_paid,
-                        "net_cash_flow": max(cost - fee_paid, 0.0),
-                        "pnl": realized_pnl - fee_paid,
-                        "status": order_status,
-                        "timestamp": now,
-                        "strategy_allocations": [
-                            {
-                                **allocation,
-                                "quantity": round(float(allocation["quantity"]), 8),
-                                "realized_pnl": round(float(allocation["realized_pnl"]), 8),
-                                "signal_ids": sorted(set(allocation["signal_ids"])),
-                            }
-                            for allocation in strategy_allocations.values()
-                        ],
-                        "execution": execution,
-                    },
+                        "pnl": (price - current_pos.get("avg_price", 0)) * amount,
+                        "timestamp": datetime.now(timezone.utc)
+                    }
                 }
             }
         else:
-            return await self._record_rejected_order(
-                user_id=user_id,
-                symbol=symbol,
-                action=action,
-                amount=requested_amount,
-                message="Invalid action. Use 'buy' or 'sell'",
-                current_price=market_price,
-                strategy_id=strategy_id,
-                signal_id=signal_id,
-            )
-
-        order_id = f"ord_{uuid4().hex[:10]}"
-        order = self._build_order_payload(
-            order_id=order_id,
-            symbol=symbol,
-            action=action,
-            amount=filled_amount,
-            user_id=user_id,
-            price=fill_price,
-            status=order_status,
-            now=now,
-            strategy_id=strategy_id,
-            signal_id=signal_id,
-            trade_id=trade_id,
-            requested_amount=requested_amount,
-            filled_amount=filled_amount,
-            remaining_amount=remaining_amount,
-            execution=execution,
-            state_transitions=transitions,
-        )
-        update["$push"]["orders"] = order
+            return {"status": "error", "message": "Invalid action. Use 'buy' or 'sell'"}
 
         async with await self.db.client.start_session() as session:
             async with session.start_transaction():
@@ -615,127 +209,12 @@ class SandboxService:
         
         return {
             "status": "success",
-            "order_id": order_id,
-            "order_status": order_status,
             "action": action,
             "symbol": symbol,
-            "amount": filled_amount,
-            "requested_amount": requested_amount,
-            "filled_amount": filled_amount,
-            "remaining_amount": remaining_amount,
-            "price": fill_price,
-            "market_price": market_price,
-            "total_value": cost,
-            "fee_paid": fee_paid,
-            "execution": execution,
-            "trade_id": trade_id,
-            "order": order,
+            "amount": amount,
+            "price": price,
+            "total_value": cost
         }
-
-    async def get_balance(self, user_id: str = "default") -> Dict[str, Any]:
-        """Return sandbox cash and equity summary."""
-        portfolio = await self.get_portfolio(user_id)
-        return {
-            "status": "success",
-            "usdt_balance": portfolio.get("usdt_balance", 0.0),
-            "positions_value": portfolio.get("positions_value", 0.0),
-            "total_value": portfolio.get("total_value", 0.0),
-        }
-
-    async def get_positions(self, user_id: str = "default") -> Dict[str, Any]:
-        """Return open positions snapshot."""
-        portfolio = await self.get_portfolio(user_id)
-        positions = portfolio.get("positions", {})
-        return {
-            "status": "success",
-            "count": len(positions),
-            "positions": positions,
-        }
-
-    async def get_trades(
-        self,
-        user_id: str = "default",
-        limit: int = 50,
-        side: str | None = None,
-        status: str | None = None,
-        symbol: str | None = None,
-        sort_by: str = "created_at",
-        sort_dir: str = "desc",
-        source: str = "orders",
-    ) -> Dict[str, Any]:
-        """Return latest sandbox order history (fallback to trades for older data)."""
-        portfolio = await self.collection.find_one({"user_id": user_id})
-        if not portfolio:
-            portfolio = await self.get_portfolio(user_id)
-
-        orders = portfolio.get("orders", [])
-        if orders and source != "trades":
-            rows = orders[:]
-
-            if side:
-                side_lower = side.lower()
-                rows = [row for row in rows if str(row.get("side", "")).lower() == side_lower]
-            if status:
-                status_lower = status.lower()
-                rows = [row for row in rows if str(row.get("status", "")).lower() == status_lower]
-            if symbol:
-                symbol_upper = symbol.upper()
-                rows = [row for row in rows if str(row.get("symbol", "")).upper() == symbol_upper]
-
-            allowed_sort_keys = {"created_at", "updated_at", "price", "amount", "filled_amount"}
-            sort_key = sort_by if sort_by in allowed_sort_keys else "created_at"
-            reverse = sort_dir.lower() != "asc"
-            rows = sorted(rows, key=lambda row: row.get(sort_key) or 0, reverse=reverse)
-            rows = rows[:limit]
-
-            return {
-                "status": "success",
-                "count": len(rows),
-                "items": rows,
-                "source": "orders",
-            }
-
-        trades = portfolio.get("trades", [])
-        rows = list(reversed(trades[-limit:])) if trades else []
-        return {
-            "status": "success",
-            "count": len(rows),
-            "items": rows,
-            "source": "trades",
-        }
-
-    async def close_position(
-        self,
-        symbol: str,
-        user_id: str = "default",
-        current_price: float | None = None,
-    ) -> Dict[str, Any]:
-        """Close the full open quantity for a symbol using a market sell."""
-        if "/" not in symbol:
-            symbol = f"{symbol}/USDT"
-        base_currency = symbol.split("/")[0]
-
-        portfolio = await self.get_portfolio(user_id)
-        position = portfolio.get("positions", {}).get(base_currency)
-        amount = float((position or {}).get("amount", 0.0) or 0.0)
-        if amount <= 0:
-            return {
-                "status": "error",
-                "message": f"No open position for {base_currency}",
-            }
-
-        result = await self.execute_trade(
-            symbol=symbol,
-            action="sell",
-            amount=amount,
-            user_id=user_id,
-            current_price=current_price,
-        )
-        if result.get("status") != "success":
-            return result
-
-        result["closed_position"] = True
-        return result
 
     async def reset_portfolio(self, user_id: str = "default"):
         """Reset sandbox to initial state."""

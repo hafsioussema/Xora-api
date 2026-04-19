@@ -18,11 +18,7 @@ from app.models.predictions import TrainRequest, PredictRequest
 
 logger = structlog.get_logger(__name__)
 
-router = APIRouter(
-    prefix="/api/v1/ml",
-    tags=["ML Engine"],
-    dependencies=[Depends(get_authenticated_user_id)],
-)
+router = APIRouter(prefix="/api/v1/ml", tags=["ML Engine"])
 
 ALLOWED_MODEL_TYPES = {"ensemble", "xgboost", "lightgbm", "lstm"}
 ALLOWED_TIMEFRAMES = {"5m", "15m", "1h", "4h", "1d"}
@@ -185,9 +181,9 @@ async def get_latest_prediction(
     db=Depends(get_database),
 ):
     """
-    Get prediction with stored-first behavior for speed.
-    Returns the most recent stored prediction instantly if available,
-    then only falls back to live inference when nothing is stored.
+    Get prediction with live-first behavior.
+    Tries to generate a fresh prediction first (ML + fallback),
+    then falls back to stored prediction if live generation fails.
     """
     started = time.perf_counter()
     symbol_normalized = _normalize_symbol(symbol)
@@ -324,16 +320,7 @@ async def get_latest_prediction(
     # ── 2. No stored prediction: generate live (slow path) ──
     orch = PredictionOrchestrator(db)
     try:
-        live_result = await asyncio.wait_for(
-            orch.predict(symbol_normalized, timeframe_validated, model_type_validated),
-            timeout=20.0,
-        )
-    except asyncio.TimeoutError:
-        logger.warning(
-            "latest_prediction_live_timeout",
-            extra={"symbol": symbol_normalized, "timeframe": timeframe_validated},
-        )
-        live_result = {"status": "timeout", "message": "Prediction timed out — try again shortly"}
+        live_result = await orch.predict(symbol_normalized, timeframe_validated, model_type_validated)
     except HTTPException:
         raise
     except Exception as exc:
@@ -359,6 +346,22 @@ async def get_latest_prediction(
             },
         )
         return live_result
+
+    svc = MLEngineService(db)
+    stored = await svc.get_latest_prediction(symbol_normalized, timeframe_validated, model_type_validated)
+    if stored and stored.get("prediction"):
+        elapsed_ms = int((time.perf_counter() - started) * 1000)
+        logger.info(
+            "latest_prediction_stored_returned",
+            extra={
+                "symbol": symbol_normalized,
+                "timeframe": timeframe_validated,
+                "model_type": model_type_validated,
+                "prediction": stored.get("prediction"),
+                "elapsed_ms": elapsed_ms,
+            },
+        )
+        return stored
 
     elapsed_ms = int((time.perf_counter() - started) * 1000)
     logger.warning(

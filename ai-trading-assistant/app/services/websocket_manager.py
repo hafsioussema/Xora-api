@@ -137,7 +137,10 @@ class BinanceWebSocketManager:
         
         # Register listener if provided
         if callback:
-            self.register_listener(symbol, callback)
+            if symbol not in self.listeners:
+                self.listeners[symbol] = set()
+            self.listeners[symbol].add(callback)
+            logger.info(f"✅ Listener registered for {symbol}")
         
         # Check if already streaming
         if symbol in self.watchers:

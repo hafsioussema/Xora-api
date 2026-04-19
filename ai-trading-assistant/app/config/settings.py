@@ -117,28 +117,28 @@ class Settings(BaseSettings):
         description="Expiry horizon for RAG vector documents in days",
     )
     rag_hybrid_vector_weight: float = Field(
-        default=0.55,
-        description="Hybrid retrieval weight for vector similarity score",
+        default=0.6,
+        description="Hybrid retrieval weight for vector similarity",
     )
     rag_hybrid_keyword_weight: float = Field(
-        default=0.30,
-        description="Hybrid retrieval weight for keyword/text score",
+        default=0.3,
+        description="Hybrid retrieval weight for keyword relevance",
     )
     rag_hybrid_freshness_weight: float = Field(
-        default=0.15,
-        description="Hybrid retrieval weight for freshness score",
+        default=0.1,
+        description="Hybrid retrieval weight for recency/freshness",
     )
     rag_reranker_enabled: bool = Field(
-        default=True,
-        description="Enable cross-encoder reranking on hybrid retrieval candidates",
+        default=False,
+        description="Enable cross-encoder reranker for retrieved chunks",
     )
     rag_reranker_model_name: str = Field(
         default="cross-encoder/ms-marco-MiniLM-L-6-v2",
-        description="Cross-encoder model used for reranking retrieved chunks",
+        description="Model used by reranker when enabled",
     )
     rag_reranker_pool_size: int = Field(
-        default=24,
-        description="Max number of hybrid candidates passed to reranker",
+        default=20,
+        description="Candidate pool size before reranking",
     )
     scheduler_rag_ingestion_enabled: bool = Field(
         default=True,
@@ -206,14 +206,26 @@ class Settings(BaseSettings):
     # ── Scheduler ────────────────────────────────────────────
     scheduler_enabled: bool = Field(default=True)
     data_collection_interval_minutes: int = Field(default=15)
-    weekly_report_scheduler_enabled: bool = Field(default=True)
-    weekly_report_scheduler_day_of_week: str = Field(
-        default="sun",
-        description="APScheduler day_of_week value for weekly analytics report job",
+    weekly_report_scheduler_enabled: bool = Field(
+        default=False,
+        description="Enable periodic weekly analytics report generation job",
     )
-    weekly_report_scheduler_hour_utc: int = Field(default=23)
-    weekly_report_scheduler_minute_utc: int = Field(default=0)
-    weekly_report_lookback_days: int = Field(default=7)
+    weekly_report_scheduler_day_of_week: str = Field(
+        default="mon",
+        description="UTC day-of-week for weekly report cron trigger",
+    )
+    weekly_report_scheduler_hour_utc: int = Field(
+        default=0,
+        description="UTC hour for weekly report cron trigger",
+    )
+    weekly_report_scheduler_minute_utc: int = Field(
+        default=0,
+        description="UTC minute for weekly report cron trigger",
+    )
+    weekly_report_lookback_days: int = Field(
+        default=7,
+        description="Lookback window used for generated weekly reports",
+    )
 
     # ── ML Training & Monitoring ─────────────────────────────
     training_random_state: int | None = Field(
@@ -222,11 +234,7 @@ class Settings(BaseSettings):
     )
     training_cv_folds: int = Field(
         default=3,
-        description="Number of walk-forward validation folds",
-    )
-    training_cv_purge_gap: int = Field(
-        default=1,
-        description="Gap (in samples) between train and test windows for purged walk-forward CV",
+        description="Number of stratified cross-validation folds",
     )
     drift_zscore_threshold: float = Field(
         default=3.0,
@@ -348,165 +356,127 @@ class Settings(BaseSettings):
 
     # ── Decision Engine Production Hardening ────────────────
     decision_recommend_rate_limit_requests: int = Field(
-        default=20,
-        ge=1,
-        le=10000,
-        description="Max recommend calls per user per sliding window",
+        default=5,
+        description="Max recommendation requests per window per user",
     )
     decision_recommend_rate_limit_window_seconds: int = Field(
         default=60,
-        ge=1,
-        le=86400,
-        description="Sliding window size for recommend rate limiting",
+        description="Rate limit window size in seconds",
     )
     decision_recommend_use_server_portfolio_context: bool = Field(
         default=True,
-        description="Override client-provided portfolio context with server sandbox state when available",
+        description="Fetch real portfolio data for position sizing",
     )
-    decision_history_ttl_days: int = Field(
-        default=180,
-        ge=0,
-        le=3650,
-        description="TTL retention for decision_history in days (0 disables TTL index)",
+    decision_outcome_auto_resolve_max_candle_age_minutes: int = Field(
+        default=1440,
+        description="Expiry for outcomes (24h)",
     )
-
-    # ── Decision Engine Automation (Phase 3) ────────────────
     decision_outcome_scheduler_enabled: bool = Field(
         default=True,
-        description="Enable background auto-resolution of pending decision outcomes",
+        description="Enable periodic auto-resolution job for decision outcomes",
     )
     decision_outcome_scheduler_interval_minutes: int = Field(
         default=5,
-        ge=1,
-        le=1440,
-        description="Scheduler interval for auto outcome resolution and alert dispatch",
+        description="Scheduler interval for decision outcome auto-resolution",
     )
     decision_outcome_auto_resolve_lookback_hours: int = Field(
         default=72,
-        ge=1,
-        le=720,
-        description="Lookback window for pending decisions auto-resolution",
+        description="Lookback horizon for pending decision outcome resolution",
     )
     decision_outcome_auto_resolve_limit: int = Field(
         default=300,
-        ge=1,
-        le=5000,
-        description="Max pending decisions processed per user per auto-resolution run",
-    )
-    decision_outcome_auto_resolve_max_candle_age_minutes: int = Field(
-        default=180,
-        ge=1,
-        le=10080,
-        description="Skip auto-resolution when latest candle is older than this many minutes",
+        description="Maximum pending decisions processed per scheduler run",
     )
 
+    # ── Decision Engine Real-time Orchestration ───────────
+    decision_realtime_enabled: bool = Field(
+        default=True,
+        description="Enable event-driven realtime decision refreshes",
+    )
+    decision_realtime_timeframe: str = Field(
+        default="1h",
+        description="Primary timeframe used for realtime refresh triggers",
+    )
+    decision_realtime_max_users_per_symbol: int = Field(
+        default=50,
+        description="Max users processed per symbol in realtime loop",
+    )
+    decision_realtime_min_refresh_interval_seconds: int = Field(
+        default=30,
+        description="Minimum refresh interval per user/symbol/timeframe",
+    )
+    decision_realtime_recalibration_event_threshold: int = Field(
+        default=5,
+        description="Recalibration trigger after N realtime events",
+    )
+    decision_realtime_recalibration_interval_minutes: int = Field(
+        default=30,
+        description="Recalibration trigger interval in minutes",
+    )
+    decision_realtime_calibration_refresh_interval_minutes: int = Field(
+        default=15,
+        description="Live calibration refresh cadence in minutes",
+    )
+    decision_realtime_snapshot_days: int = Field(
+        default=30,
+        description="Historical window in days for realtime snapshots",
+    )
+
+    # ── Alerts & Notifications ─────────────────────────────
     decision_alert_delivery_retry_max_attempts: int = Field(
         default=3,
-        ge=1,
-        le=10,
-        description="Max retry attempts for channel delivery failures",
+        description="Max retry attempts for alert delivery",
     )
     decision_alert_delivery_retry_backoff_seconds: float = Field(
         default=1.5,
-        ge=0.0,
-        le=60.0,
-        description="Linear backoff seconds between delivery retries",
+        description="Linear backoff between alert retries in seconds",
     )
     decision_alert_webhook_timeout_seconds: float = Field(
         default=8.0,
-        ge=1.0,
-        le=120.0,
-        description="Webhook delivery request timeout",
+        description="Webhook delivery timeout in seconds",
     )
-
     decision_alert_email_enabled: bool = Field(
         default=False,
-        description="Enable SMTP email delivery adapter for decision alerts",
+        description="Enable SMTP email delivery adapter",
     )
     decision_alert_email_smtp_host: str = Field(default="")
-    decision_alert_email_smtp_port: int = Field(default=587, ge=1, le=65535)
+    decision_alert_email_smtp_port: int = Field(default=587)
     decision_alert_email_smtp_username: str = Field(default="")
     decision_alert_email_smtp_password: str = Field(default="")
     decision_alert_email_from: str = Field(default="")
     decision_alert_email_use_starttls: bool = Field(default=True)
     decision_alert_email_use_ssl: bool = Field(default=False)
 
-    # ── Decision Event Bus ───────────────────────────────────
+    # ── Decision Event Bus ──────────────────────────────────
     decision_event_bus_use_redis: bool = Field(
         default=True,
-        description="Enable Redis-backed fanout for decision realtime events across instances",
+        description="Enable Redis-backed fanout for realtime decision events",
     )
     decision_event_bus_channel: str = Field(
         default="decision_events",
         description="Redis pub/sub channel for decision realtime events",
     )
 
-    # ── Prediction Orchestrator Tuning ───────────────────────
-    decision_prediction_cross_check_confidence_threshold: float = Field(default=0.60, ge=0.0, le=1.0)
-    decision_prediction_indicator_override_min_confidence: float = Field(default=0.58, ge=0.0, le=1.0)
-    decision_prediction_conflict_resolution_delta: float = Field(default=0.20, ge=0.0, le=1.0)
-    decision_prediction_ml_blend_weight: float = Field(default=0.60, ge=0.0, le=1.0)
-    decision_prediction_indicator_blend_weight: float = Field(default=0.40, ge=0.0, le=1.0)
-
-    # ── Multi-Asset Correlation Overlay ─────────────────────
+    # ── Correlation Analysis ────────────────────────────
     decision_correlation_reference_assets: str = Field(
         default="BTC/USDT,ETH/USDT,SOL/USDT",
-        description="Comma-separated reference assets used for correlation-aware sizing",
+        description="Symbols used for market correlation checks",
+    )
+    decision_correlation_high_threshold: float = Field(
+        default=0.85,
+        description="Threshold to trigger high correlation warning",
+    )
+    decision_correlation_penalty_coeff: float = Field(
+        default=0.2,
+        description="Weight penalty multiplier for highly correlated assets",
+    )
+    decision_correlation_penalty_floor: float = Field(
+        default=0.5,
+        description="Minimum weight multiplier after correlation penalty",
     )
     decision_correlation_lookback_candles: int = Field(
-        default=120,
-        ge=20,
-        le=5000,
-        description="Number of candles used to estimate rolling pairwise correlations",
-    )
-    decision_correlation_high_threshold: float = Field(default=0.75, ge=0.0, le=1.0)
-    decision_correlation_penalty_coeff: float = Field(default=0.25, ge=0.0, le=1.0)
-    decision_correlation_penalty_floor: float = Field(default=0.70, ge=0.0, le=1.0)
-
-    # ── Decision Engine Real-Time Intelligence (Phase 4) ───
-    decision_realtime_enabled: bool = Field(
-        default=True,
-        description="Enable event-driven decision intelligence loop",
-    )
-    decision_realtime_timeframe: str = Field(
-        default="1h",
-        description="Primary timeframe for candle-close decision refresh triggers",
-    )
-    decision_realtime_max_users_per_symbol: int = Field(
-        default=50,
-        ge=1,
-        le=1000,
-        description="Max users processed per symbol trigger in real-time decision refresh",
-    )
-    decision_realtime_min_refresh_interval_seconds: int = Field(
-        default=30,
-        ge=1,
-        le=3600,
-        description="Minimum interval between event-driven decision refreshes per user/symbol/timeframe",
-    )
-    decision_realtime_recalibration_event_threshold: int = Field(
-        default=5,
-        ge=1,
-        le=500,
-        description="Rolling recalibration trigger after N event-driven recommendations",
-    )
-    decision_realtime_recalibration_interval_minutes: int = Field(
-        default=30,
-        ge=1,
-        le=1440,
-        description="Rolling recalibration trigger after max elapsed minutes",
-    )
-    decision_realtime_calibration_refresh_interval_minutes: int = Field(
-        default=15,
-        ge=1,
-        le=1440,
-        description="Live calibration/drift refresh cadence in minutes",
-    )
-    decision_realtime_snapshot_days: int = Field(
-        default=30,
-        ge=1,
-        le=365,
-        description="Historical window days for live calibration/drift snapshots",
+        default=100,
+        description="Candles used for correlation calculation",
     )
 
     def get_decision_engine_config(self) -> DecisionEngineConfig:
@@ -637,7 +607,6 @@ class Settings(BaseSettings):
         "extra": "ignore", 
         "protected_namespaces": (),
     }
-
 
 # Singleton instance
 settings = Settings()

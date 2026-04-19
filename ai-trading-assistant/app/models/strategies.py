@@ -37,7 +37,6 @@ class StrategyCreate(BaseModel):
     """Request body to create a new strategy."""
     name: str = Field(..., min_length=1, max_length=100)
     symbol: str = Field(default="HBAR/USDT")
-    timeframe: str = Field(default="1h")
     description: str = Field(default="")
     entry_rules: EntryRules = Field(default_factory=EntryRules)
     exit_rules: ExitRules = Field(default_factory=ExitRules)
@@ -48,8 +47,6 @@ class StrategyCreate(BaseModel):
 class StrategyUpdate(BaseModel):
     """Request body to update a strategy (partial)."""
     name: str | None = None
-    symbol: str | None = None
-    timeframe: str | None = None
     description: str | None = None
     entry_rules: EntryRules | None = None
     exit_rules: ExitRules | None = None
@@ -63,7 +60,6 @@ class StrategyDocument(BaseModel):
     user_id: str = "default"
     name: str
     symbol: str = "HBAR/USDT"
-    timeframe: str = "1h"
     description: str = ""
     entry_rules: EntryRules = Field(default_factory=EntryRules)
     exit_rules: ExitRules = Field(default_factory=ExitRules)

@@ -60,14 +60,23 @@ export class NFT {
     }>;
   };
 
+  @Prop({ default: 1 })
+  creditsUsed: number;
+
+  @Prop({ default: false })
+  web3Minted: boolean;
+
+  @Prop()
+  web3TxHash?: string;
+
   @Prop({ default: false })
   solanaMinted: boolean;
 
   @Prop()
   solanaTxHash?: string;
 
-  @Prop({ default: 1 })
-  creditsUsed: number;
+  @Prop({ default: true })
+  generatorDraft: boolean;
 }
 
 export const NFTSchema = SchemaFactory.createForClass(NFT);

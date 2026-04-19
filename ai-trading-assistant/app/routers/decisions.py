@@ -22,9 +22,9 @@ from app.services.decision_engine import DecisionEngineService
 
 logger = structlog.get_logger(__name__)
 
-DECISION_ENGINE_CONFIG = settings.get_decision_engine_config()
-ALLOWED_TIMEFRAMES = set(DECISION_ENGINE_CONFIG.allowed_timeframes)
+ALLOWED_TIMEFRAMES = {"15m", "1h", "4h", "1d", "1w"}
 SYMBOL_PATTERN = re.compile(r"^[A-Z0-9]{2,12}/[A-Z0-9]{2,12}$")
+DECISION_ENGINE_CONFIG = settings.get_decision_engine_config()
 _recommend_rate_windows: dict[str, deque[float]] = defaultdict(deque)
 _recommend_rate_lock = asyncio.Lock()
 

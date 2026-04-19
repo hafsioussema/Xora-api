@@ -1,12 +1,25 @@
 import {
     Controller, Get, Post, Put, Delete,
-    Body, Param, UseGuards, Request, Headers,
-    BadRequestException,
+    Body, Param, Query, UseGuards, Request, Headers,
+    BadRequestException, UsePipes, ValidationPipe,
 } from '@nestjs/common';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { TeachableService } from './teachable.service';
+import {
+    CreateProjectDto,
+    UpdateProjectDto,
+    DeployApiDto,
+    PredictInputDto,
+} from './dto/teachable.dto';
+import {
+    PublishDatasetDto,
+    BrowseDatasetsQueryDto,
+    RateDatasetDto,
+    UpdateDatasetDto,
+} from './dto/dataset-marketplace.dto';
 
 @Controller('teachable')
+@UsePipes(new ValidationPipe({ whitelist: true, transform: true }))
 export class TeachableController {
     constructor(private readonly teachableService: TeachableService) {}
 
@@ -14,41 +27,53 @@ export class TeachableController {
 
     @UseGuards(JwtAuthGuard)
     @Post('projects')
-    async createProject(@Request() req: any, @Body() body: any) {
+    async createProject(
+        @Request() req: { user: { sub: string; userId: string } },
+        @Body() body: CreateProjectDto,
+    ) {
         return this.teachableService.createProject(req.user.sub || req.user.userId, body);
     }
 
     @UseGuards(JwtAuthGuard)
     @Get('projects')
-    async listProjects(@Request() req: any) {
+    async listProjects(@Request() req: { user: { sub: string; userId: string } }) {
         return this.teachableService.getUserProjects(req.user.sub || req.user.userId);
     }
 
     @UseGuards(JwtAuthGuard)
     @Get('projects/:id')
-    async getProject(@Request() req: any, @Param('id') id: string) {
+    async getProject(
+        @Request() req: { user: { sub: string; userId: string } },
+        @Param('id') id: string,
+    ) {
         return this.teachableService.getProjectById(req.user.sub || req.user.userId, id);
     }
 
     @UseGuards(JwtAuthGuard)
     @Put('projects/:id')
     async updateProject(
-        @Request() req: any,
+        @Request() req: { user: { sub: string; userId: string } },
         @Param('id') id: string,
-        @Body() body: any,
+        @Body() body: UpdateProjectDto,
     ) {
         return this.teachableService.updateProject(req.user.sub || req.user.userId, id, body);
     }
 
     @UseGuards(JwtAuthGuard)
     @Delete('projects/:id')
-    async deleteProject(@Request() req: any, @Param('id') id: string) {
+    async deleteProject(
+        @Request() req: { user: { sub: string; userId: string } },
+        @Param('id') id: string,
+    ) {
         return this.teachableService.deleteProject(req.user.sub || req.user.userId, id);
     }
 
     @UseGuards(JwtAuthGuard)
     @Post('projects/:id/share')
-    async shareProject(@Request() req: any, @Param('id') id: string) {
+    async shareProject(
+        @Request() req: { user: { sub: string; userId: string } },
+        @Param('id') id: string,
+    ) {
         return this.teachableService.generateShareLink(req.user.sub || req.user.userId, id);
     }
 
@@ -56,32 +81,36 @@ export class TeachableController {
 
     @UseGuards(JwtAuthGuard)
     @Post('deploy')
-    async deployAsApi(@Request() req: any, @Body() body: any) {
+    async deployAsApi(
+        @Request() req: { user: { sub: string; userId: string } },
+        @Body() body: DeployApiDto,
+    ) {
         return this.teachableService.deployAsApi(req.user.sub || req.user.userId, body);
     }
 
     @UseGuards(JwtAuthGuard)
     @Get('apis')
-    async listDeployedApis(@Request() req: any) {
+    async listDeployedApis(@Request() req: { user: { sub: string; userId: string } }) {
         return this.teachableService.getUserApis(req.user.sub || req.user.userId);
     }
 
     @UseGuards(JwtAuthGuard)
     @Delete('apis/:id/revoke')
-    async revokeApi(@Request() req: any, @Param('id') id: string) {
+    async revokeApi(
+        @Request() req: { user: { sub: string; userId: string } },
+        @Param('id') id: string,
+    ) {
         return this.teachableService.revokeApiKey(req.user.sub || req.user.userId, id);
     }
 
     // ── Public Prediction Endpoint ──
 
     @Post('api/predict')
+    @UsePipes(new ValidationPipe({ whitelist: true }))
     async predict(
         @Headers('x-api-key') apiKey: string,
-        @Body() body: { input: number[] },
+        @Body() body: PredictInputDto,
     ) {
-        if (!body || !body.input || !Array.isArray(body.input)) {
-            throw new BadRequestException('Request body must be JSON with an "input" array of numbers. Make sure Content-Type is application/json.');
-        }
         return this.teachableService.predictWithApiKey(apiKey, body.input);
     }
 
@@ -95,5 +124,94 @@ export class TeachableController {
     @Get('shared/:shareToken')
     async getSharedProject(@Param('shareToken') shareToken: string) {
         return this.teachableService.getSharedProject(shareToken);
+    }
+
+    // ════════════════════════════════════════════════════════════════════════
+    // Dataset Marketplace
+    // ════════════════════════════════════════════════════════════════════════
+
+    /** Browse datasets — public */
+    @Get('datasets')
+    async browseDatasets(@Query() query: BrowseDatasetsQueryDto) {
+        return this.teachableService.browseDatasets(query);
+    }
+
+    /** Get dataset detail — public */
+    @Get('datasets/:id')
+    async getDatasetDetail(@Param('id') id: string) {
+        return this.teachableService.getDatasetById(id);
+    }
+
+    /** Publish a dataset — auth required */
+    @UseGuards(JwtAuthGuard)
+    @Post('datasets')
+    async publishDataset(
+        @Request() req: { user: { sub: string; userId: string; firstName?: string; lastName?: string; email?: string } },
+        @Body() body: PublishDatasetDto,
+    ) {
+        const userId = req.user.sub || req.user.userId;
+        const publisherName = [req.user.firstName, req.user.lastName].filter(Boolean).join(' ') || req.user.email || 'Anonymous';
+        return this.teachableService.publishDataset(userId, publisherName, body);
+    }
+
+    /** Use/download a dataset — auth required */
+    @UseGuards(JwtAuthGuard)
+    @Post('datasets/:id/use')
+    async useDataset(
+        @Request() req: { user: { sub: string; userId: string } },
+        @Param('id') id: string,
+    ) {
+        return this.teachableService.useDataset(req.user.sub || req.user.userId, id);
+    }
+
+    /** Confirm paid dataset purchase — auth required */
+    @UseGuards(JwtAuthGuard)
+    @Post('datasets/:id/confirm-purchase')
+    async confirmPurchase(
+        @Request() req: { user: { sub: string; userId: string } },
+        @Param('id') id: string,
+    ) {
+        return this.teachableService.confirmDatasetPurchase(req.user.sub || req.user.userId, id);
+    }
+
+    /** Rate a dataset — auth required */
+    @UseGuards(JwtAuthGuard)
+    @Post('datasets/:id/rate')
+    async rateDataset(
+        @Request() req: { user: { sub: string; userId: string } },
+        @Param('id') id: string,
+        @Body() body: RateDatasetDto,
+    ) {
+        return this.teachableService.rateDataset(req.user.sub || req.user.userId, id, body.score, body.comment);
+    }
+
+    /** My published datasets — auth required */
+    @UseGuards(JwtAuthGuard)
+    @Get('datasets/my/list')
+    async getMyDatasets(
+        @Request() req: { user: { sub: string; userId: string } },
+    ) {
+        return this.teachableService.getMyDatasets(req.user.sub || req.user.userId);
+    }
+
+    /** Update a dataset — auth required */
+    @UseGuards(JwtAuthGuard)
+    @Put('datasets/:id')
+    async updateDataset(
+        @Request() req: { user: { sub: string; userId: string } },
+        @Param('id') id: string,
+        @Body() body: UpdateDatasetDto,
+    ) {
+        return this.teachableService.updateDataset(req.user.sub || req.user.userId, id, body);
+    }
+
+    /** Delete a dataset — auth required */
+    @UseGuards(JwtAuthGuard)
+    @Delete('datasets/:id')
+    async deleteDataset(
+        @Request() req: { user: { sub: string; userId: string } },
+        @Param('id') id: string,
+    ) {
+        return this.teachableService.deleteDataset(req.user.sub || req.user.userId, id);
     }
 }

@@ -5,12 +5,9 @@ Phase 3: Event-driven pipeline triggering with < 100ms updates.
 import structlog
 import asyncio
 from typing import Optional, Dict
-from datetime import datetime, timezone, timedelta
+from datetime import datetime, timezone
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
-from app.config import settings
-from app.models.decisions import DecisionRecommendRequest
-from app.services.decision_engine import DecisionEngineService
 from app.services.websocket_manager import BinanceWebSocketManager, get_ws_manager
 from app.services.portfolio_change_detector import PortfolioChangeDetector
 from app.services.data_collector import DataCollectorService
@@ -53,13 +50,6 @@ class RealTimeOrchestrator:
         self.pipeline_running = False
         self.last_pipeline_run: Optional[datetime] = None
         self.min_pipeline_interval = 30  # seconds (prevent hammering)
-        self.realtime_enabled = bool(settings.decision_realtime_enabled)
-        self.realtime_timeframe = str(settings.decision_realtime_timeframe or "1h")
-        self.last_candle_bucket_by_symbol: Dict[str, int] = {}
-        self.last_recommendation_refresh_by_key: Dict[str, datetime] = {}
-        self.realtime_event_counter_by_key: Dict[str, int] = {}
-        self.last_recalibration_by_key: Dict[str, datetime] = {}
-        self.last_calibration_refresh_by_key: Dict[str, datetime] = {}
         self.price_thresholds = {
             'HBAR/USDT': 5.0,  # Alert on > 5% price move
         }

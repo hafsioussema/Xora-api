@@ -2,10 +2,13 @@
 Strategy Engine Service
 CRUD operations + signal evaluation for user-defined trading strategies.
 """
+"""
+Strategy Engine Service
+CRUD operations + signal evaluation for user-defined trading strategies.
+"""
 import logging
 import uuid
 from datetime import datetime, timezone
-from typing import Any
 
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
@@ -23,60 +26,6 @@ class StrategyService:
         self.strategies_repo = StrategiesRepository(db)
         self.signals_repo = StrategySignalsRepository(db)
         self.market_repo = MarketDataRepository(db)
-        self.sandbox_portfolios = db["sandbox_portfolios"]
-
-    async def _get_trade_stats_map(self, user_id: str, strategy_ids: list[str]) -> dict[str, dict[str, Any]]:
-        if not strategy_ids:
-            return {}
-        pipeline = [
-            {"$match": {"user_id": user_id}},
-            {"$unwind": "$trades"},
-            {"$match": {"trades.action": "sell", "trades.strategy_allocations": {"$exists": True, "$ne": []}}},
-            {"$unwind": "$trades.strategy_allocations"},
-            {"$match": {"trades.strategy_allocations.strategy_id": {"$in": strategy_ids}}},
-            {"$group": {
-                "_id": "$trades.strategy_allocations.strategy_id",
-                "closed_trades": {"$sum": 1},
-                "win_count": {"$sum": {"$cond": [{"$gt": ["$trades.strategy_allocations.realized_pnl", 0]}, 1, 0]}},
-                "loss_count": {"$sum": {"$cond": [{"$lt": ["$trades.strategy_allocations.realized_pnl", 0]}, 1, 0]}},
-                "total_pnl": {"$sum": {"$ifNull": ["$trades.strategy_allocations.realized_pnl", 0]}},
-            }},
-        ]
-        rows = await self.sandbox_portfolios.aggregate(pipeline).to_list(length=None)
-        return {
-            str(row["_id"]): {
-                "closed_trades": int(row.get("closed_trades", 0) or 0),
-                "win_count": int(row.get("win_count", 0) or 0),
-                "loss_count": int(row.get("loss_count", 0) or 0),
-                "total_pnl": float(row.get("total_pnl", 0.0) or 0.0),
-            }
-            for row in rows
-            if row.get("_id")
-        }
-
-    async def _decorate_strategy(
-        self,
-        strategy: dict | None,
-        user_id: str,
-        trade_stats_map: dict[str, dict[str, Any]] | None = None,
-    ) -> dict | None:
-        if not strategy:
-            return None
-        signal_stats = await self.signals_repo.get_strategy_stats(strategy["strategy_id"])
-        trade_stats = (trade_stats_map or {}).get(strategy["strategy_id"], {})
-        base_stats = strategy.get("stats", {}) or {}
-        strategy["stats"] = {
-            **base_stats,
-            "total_signals": int(signal_stats.get("total_signals", base_stats.get("total_signals", 0)) or 0),
-            "confirmed_signals": int(signal_stats.get("confirmed", base_stats.get("confirmed_signals", 0)) or 0),
-            "skipped_signals": int(signal_stats.get("skipped", base_stats.get("skipped_signals", 0)) or 0),
-            "pending_signals": int(signal_stats.get("pending", 0) or 0),
-            "closed_trades": int(trade_stats.get("closed_trades", 0) or 0),
-            "win_count": int(trade_stats.get("win_count", 0) or 0),
-            "loss_count": int(trade_stats.get("loss_count", 0) or 0),
-            "total_pnl": round(float(trade_stats.get("total_pnl", 0.0) or 0.0), 2),
-        }
-        return strategy
 
     # ── CRUD ──────────────────────────────────────────────────
 
@@ -89,7 +38,6 @@ class StrategyService:
             "user_id": user_id,
             "name": data["name"],
             "symbol": data.get("symbol", "HBAR/USDT"),
-            "timeframe": data.get("timeframe", "1h"),
             "description": data.get("description", ""),
             "entry_rules": data.get("entry_rules", {}),
             "exit_rules": data.get("exit_rules", {"take_profit_pct": 5.0, "stop_loss_pct": 2.0}),
@@ -111,25 +59,13 @@ class StrategyService:
         await self.strategies_repo.create_strategy(doc)
         logger.info("Created strategy %s: %s", strategy_id, data["name"])
         doc.pop("_id", None)
-        return await self._decorate_strategy(doc, user_id)
+        return doc
 
     async def get_strategy(self, strategy_id: str, user_id: str) -> dict | None:
-        strategy = await self.strategies_repo.get_by_id(strategy_id, user_id=user_id)
-        trade_stats_map = await self._get_trade_stats_map(user_id, [strategy_id] if strategy else [])
-        return await self._decorate_strategy(strategy, user_id, trade_stats_map)
+        return await self.strategies_repo.get_by_id(strategy_id, user_id=user_id)
 
     async def list_strategies(self, user_id: str = "default", **kwargs) -> list[dict]:
-        strategies = await self.strategies_repo.list_strategies(user_id=user_id, **kwargs)
-        trade_stats_map = await self._get_trade_stats_map(
-            user_id,
-            [strategy["strategy_id"] for strategy in strategies if strategy.get("strategy_id")],
-        )
-        decorated: list[dict] = []
-        for strategy in strategies:
-            item = await self._decorate_strategy(strategy, user_id, trade_stats_map)
-            if item:
-                decorated.append(item)
-        return decorated
+        return await self.strategies_repo.list_strategies(user_id=user_id, **kwargs)
 
     async def update_strategy(self, strategy_id: str, user_id: str, updates: dict) -> dict | None:
         """Update a strategy. Cannot update an active strategy."""
@@ -142,7 +78,7 @@ class StrategyService:
         updates["updated_at"] = datetime.now(timezone.utc)
         updates["version"] = existing.get("version", 1) + 1
         await self.strategies_repo.update_strategy(strategy_id, updates, user_id=user_id)
-        return await self.get_strategy(strategy_id, user_id=user_id)
+        return await self.strategies_repo.get_by_id(strategy_id, user_id=user_id)
 
     async def enable_strategy(self, strategy_id: str, user_id: str) -> dict | None:
         return await self.update_strategy(strategy_id, user_id, {"status": "active"})
@@ -162,7 +98,6 @@ class StrategyService:
         clone_data = {
             "name": f"{original['name']} (copy)",
             "symbol": original.get("symbol", "HBAR/USDT"),
-            "timeframe": original.get("timeframe", "1h"),
             "description": original.get("description", ""),
             "entry_rules": original.get("entry_rules", {}),
             "exit_rules": original.get("exit_rules", {}),
@@ -181,126 +116,12 @@ class StrategyService:
         strategy = await self.strategies_repo.get_by_id(strategy_id, user_id=user_id)
         if not strategy or strategy.get("status") != "active":
             return None
-
-        symbol = strategy.get("symbol", "HBAR/USDT")
-        timeframe = strategy.get("timeframe", "1h")
-        entry_rules = strategy.get("entry_rules", {}) or {}
-        exit_rules = strategy.get("exit_rules", {}) or {}
-        position_sizing = strategy.get("position_sizing", {}) or {}
-
-        candles = await self.market_repo.get_candles(symbol, timeframe, limit=120)
-        if not candles or len(candles) < 40:
-            logger.info("No signal for %s: insufficient candles (%d)", strategy_id, len(candles) if candles else 0)
-            return None
-
-        candles = list(reversed(candles))
-        closes = [float(c.get("close", 0.0) or 0.0) for c in candles]
-        highs = [float(c.get("high", c.get("close", 0.0)) or 0.0) for c in candles]
-        lows = [float(c.get("low", c.get("close", 0.0)) or 0.0) for c in candles]
-        volumes = [float(c.get("volume", 0.0) or 0.0) for c in candles]
-
-        current_price = closes[-1]
-        if current_price <= 0:
-            return None
-
-        rsi_val = compute_rsi(closes)
-        macd_vals = compute_macd(closes)
-        bb_vals = compute_bollinger(closes)
-        vol_vals = compute_volume_features(volumes)
-        atr_val = compute_atr(highs, lows, closes)
-
-        conditions_met: list[bool] = []
-        reasons: list[str] = []
-        bullish_votes = 0
-        bearish_votes = 0
-
-        rsi_oversold = entry_rules.get("rsi_oversold")
-        if rsi_oversold is not None and rsi_val is not None:
-            cond = rsi_val < float(rsi_oversold)
-            conditions_met.append(cond)
-            reasons.append(f"RSI {rsi_val:.1f} < {float(rsi_oversold):.1f}" if cond else f"RSI not oversold ({rsi_val:.1f})")
-            bullish_votes += 1 if cond else 0
-
-        rsi_overbought = entry_rules.get("rsi_overbought")
-        if rsi_overbought is not None and rsi_val is not None:
-            cond = rsi_val > float(rsi_overbought)
-            conditions_met.append(cond)
-            reasons.append(f"RSI {rsi_val:.1f} > {float(rsi_overbought):.1f}" if cond else f"RSI not overbought ({rsi_val:.1f})")
-            bearish_votes += 1 if cond else 0
-
-        macd_hist = macd_vals.get("macd_histogram") if macd_vals else None
-        if entry_rules.get("macd_positive") is True and macd_hist is not None:
-            cond = macd_hist > 0
-            conditions_met.append(cond)
-            reasons.append("MACD histogram positive" if cond else "MACD histogram not positive")
-            bullish_votes += 1 if cond else 0
-
-        if entry_rules.get("macd_negative") is True and macd_hist is not None:
-            cond = macd_hist < 0
-            conditions_met.append(cond)
-            reasons.append("MACD histogram negative" if cond else "MACD histogram not negative")
-            bearish_votes += 1 if cond else 0
-
-        price_above_sma = entry_rules.get("price_above_sma")
-        if price_above_sma:
-            period = max(2, int(price_above_sma))
-            if len(closes) >= period:
-                sma = sum(closes[-period:]) / period
-                cond = current_price > sma
-                conditions_met.append(cond)
-                reasons.append(f"Price above SMA{period}" if cond else f"Price below SMA{period}")
-                bullish_votes += 1 if cond else 0
-
-        price_below_sma = entry_rules.get("price_below_sma")
-        if price_below_sma:
-            period = max(2, int(price_below_sma))
-            if len(closes) >= period:
-                sma = sum(closes[-period:]) / period
-                cond = current_price < sma
-                conditions_met.append(cond)
-                reasons.append(f"Price below SMA{period}" if cond else f"Price above SMA{period}")
-                bearish_votes += 1 if cond else 0
-
-        volume_spike = entry_rules.get("volume_spike")
-        if volume_spike is not None:
-            ratio = float(vol_vals.get("volume_ratio") or 0.0)
-            cond = ratio >= float(volume_spike)
-            conditions_met.append(cond)
-            reasons.append(f"Volume spike {ratio:.2f}x >= {float(volume_spike):.2f}x" if cond else f"Volume {ratio:.2f}x below spike threshold")
-
-        # If no explicit rule exists, avoid firing synthetic signals.
-        if not conditions_met or not all(conditions_met):
-            return None
-
-        if bearish_votes > bullish_votes:
-            direction = "short"
-        else:
-            direction = "long"
-
-        stop_loss_pct = float(exit_rules.get("stop_loss_pct", 2.0) or 2.0)
-        take_profit_pct = float(exit_rules.get("take_profit_pct", 5.0) or 5.0)
-
-        if atr_val and atr_val > 0:
-            atr_pct = (atr_val / current_price) * 100
-            stop_loss_pct = max(stop_loss_pct, min(atr_pct * 1.5, 10.0))
-
-        if direction == "long":
-            stop_loss = current_price * (1 - stop_loss_pct / 100.0)
-            take_profit = current_price * (1 + take_profit_pct / 100.0)
-        else:
-            stop_loss = current_price * (1 + stop_loss_pct / 100.0)
-            take_profit = current_price * (1 - take_profit_pct / 100.0)
-
-        signal_id = f"sig_{uuid.uuid4().hex[:8]}"
-        risk_pct = float(position_sizing.get("risk_percent", 0.0) or 0.0)
         signal = {
-            "signal_id": signal_id,
             "strategy_id": strategy_id,
             "user_id": strategy.get("user_id", "default"),
             "symbol": symbol,
             "direction": direction,
             "entry_price": current_price,
-            "suggested_qty": round(risk_pct, 4),
             "stop_loss": round(stop_loss, 6),
             "take_profit": round(take_profit, 6),
             "confidence": round(len([c for c in conditions_met if c]) / max(len(conditions_met), 1), 2),

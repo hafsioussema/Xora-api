@@ -55,7 +55,7 @@ export class NFTService {
 
   private initHedera() {
     this.hederaOperatorId = this.configService.get<string>('HEDERA_OPERATOR_ID') || '';
-    // Strip 0x prefix if present (ECDSA hex keys from Hedera portal often have it)
+    // Strip 0x prefix if present (raw hex keys often have it)
     const rawKey = this.configService.get<string>('HEDERA_OPERATOR_KEY') || '';
     this.hederaOperatorKey = rawKey.startsWith('0x') ? rawKey.slice(2) : rawKey;
     const network = this.configService.get<string>('HEDERA_NETWORK') || 'testnet';
@@ -78,9 +78,18 @@ export class NFTService {
           ? HederaClient.forMainnet()
           : HederaClient.forTestnet();
 
+        let pk: PrivateKey;
+        try {
+          // Attempt parsing as ED25519 first (HashPack default)
+          pk = PrivateKey.fromStringED25519(this.hederaOperatorKey);
+        } catch {
+          // Fallback to ECDSA
+          pk = PrivateKey.fromStringECDSA(this.hederaOperatorKey);
+        }
+
         this.hederaClient.setOperator(
           AccountId.fromString(this.hederaOperatorId),
-          PrivateKey.fromStringECDSA(this.hederaOperatorKey),
+          pk,
         );
         console.log(`[NFTService] Hedera client configured for ${network} ✓ (operator: ${this.hederaOperatorId})`);
       } catch (e: any) {
@@ -126,22 +135,17 @@ export class NFTService {
     const user = await this.userModel.findById(userId);
     if (!user) throw new BadRequestException('User not found');
 
-    const creditsNeeded = this.calculateCredits(generateNFTDto.supply, generateNFTDto.steps);
-    if (user.credits < creditsNeeded) {
-      throw new BadRequestException(`Insufficient credits. Needed: ${creditsNeeded}, Available: ${user.credits}`);
-    }
+    // PCT Token deduction has already been handled by the frontend wallet flow.
+    // Proceed with adding generation jobs to the queue.
 
     try {
       const { prompt, modelId, supply, styles, steps = 1, provider = 'free', apiKey, referenceImage } = generateNFTDto;
       const count = generateNFTDto.singleImage ? 1 : supply;
       const jobIds = [];
 
-      // Deduct credits immediately
-      await this.userModel.findByIdAndUpdate(userId, { $inc: { credits: -creditsNeeded } }, { new: true });
-
       for (let i = 0; i < count; i++) {
         const job = await this.nftQueue.add('generate-single', {
-          prompt, modelId, supply: generateNFTDto.singleImage ? supply : 1, styles, steps, provider, apiKey, referenceImage, userId, i, creditsUsed: creditsNeeded / count
+          prompt, modelId, supply: generateNFTDto.singleImage ? supply : 1, styles, steps, provider, apiKey, referenceImage, userId, i, creditsUsed: 0
         });
         jobIds.push(job.id);
       }
@@ -150,8 +154,8 @@ export class NFTService {
         success: true,
         message: 'NFT batch validation queued perfectly.',
         jobIds,
-        creditsUsed: creditsNeeded,
-        remainingCredits: user.credits - creditsNeeded,
+        creditsUsed: 0,
+        remainingCredits: user.pctBalance || 0,
       };
     } catch (error: any) {
       console.error('NFT Generation Queue Error:', error);
@@ -161,7 +165,7 @@ export class NFTService {
 
   async processSingleNFTGeneration(data: any): Promise<any> {
     const { prompt, modelId, supply, styles, steps, provider, apiKey, referenceImage, userId, i, creditsUsed } = data;
-    
+
     // 1) Generate image with AI
     const imageUrl = await this.generateImage(prompt, modelId, styles, i, provider, apiKey, referenceImage);
 
@@ -187,7 +191,7 @@ export class NFTService {
       console.error('[NFTService] Failed to generate rich metadata with Gemini, falling back to simple text:', err);
     }
 
-    // 4) Save to DB
+    // 4) Save to DB (as draft - not in My NFTs yet)
     const nft = new this.nftModel({
       prompt,
       modelId,
@@ -198,6 +202,7 @@ export class NFTService {
       tokenURI,
       userId,
       creditsUsed,
+      generatorDraft: true,
       metadata: {
         name,
         description,
@@ -393,31 +398,58 @@ export class NFTService {
   }
 
   private async generateImageFree(fullPrompt: string, index: number, referenceImage?: string): Promise<string> {
-    console.log('[NFTService] Falling back to free Pollinations.ai...');
-    const encodedPrompt = encodeURIComponent(fullPrompt);
-    const seed = Date.now() + index;
+    console.log('[NFTService] Requesting free image generation via Pollinations...');
 
-    if (referenceImage) {
-      console.warn('[NFTService] Free provider (Pollinations) does not support base64 reference images via GET request. Generating text-only image instead.');
-    }
+    // Pollinations.ai API Integration based on official v1/images/generations endpoint
+    const pollinationsKey = this.configService.get<string>('POLLINATIONS_API_KEY');
 
-    const pollinationsUrl = `https://image.pollinations.ai/prompt/${encodedPrompt}?width=1024&height=1024&seed=${seed}&nologo=true&model=flux`;
+    if (pollinationsKey) {
+      try {
+        const response = await fetch('https://gen.pollinations.ai/v1/images/generations', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': `Bearer ${pollinationsKey}`
+          },
+          body: JSON.stringify({
+            prompt: fullPrompt,
+            model: 'flux',
+            size: '1024x1024',
+            n: 1,
+            response_format: 'b64_json'
+          }),
+        });
 
-    try {
-      // Use a simpler fetch without AbortController which can cause issues in Node 18+ for long requests
-      console.log(`[NFTService] Requesting free image generation...`);
-      const prefetch = await fetch(pollinationsUrl, { redirect: 'follow' });
+        if (response.ok) {
+          const data = await response.json();
+          if (data && data.data && data.data.length > 0 && data.data[0].b64_json) {
+            console.log(`[NFTService] ✓ Free image ready from Pollinations API (Base64)`);
+            return `data:image/jpeg;base64,${data.data[0].b64_json}`;
+          }
+        }
 
-      if (prefetch.ok) {
-        console.log(`[NFTService] ✓ Free image ready`);
-        return pollinationsUrl;
+        console.warn(`[NFTService] Pollinations API returned status: ${response.status}`);
+        const errorText = await response.text().catch(() => '');
+        console.error(`[NFTService] Pollinations Error details:`, errorText);
+      } catch (e: any) {
+        console.warn(`[NFTService] Pollinations fallback failed: ${e.message}`);
       }
-      console.warn(`[NFTService] Free provider returned ${prefetch.status}`);
-    } catch (e: any) {
-      console.warn(`[NFTService] Free provider failed: ${e.message}`);
+    } else {
+      console.log('[NFTService] No POLLINATIONS_API_KEY found in environment variables.');
     }
 
-    throw new InternalServerErrorException('Free image generation provider is currently unavailable. Please try using a premium provider.');
+    // Fallback to Gemini if configured globally.
+    const geminiKey = this.configService.get<string>('GEMINI_API_KEY');
+    if (geminiKey) {
+      console.log('[NFTService] Falling back to global Gemini key...');
+      try {
+        return await this.generateImageGemini(fullPrompt, geminiKey);
+      } catch (e: any) {
+        console.warn(`[NFTService] Gemini fallback failed: ${e.message}`);
+      }
+    }
+
+    throw new InternalServerErrorException('The free image generation provider (Pollinations.ai) now requires an API key. Please add POLLINATIONS_API_KEY to your backend .env file, or use a premium provider.');
   }
 
   // ═════════════════════ IPFS (PINATA) ═════════════════════
@@ -649,7 +681,75 @@ export class NFTService {
     return tokenId;
   }
 
-  // ═════════════════════ SOLANA MINT ═════════════════════
+  // ═════════════════════ EVM MINT (SERVER-SIDE) ═════════════════════
+
+  async mintOnEVM(nftId: string): Promise<any> {
+    const evmPrivateKey = this.configService.get<string>('EVM_MINTER_PRIVATE_KEY') || this.configService.get<string>('EVM_DEPLOYMENT_PRIVATE_KEY');
+    const evmRpcUrl = this.configService.get<string>('EVM_RPC_URL') || this.configService.get<string>('ETH_SEPOLIA_RPC') || 'https://rpc.ankr.com/eth_sepolia';
+    const evmContractAddress = this.configService.get<string>('EVM_NFT_CONTRACT_ADDRESS');
+
+    if (!evmPrivateKey || !evmContractAddress) {
+      throw new BadRequestException(
+        'EVM minting not configured. Set EVM_MINTER_PRIVATE_KEY and EVM_NFT_CONTRACT_ADDRESS in .env',
+      );
+    }
+
+    const nft = await this.nftModel.findById(nftId).exec();
+    if (!nft) throw new BadRequestException('NFT not found');
+    if (nft.web3Minted) throw new BadRequestException('NFT already minted on EVM');
+
+    try {
+      const { ethers } = await import('ethers');
+      const provider = new ethers.JsonRpcProvider(evmRpcUrl);
+      const wallet = new ethers.Wallet(evmPrivateKey, provider);
+
+      const abi = [
+        'function safeMint(address to, string memory uri) public',
+      ];
+      const contract = new ethers.Contract(evmContractAddress, abi, wallet);
+
+      // Build the metadata URI
+      const metadataJson = {
+        name: nft.metadata?.name || nft.prompt?.substring(0, 40) || 'PromptChain NFT',
+        description: nft.metadata?.description || nft.prompt || '',
+        image: nft.ipfsImageUrl || nft.imageUrl,
+        attributes: nft.metadata?.attributes || [],
+      };
+      const tokenUri = nft.tokenURI || `data:application/json;base64,${Buffer.from(JSON.stringify(metadataJson)).toString('base64')}`;
+
+      console.log(`[NFTService] Minting NFT on EVM to ${wallet.address}...`);
+
+      const tx = await contract.safeMint(wallet.address, tokenUri);
+      const receipt = await tx.wait();
+
+      const txHash = receipt.hash;
+      console.log(`[NFTService] ✓ EVM mint successful (tx: ${txHash})`);
+
+      // Update in DB
+      await this.nftModel.findByIdAndUpdate(nftId, {
+        web3Minted: true,
+        web3TxHash: txHash,
+      });
+
+      // Determine explorer URL
+      const chainId = (await provider.getNetwork()).chainId;
+      let explorerBase = 'https://sepolia.etherscan.io';
+      if (chainId === 1n) explorerBase = 'https://etherscan.io';
+      else if (chainId === 137n) explorerBase = 'https://polygonscan.com';
+      else if (chainId === 8453n) explorerBase = 'https://basescan.org';
+
+      return {
+        success: true,
+        txHash,
+        explorerUrl: `${explorerBase}/tx/${txHash}`,
+      };
+    } catch (e: any) {
+      console.error('[NFTService] EVM mint error:', e.message);
+      throw new InternalServerErrorException(`EVM mint failed: ${e.message}`);
+    }
+  }
+
+  // ═════════════════════ SOLANA MINT (SERVER-SIDE) ═════════════════════
 
   async markSolanaMinted(nftId: string, txHash: string): Promise<any> {
     const nft = await this.nftModel.findById(nftId).exec();
@@ -667,15 +767,97 @@ export class NFTService {
     };
   }
 
+  async mintOnSolanaServer(nftId: string): Promise<any> {
+    const solanaPrivateKey = this.configService.get<string>('SOLANA_MINTER_PRIVATE_KEY');
+    const solanaRpcUrl = this.configService.get<string>('SOLANA_RPC_URL') || 'https://api.devnet.solana.com';
+
+    if (!solanaPrivateKey) {
+      throw new BadRequestException(
+        'Solana minting not configured. Set SOLANA_MINTER_PRIVATE_KEY in .env',
+      );
+    }
+
+    const nft = await this.nftModel.findById(nftId).exec();
+    if (!nft) throw new BadRequestException('NFT not found');
+    if (nft.solanaMinted) throw new BadRequestException('NFT already minted on Solana');
+
+    try {
+      // Dynamic import to avoid hard dependency — install @solana/web3.js and @metaplex-foundation packages
+      // @ts-ignore
+      const { Connection, Keypair } = await import('@solana/web3.js');
+      // @ts-ignore
+      const { createUmi } = await import('@metaplex-foundation/umi-bundle-defaults');
+      // @ts-ignore
+      const { keypairIdentity } = await import('@metaplex-foundation/umi');
+      // @ts-ignore
+      const { createNft, mplTokenMetadata } = await import('@metaplex-foundation/mpl-token-metadata');
+      // @ts-ignore
+      const { generateSigner, percentAmount } = await import('@metaplex-foundation/umi');
+
+      // Parse the private key (base58 or JSON array)
+      let secretKey: Uint8Array;
+      if (solanaPrivateKey.startsWith('[')) {
+        secretKey = new Uint8Array(JSON.parse(solanaPrivateKey));
+      } else {
+        // Assume base58 encoded
+        const bs58 = await import('bs58');
+        secretKey = bs58.default.decode(solanaPrivateKey);
+      }
+
+      const keypair = Keypair.fromSecretKey(secretKey);
+
+      console.log(`[NFTService] Minting NFT on Solana from ${keypair.publicKey.toBase58()}...`);
+
+      const baseUmi = createUmi(solanaRpcUrl, 'confirmed').use(mplTokenMetadata());
+      const umi = baseUmi.use(keypairIdentity(baseUmi.eddsa.createKeypairFromSecretKey(secretKey)));
+
+      const mint = generateSigner(umi);
+      const metadataUri = nft.tokenURI || nft.ipfsImageUrl || nft.imageUrl;
+
+      let builder = createNft(umi, {
+        mint,
+        name: nft.metadata?.name || 'PromptChain NFT',
+        uri: metadataUri,
+        sellerFeeBasisPoints: percentAmount(0),
+      });
+
+      builder = await builder.setLatestBlockhash(umi);
+      const tx = await builder.sendAndConfirm(umi, {
+        send: { skipPreflight: true },
+        confirm: { commitment: 'confirmed' },
+      });
+
+      const bs58Lib = await import('bs58');
+      const txSignature = bs58Lib.default.encode(tx.signature);
+      console.log(`[NFTService] ✓ Solana mint successful (tx: ${txSignature})`);
+
+      await this.nftModel.findByIdAndUpdate(nftId, {
+        solanaMinted: true,
+        solanaTxHash: txSignature,
+      });
+
+      const cluster = solanaRpcUrl.includes('devnet') ? 'devnet' : 'mainnet-beta';
+
+      return {
+        success: true,
+        txHash: txSignature,
+        explorerUrl: `https://explorer.solana.com/tx/${txSignature}?cluster=${cluster}`,
+      };
+    } catch (e: any) {
+      console.error('[NFTService] Solana mint error:', e.message);
+      throw new InternalServerErrorException(`Solana mint failed: ${e.message}`);
+    }
+  }
+
   // ═════════════════════ QUERIES ═════════════════════
 
   async getUserNFTs(userId: string): Promise<any[]> {
-    const nfts = await this.nftModel.find({ userId }).sort({ createdAt: -1 }).exec();
+    const nfts = await this.nftModel.find({ userId, generatorDraft: { $ne: true } }).sort({ createdAt: -1 }).exec();
     return nfts.map(nft => this.formatNFTResponse(nft));
   }
 
   async getUserNFTsByMultipleIds(userIds: string[]): Promise<any[]> {
-    const nfts = await this.nftModel.find({ userId: { $in: userIds } }).sort({ createdAt: -1 }).exec();
+    const nfts = await this.nftModel.find({ userId: { $in: userIds }, generatorDraft: { $ne: true } }).sort({ createdAt: -1 }).exec();
     return nfts.map(nft => this.formatNFTResponse(nft));
   }
 
@@ -704,6 +886,20 @@ export class NFTService {
     await this.nftModel.findByIdAndUpdate(nftId, { metadata: updatedMetadata });
     const updated = await this.nftModel.findById(nftId).exec();
     return this.formatNFTResponse(updated);
+  }
+
+  async deleteNFT(id: string): Promise<{ success: boolean }> {
+    const nft = await this.nftModel.findById(id).exec();
+    if (!nft) throw new BadRequestException('NFT not found');
+    await this.nftModel.findByIdAndDelete(id).exec();
+    return { success: true };
+  }
+
+  async transferToCollection(id: string): Promise<{ success: boolean }> {
+    const nft = await this.nftModel.findById(id).exec();
+    if (!nft) throw new BadRequestException('NFT not found');
+    await this.nftModel.findByIdAndUpdate(id, { generatorDraft: false });
+    return { success: true };
   }
 
   // ═════════════════════ HELPERS ═════════════════════
@@ -736,6 +932,10 @@ export class NFTService {
       hashscanUrl: nft.transactionHash
         ? `https://hashscan.io/${network}/transaction/${nft.transactionHash}`
         : null,
+      web3Minted: nft.web3Minted || false,
+      web3TxHash: nft.web3TxHash || null,
+      solanaMinted: nft.solanaMinted || false,
+      solanaTxHash: nft.solanaTxHash || null,
       metadata: nft.metadata,
       creditsUsed: nft.creditsUsed,
       createdAt: nft.createdAt.toISOString(),

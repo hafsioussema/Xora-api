@@ -23,11 +23,9 @@ from app.services.backtest_metrics import (
     compute_annualized_return,
     compute_confidence_reliability,
     generate_walk_forward_splits,
+    simulate_prediction_trades,
     validate_backtest_metrics,
 )
-from app.services.backtest_engine import simulate_trades_event_driven
-from app.services.backtest_costs import CostModel
-from app.services.backtest_reliability import compute_reliability_score
 from app.services.indicators import (
     compute_rsi,
     compute_macd,
@@ -47,7 +45,6 @@ class BacktestingService:
         self.features_repo = FeaturesRepository(db)
         self.predictions_repo = PredictionsRepository(db)
         self.market_repo = MarketDataRepository(db)
-        self.cost_model = CostModel()
 
     # ── Main Backtest Runner ─────────────────────────────────
 
@@ -72,14 +69,10 @@ class BacktestingService:
         params = parameters or {}
         backtest_id = f"bt_{datetime.now(timezone.utc).strftime('%Y%m%d%H%M%S')}_{uuid.uuid4().hex[:6]}"
         now = datetime.now(timezone.utc)
-        strict = params.get("backtest_mode", "assisted") == "strict"
-        intrabar_seq = params.get("intrabar_sequence", "auto")
-        fallback_used: list[str] = []
 
         logger.info(
             " Starting backtest %s: %s on %s (%s) [mode=%s]",
             backtest_id, strategy_name, symbol, timeframe,
-            "strict" if strict else "assisted",
         )
 
         # Create pending record
@@ -95,8 +88,6 @@ class BacktestingService:
             "results": {},
             "trades": [],
             "equity_curve": [],
-            "backtest_mode": "strict" if strict else "assisted",
-            "fallback_used": [],
             "status": "running",
             "created_at": now,
         }
@@ -311,8 +302,6 @@ class BacktestingService:
                 "equity_curve": results["equity_curve"],
                 "data_points_used": len(prices),
                 "predictions_used": len(predictions),
-                "backtest_mode": "strict" if strict else "assisted",
-                "fallback_used": fallback_used,
                 "completed_at": datetime.now(timezone.utc),
             }
             await self.backtests_repo.update_full(backtest_id, update, user_id=user_id)
@@ -443,7 +432,7 @@ class BacktestingService:
             test_preds = predictions[split["test_start"]:split["test_end"]]
             test_prices = prices[split["test_start"]:split["test_end"]]
 
-            fold_trades = simulate_trades_event_driven(
+            fold_trades = simulate_prediction_trades(
                 test_preds, test_prices,
                 stop_loss_pct, take_profit_pct, min_confidence,
                 slippage_bps, fee_bps, intrabar_sequence=intrabar_sequence,
@@ -511,7 +500,7 @@ class BacktestingService:
         position_fraction: float = 0.1,
     ) -> dict:
         """Simple full-period backtest (no walk-forward)."""
-        trades = simulate_trades_event_driven(
+        trades = simulate_prediction_trades(
             predictions, prices,
             stop_loss_pct, take_profit_pct, min_confidence,
             slippage_bps, fee_bps, intrabar_sequence=intrabar_sequence,
@@ -583,7 +572,6 @@ class BacktestingService:
                     "   Strict mode: only %d candles in DB for %s/%s — no auto-fetch",
                     len(prices), symbol, timeframe,
                 )
-            else:
                 logger.info(
                     "   Only %d candles in DB for %s/%s — auto-fetching 500 from Binance...",
                     len(prices), symbol, timeframe,
@@ -607,7 +595,6 @@ class BacktestingService:
                     logger.warning("   Auto-fetch from Binance failed: %s", exc)
 
         prices = list(reversed(prices))  # oldest first
-        prices = sorted(prices, key=lambda p: p.get("timestamp") or datetime.min.replace(tzinfo=timezone.utc))
 
         # Load/generate predictions
         if strategy_name == "nl_strategy":

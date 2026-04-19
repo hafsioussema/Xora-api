@@ -20,7 +20,7 @@ export class EditorSession {
   sessionToken: string;
 
   @ApiProperty({ description: 'Expiration date of this session' })
-  @Prop({ required: true })
+  @Prop({ required: true, expires: 0 })
   expiresAt: Date;
 
   @ApiProperty({ description: 'n8n workflow IDs this session is allowed to access' })
@@ -30,6 +30,10 @@ export class EditorSession {
   @ApiProperty({ description: 'Whether this session has been manually revoked' })
   @Prop({ default: false })
   isRevoked: boolean;
+
+  @ApiProperty({ description: 'Cached n8n auth cookie for this session' })
+  @Prop()
+  n8nAuthCookie: string;
 
   @ApiProperty({ description: 'IP address of the client that created this session' })
   @Prop()
@@ -41,6 +45,3 @@ export class EditorSession {
 }
 
 export const EditorSessionSchema = SchemaFactory.createForClass(EditorSession);
-
-// TTL index: MongoDB automatically deletes documents when expiresAt is reached
-EditorSessionSchema.index({ expiresAt: 1 }, { expireAfterSeconds: 0 });

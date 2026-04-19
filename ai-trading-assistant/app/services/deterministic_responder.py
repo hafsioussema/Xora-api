@@ -3,7 +3,7 @@ Deterministic Responder — Instant responses without LLM.
 
 Handles intents that don't need natural language generation:
 - Greetings → template response
-- Price/portfolio/risk → tool execution + formatted template
+- Price/buy/sell/portfolio/risk → tool execution + formatted template
 
 This bypasses Ollama entirely for ~70% of queries, reducing response
 time from 30-60s to <1s.
@@ -24,8 +24,10 @@ logger = structlog.get_logger(__name__)
 # Intents that can be handled without LLM
 DETERMINISTIC_INTENTS = {
     UserIntent.SMALL_TALK,
+    UserIntent.TRADE_EXECUTION,
     UserIntent.PORTFOLIO_CHECK,
     UserIntent.RISK_CHECK,
+    UserIntent.MARKET_ANALYSIS,
 }
 
 # Greeting patterns
@@ -48,6 +50,7 @@ DEFAULT_TIMEFRAME = "1h" if "1h" in SUPPORTED_TF_SET else next(iter(SUPPORTED_TF
 # Intent-to-tool mapping for deterministic routing
 INTENT_TOOL_MAP: Dict[UserIntent, str | None] = {
     UserIntent.SMALL_TALK: None,  # No tool needed
+    UserIntent.TRADE_EXECUTION: None,  # Resolved by keyword below
     UserIntent.PORTFOLIO_CHECK: "portfolio",
     UserIntent.RISK_CHECK: "risk",
 }
@@ -62,17 +65,21 @@ class DeterministicResponder:
     @staticmethod
     def can_handle(intent: UserIntent, message: str) -> bool:
         """Check if this intent can be handled without LLM."""
-        msg = (message or "").lower().strip()
         if intent == UserIntent.SMALL_TALK:
             return DeterministicResponder._is_simple_greeting(message)
         if intent == UserIntent.TRADE_EXECUTION:
-            return False
-        if intent == UserIntent.PORTFOLIO_CHECK:
-            return _is_direct_portfolio_request(msg)
-        if intent == UserIntent.RISK_CHECK:
-            return _is_direct_risk_request(msg)
+            return _looks_like_explicit_trade_command(message)
         if intent == UserIntent.MARKET_ANALYSIS:
-            return _is_direct_price_request(msg)
+            msg = (message or "").lower()
+            if _is_overview_synthesis_request(msg):
+                return False
+            return any(
+                w in msg
+                for w in [
+                    "price", "quote", "predict", "forecast", "trend", "analysis",
+                    "risk", "volatility", "support", "resistance",
+                ]
+            )
         return intent in DETERMINISTIC_INTENTS
 
     @staticmethod
@@ -94,8 +101,19 @@ class DeterministicResponder:
         if intent == UserIntent.SMALL_TALK:
             return "none", {}
 
+        # Trade execution — detect buy/sell from keywords
         if intent == UserIntent.TRADE_EXECUTION:
-            return "none", {}
+            if _is_non_execution_trade_context(msg):
+                return "none", {}
+            symbol = _extract_symbol(msg)
+            if any(w in msg for w in ["buy", "purchase", "long"]):
+                amount = _extract_amount(msg)
+                return "buy", {"symbol": symbol, "amount": amount}
+            if any(w in msg for w in ["sell", "dump", "short"]):
+                amount = _extract_amount(msg)
+                return "sell", {"symbol": symbol, "amount": amount}
+            # Fallback — get price first
+            return "get_price", {"symbol": symbol}
 
         # Portfolio check
         if intent == UserIntent.PORTFOLIO_CHECK:
@@ -259,6 +277,15 @@ def _format_tool_output(tool_name: str, output: dict) -> str:
     if tool_name == "get_price":
         return f" **{output.get('symbol')}**: ${output.get('price', 0):,.6f}"
 
+    if tool_name in ["buy", "sell"]:
+        action = "Bought" if tool_name == "buy" else "Sold"
+        emoji = "🟢" if tool_name == "buy" else "🔴"
+        return (
+            f"{emoji} **{action}** {output.get('amount')} {output.get('symbol')}\n"
+            f"Price: ${output.get('price', 0):,.6f}\n"
+            f"Total: ${output.get('total_cost', output.get('total_received', 0)):,.2f}"
+        )
+
     if tool_name == "portfolio":
         bal = output.get("usdt_balance", 0)
         total = output.get("total_value", 0)
@@ -347,47 +374,21 @@ def _is_non_execution_trade_context(message: str) -> bool:
     return any(marker in msg for marker in non_exec_markers)
 
 
-def _is_direct_price_request(message: str) -> bool:
+def _looks_like_explicit_trade_command(message: str) -> bool:
     msg = (message or "").lower().strip()
-    if not msg:
+    if not msg or _is_non_execution_trade_context(msg):
         return False
-    open_question_markers = [
-        "should", "why", "how", "explain", "analysis", "analyze", "what do you think",
-        "market overview", "big picture", "summary", "trend", "support", "resistance",
-        "prediction", "forecast", "risk", "volatility",
-    ]
-    if any(marker in msg for marker in open_question_markers):
+
+    has_trade_word = any(w in msg for w in ["buy", "sell", "long", "short", "purchase", "dump"])
+    if not has_trade_word:
         return False
-    return any(re.search(pattern, msg) for pattern in [
-        r"\bprice\b", r"\bcost\b", r"\bquote\b", r"\bspot\b", r"\blast price\b", r"\bcurrent price\b", r"\bhow much\b"
-    ])
+
+    return (
+        bool(re.match(r"^(please\s+)?(buy|sell|long|short|purchase)\b", msg))
+        or any(p in msg for p in ["place order", "execute", "open position", "close position", "market buy", "market sell"])
+    )
 
 
-def _is_direct_risk_request(message: str) -> bool:
-    msg = (message or "").lower().strip()
-    if not msg:
-        return False
-    open_question_markers = [
-        "should", "why", "how", "explain", "because", "what do you think", "what to do",
-        "analysis", "analyze", "market overview", "big picture",
-    ]
-    if any(marker in msg for marker in open_question_markers):
-        return False
-    return any(re.search(pattern, msg) for pattern in [
-        r"\brisk\b", r"\brisk level\b", r"\brisk score\b", r"\bvolatility\b"
-    ])
-
-
-def _is_direct_portfolio_request(message: str) -> bool:
-    msg = (message or "").lower().strip()
-    if not msg:
-        return False
-    open_question_markers = [
-        "why", "how", "explain", "analyze", "analysis", "allocation advice", "what should",
-    ]
-    if any(marker in msg for marker in open_question_markers):
-        return False
-    return any(token in msg for token in ["portfolio", "holdings", "wallet", "balance", "account"])
 def _is_overview_synthesis_request(message: str) -> bool:
     msg = (message or "").lower()
     overview_phrases = [

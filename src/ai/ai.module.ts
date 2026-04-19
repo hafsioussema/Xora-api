@@ -8,10 +8,13 @@ import { AIScreenshotOrchestratorService } from './services/ai-screenshot-orches
 import { AIWorkflowController } from './controllers/ai-workflow.controller';
 import { ScrapedWorkflow, ScrapedWorkflowSchema } from '../scraping/schemas/scraped-workflow.schema';
 import { WorkflowsModule } from '../workflows/workflows.module';
+import { UsersModule } from '../users/users.module';
+import { PctBillingService } from '../billing/pct-billing.service';
 
 @Module({
     imports: [
         ConfigModule,
+        UsersModule,
         ScrapingModule,
         forwardRef(() => WorkflowsModule),
         MongooseModule.forFeature([
@@ -19,7 +22,7 @@ import { WorkflowsModule } from '../workflows/workflows.module';
         ]),
     ],
     controllers: [AIWorkflowController],
-    providers: [AIWorkflowOrchestratorService, RAGWorkflowGeneratorService, AIScreenshotOrchestratorService],
+    providers: [AIWorkflowOrchestratorService, RAGWorkflowGeneratorService, AIScreenshotOrchestratorService, PctBillingService],
     exports: [AIWorkflowOrchestratorService, RAGWorkflowGeneratorService, AIScreenshotOrchestratorService],
 })
 export class AIModule { }

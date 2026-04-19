@@ -5,14 +5,15 @@ Phase 3: WebSocket endpoints for live prices, balance notifications, and alerts.
 import structlog
 import asyncio
 import json
+from collections import defaultdict
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect, Depends
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
 from app.config import settings
-from app.dependencies import get_authenticated_user_id, get_database, _validate_token_http
-from app.services.decision_event_bus import get_decision_event_bus
+from app.dependencies import get_database, get_authenticated_user_id, _validate_token_http
 from app.services.websocket_manager import get_ws_manager
 from app.services.portfolio_change_detector import PortfolioChangeDetector
+from app.services.decision_event_bus import get_decision_event_bus
 from app.services.realtime_orchestrator import get_realtime_orchestrator
 
 logger = structlog.get_logger(__name__)
@@ -24,9 +25,8 @@ router = APIRouter(
 
 # Track active WebSocket connections
 active_price_streams: set = set()
-active_price_streams_by_symbol: dict[str, set[WebSocket]] = {}
 active_balance_streams: set = set()
-active_decision_streams_by_user: dict[str, set[WebSocket]] = {}
+active_decision_streams_by_user: dict[str, set[WebSocket]] = defaultdict(set)
 
 
 # ─────────────────────────────────────────────────────────────
@@ -63,9 +63,6 @@ async def websocket_price_stream(websocket: WebSocket, symbol: str, db: AsyncIOM
     """
     await websocket.accept()
     active_price_streams.add(websocket)
-    if symbol not in active_price_streams_by_symbol:
-        active_price_streams_by_symbol[symbol] = set()
-    active_price_streams_by_symbol[symbol].add(websocket)
     
     logger.info(f" WebSocket client connected: {symbol}")
     
@@ -84,9 +81,8 @@ async def websocket_price_stream(websocket: WebSocket, symbol: str, db: AsyncIOM
             except Exception as e:
                 logger.error(f" Failed to send price update: {e}")
         
-        # Register callback for this client and start/reuse symbol stream.
-        ws_manager.register_listener(symbol, send_price_update)
-        await ws_manager.start_streaming(symbol)
+        # Start streaming with callback
+        await ws_manager.start_streaming(symbol, callback=send_price_update)
         
         # Keep connection alive
         while True:
@@ -119,18 +115,10 @@ async def websocket_price_stream(websocket: WebSocket, symbol: str, db: AsyncIOM
     finally:
         if websocket in active_price_streams:
             active_price_streams.remove(websocket)
-        symbol_clients = active_price_streams_by_symbol.get(symbol)
-        if symbol_clients and websocket in symbol_clients:
-            symbol_clients.remove(websocket)
-        if symbol_clients is not None and len(symbol_clients) == 0:
-            active_price_streams_by_symbol.pop(symbol, None)
         
-        # Unregister this client listener only; stop symbol stream only when no clients remain.
+        # Stop streaming when client disconnects
         ws_manager = await get_ws_manager()
-        remaining_listeners = ws_manager.unregister_listener(symbol, send_price_update)
-        remaining_clients = len(active_price_streams_by_symbol.get(symbol, set()))
-        if remaining_listeners == 0 and remaining_clients == 0:
-            await ws_manager.stop_streaming(symbol)
+        await ws_manager.stop_streaming(symbol)
         
         try:
             await websocket.close()
@@ -318,10 +306,7 @@ async def websocket_decision_stream(websocket: WebSocket):
             logger.debug("Silenced exception", exc_info=True)
 
 @router.get("/status")
-async def get_streaming_status(
-    db: AsyncIOMotorDatabase = Depends(get_database),
-    _auth_user_id: str = Depends(get_authenticated_user_id),
-):
+async def get_streaming_status(db: AsyncIOMotorDatabase = Depends(get_database)):
     """Get status of streaming connections and real-time orchestrator."""
     try:
         ws_manager = await get_ws_manager()
@@ -331,7 +316,6 @@ async def get_streaming_status(
             'status': 'running',
             'price_streams': len(active_price_streams),
             'balance_streams': len(active_balance_streams),
-            'decision_streams': sum(len(clients) for clients in active_decision_streams_by_user.values()),
             'monitored_symbols': list(ws_manager.watchers.keys()),
             'latest_prices': ws_manager.get_all_prices(),
             'realtime_orchestrator': await rt_orch.get_status()
@@ -402,10 +386,7 @@ async def stop_price_monitoring(
 
 
 @router.get("/prices")
-async def get_latest_prices(
-    db: AsyncIOMotorDatabase = Depends(get_database),
-    _auth_user_id: str = Depends(get_authenticated_user_id),
-):
+async def get_latest_prices(db: AsyncIOMotorDatabase = Depends(get_database)):
     """Get all latest prices from WebSocket streams."""
     try:
         ws_manager = await get_ws_manager()

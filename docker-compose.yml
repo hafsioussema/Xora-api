@@ -1,6 +1,6 @@
 services:
   n8n:
-    image: n8nio/n8n:latest
+    image: ${N8N_IMAGE:-n8nio/n8n:latest}
     ports:
       - "5678:5678"
     environment:
@@ -36,9 +36,7 @@ services:
 
   ngrok:
     image: ngrok/ngrok:latest
-    command: http nginx-n8n:5679
-    profiles:
-      - tunnel
+    command: http --url=https://${NGROK_DOMAIN} nginx-n8n:5679
     environment:
       - NGROK_AUTHTOKEN=${NGROK_AUTHTOKEN}
     ports:
@@ -59,6 +57,9 @@ services:
     environment:
       - NGROK_DOMAIN=${NGROK_DOMAIN}
     restart: unless-stopped
+    depends_on:
+      ngrok:
+        condition: service_started
     networks:
       - n8n_network
 
@@ -88,28 +89,29 @@ services:
     environment:
       - NODE_ENV=development
       - PORT=3001
-      - NODE_OPTIONS=--max-old-space-size=4096
+      - NODE_OPTIONS=${PROMPTCHAIN_API_NODE_OPTIONS:---max-old-space-size=3072}
       - REDIS_HOST=redis
       - OLLAMA_API_URL=http://ollama:11434
-      - MONGODB_URI=mongodb://mongodb:27017/promptchain
+      - MONGODB_URI=mongodb://host.docker.internal:27017/promptchain
       - N8N_URL=http://n8n:5678/api/v1
       - N8N_EMBED_URL=http://localhost:5680
       - NEXT_PUBLIC_N8N_URL=http://n8n:5678
-      - WALLET_ANALYSIS_INTERNAL_SECRET=
     env_file:
       - .env
+    command: sh -c "if [ ! -d /app/node_modules/@nestjs ]; then npm install --ignore-scripts --no-audit --no-fund; fi && npm run start:dev"
+    mem_limit: ${PROMPTCHAIN_API_MEM_LIMIT:-4g}
+    mem_reservation: ${PROMPTCHAIN_API_MEM_RESERVATION:-1500m}
     volumes:
       # MAGIE DU DEV : Le dossier de ton ordi est synchronisé *en direct* dans le conteneur !
       # Modifier un fichier dans VSCode mettra à jour l'API sans rebuild de l'image.
       - ./:/app
       # Cache les node_modules isolés dans le conteneur (évite les conflits mac/alpine)
-      - /app/node_modules
+      - promptchain_api_node_modules:/app/node_modules
     networks:
       - n8n_network
     depends_on:
       - redis
       - ollama
-      - mongodb
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://localhost:3001/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
       interval: 10s
@@ -133,21 +135,6 @@ services:
     networks:
       - n8n_network
 
-  mongodb:
-    image: mongo:7
-    ports:
-      - "27017:27017"
-    volumes:
-      - mongodb_data:/data/db
-    healthcheck:
-      test: ["CMD", "mongosh", "--eval", "db.adminCommand('ping')"]
-      interval: 10s
-      timeout: 5s
-      retries: 10
-      start_period: 15s
-    networks:
-      - n8n_network
-
   ollama:
     image: ollama/ollama:latest
     ports:
@@ -158,6 +145,8 @@ services:
       - n8n_network
 
   ai-trading-assistant:
+    profiles:
+      - ai-assistant
     build:
       context: ./ai-trading-assistant
       dockerfile: Dockerfile
@@ -166,20 +155,13 @@ services:
     volumes:
       - ./ai-trading-assistant:/app
     environment:
-      - MONGODB_URI=mongodb://mongodb:27017/promptchain
+      - MONGODB_URI=mongodb://host.docker.internal:27017/promptchain
       - REDIS_URL=redis://redis:6379/0
       - OLLAMA_BASE_URL=http://ollama:11434
       - AUTH_VALIDATE_URL=http://promptchain-api:3001/api/users/me
-      - WALLET_ANALYSIS_INTERNAL_TOKEN=
-      - WALLET_ANALYSIS_INTERNAL_SECRET=
-      - AI_TRADING_ASSISTANT_URL=http://ai-trading-assistant:8001
-      - WALLET_PROFILE_SYNC_URL=http://promptchain-api:3001/api/users/internal/profile-sync
-    command: ["python", "-m", "uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8001"]
     extra_hosts:
       - "host.docker.internal:host-gateway"
     depends_on:
-      mongodb:
-        condition: service_healthy
       redis:
         condition: service_healthy
       ollama:
@@ -192,7 +174,7 @@ volumes:
   n8n_data:
   redis_data:
   ollama_data:
-  mongodb_data:
+  promptchain_api_node_modules:
 
 networks:
   n8n_network:

@@ -13,7 +13,6 @@ from app.repositories.explanations_repo import ExplanationsRepository
 from app.repositories.risk_signals_repo import RiskSignalsRepository
 from app.repositories.alerts_repo import AlertsRepository
 from app.repositories.model_versions_repo import ModelVersionsRepository
-from app.config import settings
 from app.services.ml_engine import MLEngineService
 from app.services.explanation import ExplanationService
 from app.services.risk_management import RiskManagementService
@@ -83,7 +82,7 @@ class PredictionOrchestrator:
 
             should_cross_check = (
                 ml_prediction == "neutral"
-                or ml_conf < settings.decision_prediction_cross_check_confidence_threshold
+                or ml_conf < 0.60
                 or model_type == "ensemble"
             )
 
@@ -94,11 +93,7 @@ class PredictionOrchestrator:
                 ind_prediction = indicator_result.get("prediction", "neutral")
                 ind_conf = float(indicator_result.get("confidence", 0.0) or 0.0)
 
-                if (
-                    ml_prediction == "neutral"
-                    and ind_prediction in ("bullish", "bearish")
-                    and ind_conf >= settings.decision_prediction_indicator_override_min_confidence
-                ):
+                if ml_prediction == "neutral" and ind_prediction in ("bullish", "bearish") and ind_conf >= 0.58:
                     chosen = {
                         **indicator_result,
                         "status": "predicted",
@@ -114,10 +109,7 @@ class PredictionOrchestrator:
 
                 if ml_prediction in ("bullish", "bearish") and ind_prediction in ("bullish", "bearish"):
                     if ml_prediction == ind_prediction:
-                        blend_total = settings.decision_prediction_ml_blend_weight + settings.decision_prediction_indicator_blend_weight
-                        ml_weight = settings.decision_prediction_ml_blend_weight / blend_total if blend_total > 0 else 0.5
-                        ind_weight = settings.decision_prediction_indicator_blend_weight / blend_total if blend_total > 0 else 0.5
-                        blended_conf = round(min(0.99, (ml_conf * ml_weight + ind_conf * ind_weight)), 4)
+                        blended_conf = round(min(0.99, (ml_conf * 0.6 + ind_conf * 0.4)), 4)
                         chosen = {
                             **ml_result,
                             "confidence": blended_conf,
@@ -129,7 +121,7 @@ class PredictionOrchestrator:
                         )
                         return chosen
 
-                    if ind_conf - ml_conf >= settings.decision_prediction_conflict_resolution_delta:
+                    if ind_conf - ml_conf >= 0.20:
                         chosen = {
                             **indicator_result,
                             "status": "predicted",

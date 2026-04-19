@@ -1,0 +1,49 @@
+services:
+  # VM production: disable dev-only tunnel/browser shim services.
+  ngrok:
+    profiles: ["dev-only"]
+
+  nginx-browser-proxy:
+    profiles: ["dev-only"]
+
+  # n8n exposed only on localhost; external reverse proxy handles public TLS.
+  n8n:
+    ports: !override
+      - "127.0.0.1:5678:5678"
+    environment:
+      - N8N_HOST=${N8N_PUBLIC_HOST}
+      - N8N_PROTOCOL=https
+      - N8N_URL=https://${N8N_PUBLIC_HOST}
+      - WEBHOOK_URL=${WEBHOOK_URL}
+
+  # Embedded editor gateway exposed only on localhost.
+  nginx-n8n:
+    ports: !override
+      - "127.0.0.1:5679:5679"
+
+  # Backend API exposed only on localhost (public access via external reverse proxy).
+  promptchain-api:
+    env_file: !reset
+      - .env.prod
+    ports: !override
+      - "127.0.0.1:3001:3001"
+    environment:
+      - MONGODB_URI=${MONGODB_URI}
+      - FRONTEND_URL=${FRONTEND_URL}
+      - N8N_URL=${N8N_URL:-http://n8n:5678/api/v1}
+      - N8N_EMBED_URL=${N8N_EMBED_URL}
+      - N8N_EDITOR_URL=${N8N_EMBED_URL}
+      - NEXT_PUBLIC_N8N_URL=${N8N_EMBED_URL}
+
+  # Optional local service bindings on VM for ops-only access.
+  redis:
+    ports: !override
+      - "127.0.0.1:6379:6379"
+
+  ollama:
+    ports: !override
+      - "127.0.0.1:11434:11434"
+
+  ai-trading-assistant:
+    ports: !override
+      - "127.0.0.1:8001:8001"

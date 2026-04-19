@@ -3,6 +3,7 @@ import { ConfigService } from '@nestjs/config';
 import { GroqProvider } from '../adapters/ai/groq.provider';
 import axios from 'axios';
 import { readFile } from 'fs/promises';
+import { existsSync } from 'fs';
 import { join } from 'path';
 import { randomUUID } from 'crypto';
 
@@ -27,6 +28,27 @@ export class N8nService {
     /** Axios headers for n8n API calls */
     private get headers() {
         return { 'X-N8N-API-KEY': this.n8nApiKey };
+    }
+
+    /**
+     * Resolve template files in both dev (src) and built/runtime environments.
+     */
+    private resolveTemplatePath(...segments: string[]): string {
+        const candidates = [
+            join(process.cwd(), 'src', 'n8n_templates', ...segments),
+            join(process.cwd(), 'dist', 'src', 'n8n_templates', ...segments),
+            join(process.cwd(), 'n8n_templates', ...segments),
+            join(__dirname, '../../n8n_templates', ...segments),
+            join(__dirname, '../../../n8n_templates', ...segments),
+            join(__dirname, '../../../../src/n8n_templates', ...segments),
+        ];
+
+        const resolved = candidates.find((path) => existsSync(path));
+        if (resolved) {
+            return resolved;
+        }
+
+        throw new Error(`Template path not found. Tried: ${candidates.join(' | ')}`);
     }
 
     /**
@@ -70,9 +92,7 @@ export class N8nService {
      */
     async getAvailableTemplates(): Promise<any> {
         try {
-            // __dirname points to dist/src/workflows/services/
-            // We need to go up to dist/n8n_templates/metadata/
-            const configPath = join(__dirname, '../../../n8n_templates/metadata', 'templates.config.json');
+            const configPath = this.resolveTemplatePath('metadata', 'templates.config.json');
             this.logger.debug(`Loading templates config from: ${configPath}`);
             const content = await readFile(configPath, 'utf-8');
             return JSON.parse(content);
@@ -108,7 +128,7 @@ export class N8nService {
                 this.logger.warn(`Template ID '${templateId}' not found in config, trying fallback filename: ${templateFile}`);
             }
 
-            const filePath = join(__dirname, '../../../n8n_templates', templateFile);
+            const filePath = this.resolveTemplatePath(templateFile);
             this.logger.debug(`Loading template from: ${filePath}`);
             const content = await readFile(filePath, 'utf-8');
             return JSON.parse(content);
@@ -403,9 +423,14 @@ export class N8nService {
     /**
      * Deploys a workflow to the n8n instance and activates it.
      * @param workflowJson The complete n8n workflow JSON
+     * @param stripCredentials If true, remove node credentials before deploy (for restore/migration only)
      * @returns Object with the n8n workflow ID and active status
      */
-    async deployWorkflow(workflowJson: Record<string, any>, autoActivate = true): Promise<{ id: string; active: boolean }> {
+    async deployWorkflow(
+        workflowJson: Record<string, any>,
+        autoActivate = true,
+        stripCredentials = false,
+    ): Promise<{ id: string; active: boolean }> {
         if (!this.n8nApiKey) {
             this.logger.warn('N8N_API_KEY not set — skipping deployment');
             return { id: 'mock-n8n-id', active: false };
@@ -426,9 +451,9 @@ export class N8nService {
                 }
             }
 
-            // Strip stale credential IDs from restored JSON.
+            // Strip stale credential IDs from restored JSON when explicitly requested.
             // Those IDs are instance-specific and often invalid after n8n data reset.
-            if (Array.isArray(workflowPayload.nodes)) {
+            if (stripCredentials && Array.isArray(workflowPayload.nodes)) {
                 workflowPayload.nodes = workflowPayload.nodes.map((node: any) => {
                     if (node && typeof node === 'object' && 'credentials' in node) {
                         const { credentials, ...rest } = node;

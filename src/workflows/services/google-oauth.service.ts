@@ -46,7 +46,7 @@ export class GoogleOAuthService {
         const clientId = this.configService.get<string>('GOOGLE_CLIENT_ID');
         const clientSecret = this.configService.get<string>('GOOGLE_CLIENT_SECRET');
         this.redirectUri = this.configService.get<string>('GOOGLE_REDIRECT_URI');
-        this.n8nUrl = this.configService.get<string>('NEXT_PUBLIC_N8N_URL') || 'http://localhost:5678';
+        this.n8nUrl = this.configService.get<string>('N8N_URL') || 'http://localhost:5678/api/v1';
         this.n8nApiKey = this.configService.get<string>('N8N_API_KEY');
 
         if (!clientId || !clientSecret || !this.redirectUri) {
@@ -317,7 +317,7 @@ export class GoogleOAuthService {
             };
 
             const response = await axios.post(
-                `${this.n8nUrl}/api/v1/credentials`,
+                `${this.n8nUrl}/credentials`,
                 credentialData,
                 {
                     headers: {

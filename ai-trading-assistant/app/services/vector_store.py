@@ -16,7 +16,6 @@ DEFAULT_COLLECTIONS = [
     "risk_signals",
     "alerts",
     "historical_patterns",
-    "market_data",
 ]
 
 

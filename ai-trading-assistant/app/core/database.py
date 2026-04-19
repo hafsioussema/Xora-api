@@ -171,28 +171,6 @@ COLLECTION_INDEXES = {
             "expireAfterSeconds": 2592000,
         },
     ],
-    "chat_sessions": [
-        {
-            "keys": [("user_id", ASCENDING), ("session_id", ASCENDING)],
-            "unique": True,
-            "name": "user_session_compound",
-        },
-    ],
-    "chat_history": [
-        {
-            "keys": [("user_id", ASCENDING), ("session_id", ASCENDING), ("timestamp", DESCENDING)],
-            "name": "chat_history_user_session_ts",
-        },
-        {
-            "keys": [("user_id", ASCENDING), ("timestamp", DESCENDING)],
-            "name": "chat_history_user_ts",
-        },
-        {
-            "keys": [("user_id", ASCENDING), ("session_id", ASCENDING), ("id", ASCENDING)],
-            "unique": True,
-            "name": "chat_history_user_session_message_id",
-        },
-    ],
 }
 
 

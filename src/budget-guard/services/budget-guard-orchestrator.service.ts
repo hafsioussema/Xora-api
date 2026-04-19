@@ -254,10 +254,11 @@ export class BudgetGuardOrchestratorService {
       };
     } catch (error) {
       const finalTracker = this.budgetControl.finalizeSession(tracker.sessionId, 'stopped');
+      const errorMessage = error instanceof Error ? error.message : String(error);
 
       emit({
         type: 'error',
-        message: error.message,
+        message: errorMessage,
         tracker: finalTracker,
         timestamp: Date.now(),
       });
@@ -267,7 +268,7 @@ export class BudgetGuardOrchestratorService {
         estimation,
         budgetConfig,
         tracker: finalTracker,
-        message: `Generation failed: ${error.message}`,
+        message: `Generation failed: ${errorMessage}`,
         totalCoinsUsed: finalTracker.coinsUsed,
       };
     }

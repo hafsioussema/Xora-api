@@ -4,15 +4,11 @@ Explanation Layer Router
 from fastapi import APIRouter, Depends, Query, HTTPException
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
-from app.dependencies import get_authenticated_user_id, get_database
+from app.dependencies import get_database
 from app.services.explanation import ExplanationService
 from app.models.explanations import ExplainRequest
 
-router = APIRouter(
-    prefix="/api/v1/explain",
-    tags=["Explanation"],
-    dependencies=[Depends(get_authenticated_user_id)],
-)
+router = APIRouter(prefix="/api/v1/explain", tags=["Explanation"])
 
 
 def _service(db: AsyncIOMotorDatabase = Depends(get_database)) -> ExplanationService:

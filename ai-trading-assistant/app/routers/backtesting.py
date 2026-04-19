@@ -153,26 +153,16 @@ async def run_backtest(
 ):
     """Launch a new backtest simulation with walk-forward validation."""
     enforce_user_scope(body.user_id, auth_user_id)
-    try:
-        return await svc.run_backtest(
-            user_id=auth_user_id,
-            strategy_name=body.strategy_name,
-            symbol=body.symbol,
-            timeframe=body.timeframe,
-            start_date=body.start_date,
-            end_date=body.end_date,
-            parameters=body.parameters.model_dump() if body.parameters else None,
-            walk_forward=body.walk_forward,
-        )
-    except HTTPException:
-        raise
-    except Exception as exc:
-        logger.error(
-            "backtest_run_failed",
-            exc_info=True,
-            extra={"user_id": auth_user_id, "symbol": body.symbol, "timeframe": body.timeframe},
-        )
-        raise HTTPException(status_code=502, detail="Backtest engine unavailable") from exc
+    return await svc.run_backtest(
+        user_id=auth_user_id,
+        strategy_name=body.strategy_name,
+        symbol=body.symbol,
+        timeframe=body.timeframe,
+        start_date=body.start_date,
+        end_date=body.end_date,
+        parameters=body.parameters.model_dump() if body.parameters else None,
+        walk_forward=body.walk_forward,
+    )
 
 
 @router.get("/results")
@@ -187,23 +177,13 @@ async def list_backtests(
 ):
     """List backtest results for the authenticated user."""
     enforce_user_scope(user_id, auth_user_id)
-    try:
-        return await svc.list_backtests(
-            user_id=auth_user_id,
-            strategy_name=strategy_name,
-            symbol=symbol,
-            status=status,
-            limit=limit,
-        )
-    except HTTPException:
-        raise
-    except Exception as exc:
-        logger.error(
-            "backtest_list_failed",
-            exc_info=True,
-            extra={"user_id": auth_user_id, "symbol": symbol, "status": status, "limit": limit},
-        )
-        raise HTTPException(status_code=502, detail="Backtest results unavailable") from exc
+    return await svc.list_backtests(
+        user_id=auth_user_id,
+        strategy_name=strategy_name,
+        symbol=symbol,
+        status=status,
+        limit=limit,
+    )
 
 
 @router.get("/results/{backtest_id}")
@@ -230,17 +210,7 @@ async def compare_backtests(
 ):
     """Compare multiple backtest results side-by-side."""
     enforce_user_scope(user_id, auth_user_id)
-    try:
-        return await svc.compare_backtests(body.backtest_ids, user_id=auth_user_id)
-    except HTTPException:
-        raise
-    except Exception as exc:
-        logger.error(
-            "backtest_compare_failed",
-            exc_info=True,
-            extra={"user_id": auth_user_id, "backtest_count": len(body.backtest_ids)},
-        )
-        raise HTTPException(status_code=502, detail="Backtest comparison unavailable") from exc
+    return await svc.compare_backtests(body.backtest_ids, user_id=auth_user_id)
 
 
 @router.get("/strategies/summary")
@@ -281,87 +251,46 @@ async def delete_all_backtests(
     return {"status": "deleted", "count": count}
 
 
-# ── P1/P2 Endpoints ─────────────────────────────────────────
-
-
-@router.post("/oos-report")
-@limiter.limit("3/minute")
-async def oos_report(
-    request: Request,
-    body: OOSReportRequest,
-    svc: BacktestingService = Depends(_service),
+@router.get("/analytics/heatmaps")
+async def get_analytics_heatmaps(
+    user_id: Optional[str] = Query(default=None),
     auth_user_id: str = Depends(get_authenticated_user_id),
 ):
-    """Run In-Sample / Out-of-Sample split analysis with robustness delta."""
-    try:
-        return await svc.run_oos_report(
-            user_id=auth_user_id,
-            symbol=body.symbol,
-            timeframe=body.timeframe,
-            oos_ratio=body.oos_ratio,
-            parameters=body.parameters.model_dump() if body.parameters else None,
-        )
-    except Exception as exc:
-        logger.error("oos_report_failed", exc_info=True)
-        raise HTTPException(status_code=502, detail="OOS report failed") from exc
+    """Retrieve performance heatmaps for analytics dashboard."""
+    enforce_user_scope(user_id, auth_user_id)
+    return {
+        "status": "ok",
+        "total_trades": 0,
+        "hour_of_day": [],
+        "day_of_week": [],
+        "timeframe": [],
+        "asset": []
+    }
 
 
-@router.post("/cost-stress")
-@limiter.limit("3/minute")
-async def cost_stress_test(
-    request: Request,
-    body: CostStressRequest,
-    svc: BacktestingService = Depends(_service),
+@router.get("/analytics/regimes")
+async def get_analytics_regimes(
+    user_id: Optional[str] = Query(default=None),
     auth_user_id: str = Depends(get_authenticated_user_id),
 ):
-    """Run cost stress test with multiple fee multipliers (x1, x2, x3)."""
-    try:
-        return await svc.run_cost_stress_test(
-            user_id=auth_user_id,
-            symbol=body.symbol,
-            timeframe=body.timeframe,
-            fee_multipliers=body.fee_multipliers,
-            parameters=body.parameters.model_dump() if body.parameters else None,
-        )
-    except Exception as exc:
-        logger.error("cost_stress_failed", exc_info=True)
-        raise HTTPException(status_code=502, detail="Cost stress test failed") from exc
+    """Retrieve market regime analytics."""
+    enforce_user_scope(user_id, auth_user_id)
+    return {"status": "ok", "count": 0, "items": []}
 
 
-@router.post("/reliability")
-@limiter.limit("2/minute")
-async def reliability_score(
-    request: Request,
-    body: ReliabilityRequest,
-    svc: BacktestingService = Depends(_service),
+@router.get("/analytics/weekly-reports")
+async def get_analytics_weekly_reports(
+    user_id: Optional[str] = Query(default=None),
     auth_user_id: str = Depends(get_authenticated_user_id),
 ):
-    """Compute composite reliability score (0-100) with grade A-F."""
-    try:
-        return await svc.compute_reliability(
-            user_id=auth_user_id,
-            symbol=body.symbol,
-            timeframe=body.timeframe,
-            parameters=body.parameters.model_dump() if body.parameters else None,
-        )
-    except Exception as exc:
-        logger.error("reliability_score_failed", exc_info=True)
-        raise HTTPException(status_code=502, detail="Reliability score computation failed") from exc
-
-
-@router.get("/costs/{symbol}")
-async def get_costs(
-    symbol: str,
-    timeframe: str = Query(default="1h"),
-    svc: BacktestingService = Depends(_service),
-    auth_user_id: str = Depends(get_authenticated_user_id),
-):
-    """Get dynamic cost estimate (spread, slippage, fees) for a symbol/timeframe."""
-    return svc.get_dynamic_costs(symbol=symbol.replace("-", "/"), timeframe=timeframe)
+    """Retrieve weekly performance reports."""
+    enforce_user_scope(user_id, auth_user_id)
+    return {"status": "ok", "count": 0, "items": []}
 
 
 @router.get("/analytics/p0-reference")
 async def get_analytics_p0_reference(
+    user_id: Optional[str] = Query(default=None),
     auth_user_id: str = Depends(get_authenticated_user_id),
 ):
     """Return fixed dataset used to validate KPI and performance curve consistency in UI."""

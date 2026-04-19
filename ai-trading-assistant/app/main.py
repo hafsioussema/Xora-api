@@ -30,7 +30,6 @@ from app.routers import (
     data_collector,
     feature_engineering,
     ml_engine,
-    decisions,
     risk_management,
     backtesting,
     explanation,
@@ -40,7 +39,7 @@ from app.routers import (
     chat,
     sandbox,
     strategies,
-    pinecone_management,
+    decisions,
 )
 
 configure_logging(debug=settings.api_debug)
@@ -173,7 +172,6 @@ async def app_exception_handler(_request: Request, exc: AppException):
 app.include_router(data_collector.router)
 app.include_router(feature_engineering.router)
 app.include_router(ml_engine.router)
-app.include_router(decisions.router)
 app.include_router(risk_management.router)
 app.include_router(backtesting.router)
 app.include_router(explanation.router)
@@ -183,7 +181,7 @@ app.include_router(streaming.router)
 app.include_router(chat.router)
 app.include_router(sandbox.router)
 app.include_router(strategies.router)
-app.include_router(pinecone_management.router)
+app.include_router(decisions.router)
 
 
 @app.get("/", include_in_schema=False)

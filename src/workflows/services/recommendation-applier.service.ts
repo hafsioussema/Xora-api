@@ -2,9 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { ScoredRecommendation, ApplyResult } from '../dto/workflow-analysis.dto';
 import { N8nService } from './n8n.service';
 import { WorkflowsService } from '../workflows.service';
-import { WorkflowAnalyzerService } from './workflow-analyzer.service';
 import { v4 as uuidv4 } from 'uuid';
-import { randomUUID } from 'crypto';
 
 /**
  * Recommendation Applier Service
@@ -17,7 +15,6 @@ export class RecommendationApplierService {
   constructor(
     private n8nService: N8nService,
     private workflowsService: WorkflowsService,
-    private workflowAnalyzerService: WorkflowAnalyzerService,
   ) {}
 
   /**
@@ -30,143 +27,49 @@ export class RecommendationApplierService {
     recommendations: ScoredRecommendation[],
     userId: string,
   ): Promise<ApplyResult> {
-    const attemptId = randomUUID();
-    this.logger.log(
-      `🚀 [${attemptId}] Regenerate apply-all started with ${recommendations.length} recommendations`,
-    );
-
-    // Snapshot current n8n workflow so we can rollback if post-apply gate fails.
-    const originalWorkflow = await this.n8nService.getWorkflow(n8nWorkflowId);
-    if (!originalWorkflow) {
-      throw new Error('Workflow not found in n8n');
-    }
-
-    const regenerationInstruction = this.buildRegenerationInstruction(recommendations);
-    let regeneratedWorkflow: any;
+    this.logger.log(`🚀 Applying ${recommendations.length} recommendations...`);
 
     try {
-      const aiEditResult = await this.workflowsService.editWorkflowWithAi(
-        workflowId,
-        userId,
-        regenerationInstruction,
-        true,
-      );
-
-      regeneratedWorkflow = aiEditResult.workflow;
-      if (!regeneratedWorkflow) {
-        throw new Error('AI regeneration did not return a workflow');
+      // Fetch current workflow from n8n
+      let workflow = await this.n8nService.getWorkflow(n8nWorkflowId);
+      if (!workflow) {
+        throw new Error('Workflow not found in n8n');
       }
 
-      const documentation =
-        'n8n is a workflow automation platform with 200+ integrations. Best practices: error handling, batching API calls, caching data, monitoring performance.';
-      const reanalysis = await this.workflowAnalyzerService.analyzeWorkflow(
-        regeneratedWorkflow,
-        documentation,
-        userId,
-      );
-      const blockingIssues = this.collectBlockingIssues(reanalysis.recommendations || []);
+      const appliedIds: string[] = [];
+      const errors: string[] = [];
 
-      if (blockingIssues.length > 0) {
-        const summary = this.summarizeBlockingIssues(blockingIssues);
-        this.logger.warn(
-          `⚠️ [${attemptId}] Post-apply gate failed (${blockingIssues.length} blocking issues). Rolling back.`,
-        );
-
-        await this.n8nService.updateWorkflow(n8nWorkflowId, originalWorkflow);
-        const rolledBack = await this.n8nService.getWorkflow(n8nWorkflowId);
-        await this.workflowsService.syncSingleWorkflowFromN8n(workflowId, userId).catch(() => undefined);
-
-        return {
-          success: false,
-          mode: 'regenerate',
-          attemptId,
-          appliedRecommendations: [],
-          changedWorkflow: rolledBack || originalWorkflow,
-          syncedToN8n: false,
-          allIssuesResolved: false,
-          blockingIssues,
-          reanalysis,
-          errors: [
-            `Apply-all was rolled back because blocking issues remain: ${summary}`,
-          ],
-        };
+      // Apply each recommendation
+      for (const rec of recommendations) {
+        try {
+          workflow = await this.applySingleRecommendationInternal(
+            workflow,
+            rec,
+          );
+          appliedIds.push(rec.id);
+        } catch (error) {
+          errors.push(`Failed to apply ${rec.title}: ${error.message}`);
+          this.logger.warn(`⚠️ Failed to apply recommendation ${rec.id}`);
+        }
       }
 
-      this.logger.log(`✅ [${attemptId}] Regenerate apply-all completed and gate passed`);
-      return {
-        success: true,
-        mode: 'regenerate',
-        attemptId,
-        appliedRecommendations: recommendations.map((r) => r.id),
-        changedWorkflow: regeneratedWorkflow,
-        syncedToN8n: true,
-        allIssuesResolved: true,
-        blockingIssues: [],
-        reanalysis,
-      };
-    } catch (error: any) {
-      this.logger.error(
-        `Failed regenerate apply-all [${attemptId}]: ${error?.message || error}`,
-      );
-
-      try {
-        await this.n8nService.updateWorkflow(n8nWorkflowId, originalWorkflow);
-        await this.workflowsService.syncSingleWorkflowFromN8n(workflowId, userId).catch(() => undefined);
-      } catch (rollbackError: any) {
-        this.logger.error(
-          `Rollback failed [${attemptId}]: ${rollbackError?.message || rollbackError}`,
-        );
+      // Sync updated workflow back to n8n
+      if (appliedIds.length > 0) {
+        await this.n8nService.updateWorkflow(n8nWorkflowId, workflow);
+        this.logger.log(`✅ Synced ${appliedIds.length} changes to n8n`);
       }
 
       return {
-        success: false,
-        mode: 'regenerate',
-        attemptId,
-        appliedRecommendations: [],
-        changedWorkflow: originalWorkflow,
-        syncedToN8n: false,
-        allIssuesResolved: false,
-        errors: [error?.message || 'Failed to regenerate and apply recommendations'],
+        success: errors.length === 0,
+        appliedRecommendations: appliedIds,
+        changedWorkflow: workflow,
+        errors: errors.length > 0 ? errors : undefined,
+        syncedToN8n: appliedIds.length > 0,
       };
+    } catch (error) {
+      this.logger.error(`Failed to apply all recommendations: ${error.message}`);
+      throw error;
     }
-  }
-
-  private buildRegenerationInstruction(recommendations: ScoredRecommendation[]): string {
-    const guidance = recommendations
-      .map((rec, index) => {
-        const targets = (rec.preview?.affectedNodeIds || []).join(', ') || 'none';
-        return [
-          `${index + 1}. [${rec.category}] ${rec.title}`,
-          `Issue: ${rec.description}`,
-          `Why this helps: ${rec.whyThisHelps}`,
-          `Targets: ${targets}`,
-        ].join('\n');
-      })
-      .join('\n\n');
-
-    return [
-      'Regenerate this workflow to apply all optimizer recommendations in one pass.',
-      'Hard requirements:',
-      '- Preserve business intent and trigger semantics.',
-      '- Keep the workflow valid for n8n schema (nodes, connections, supported settings).',
-      '- Eliminate High and Medium issues in security, performance, cost, error handling, and efficiency.',
-      '- Avoid introducing duplicate nodes, broken connections, or invalid settings keys.',
-      '- Return a complete corrected workflow definition ready to save.',
-      '',
-      'Recommendations to apply:',
-      guidance,
-    ].join('\n');
-  }
-
-  private collectBlockingIssues(recommendations: ScoredRecommendation[]): ScoredRecommendation[] {
-    return recommendations.filter((rec) => rec.impact === 'High' || rec.impact === 'Medium');
-  }
-
-  private summarizeBlockingIssues(recommendations: ScoredRecommendation[]): string {
-    return recommendations
-      .slice(0, 3)
-      .map((rec) => `${rec.category}: ${rec.title}`)
-      .join(' | ');
   }
 
   /**
@@ -220,25 +123,6 @@ export class RecommendationApplierService {
     recommendation: ScoredRecommendation,
   ): Promise<any> {
     const updated = JSON.parse(JSON.stringify(workflow)); // Deep clone
-    const title = String(recommendation.title || '').toLowerCase();
-    const description = String(recommendation.description || '').toLowerCase();
-
-    // Prefer intent from title/description (more reliable than category alone)
-    if (title.includes('duplicate') || description.includes('duplicate set')) {
-      return this.applyRemoveDuplicateSetNodes(updated);
-    }
-
-    if (title.includes('single-item api calls inside loop') || description.includes('batch endpoint') || title.includes('sequential api calls')) {
-      return this.applyLoopBatchSizeOptimization(updated, recommendation);
-    }
-
-    if (title.includes('high-frequency polling') || description.includes('every 1-5 minutes')) {
-      return this.applyScheduleThrottle(updated, recommendation);
-    }
-
-    if (title.includes('hardcoded credentials') || description.includes('hardcoded credentials')) {
-      return this.applySecurity(updated, recommendation);
-    }
 
     switch (recommendation.category) {
       case 'error-handling':
@@ -259,156 +143,6 @@ export class RecommendationApplierService {
       default:
         return updated;
     }
-  }
-
-  private applyRemoveDuplicateSetNodes(workflow: any): any {
-    if (!Array.isArray(workflow.nodes) || workflow.nodes.length === 0) {
-      return workflow;
-    }
-
-    const seenBySignature = new Map<string, string>();
-    const nodesToRemoveByName = new Set<string>();
-
-    for (const node of workflow.nodes) {
-      if (node?.type !== 'n8n-nodes-base.set') {
-        continue;
-      }
-
-      const signature = JSON.stringify(node?.parameters || {});
-      const existingId = seenBySignature.get(signature);
-      if (!existingId) {
-        seenBySignature.set(signature, node.id);
-        continue;
-      }
-
-      nodesToRemoveByName.add(node.name);
-    }
-
-    if (nodesToRemoveByName.size === 0) {
-      return workflow;
-    }
-
-    workflow.nodes = workflow.nodes.filter((n: any) => !nodesToRemoveByName.has(n?.name));
-
-    if (workflow.connections && typeof workflow.connections === 'object') {
-      Object.keys(workflow.connections).forEach((key) => {
-        if (nodesToRemoveByName.has(key)) {
-          delete workflow.connections[key];
-          return;
-        }
-
-        const conn = workflow.connections[key];
-        if (!conn || typeof conn !== 'object' || !Array.isArray(conn.main)) {
-          return;
-        }
-
-        conn.main = conn.main.map((branch: any) => {
-          if (!Array.isArray(branch)) return branch;
-          return branch.filter((edge: any) => !nodesToRemoveByName.has(edge?.node));
-        });
-      });
-    }
-
-    this.logger.debug(`✅ Removed ${nodesToRemoveByName.size} duplicate set node(s)`);
-    return workflow;
-  }
-
-  private applyLoopBatchSizeOptimization(workflow: any, recommendation: ScoredRecommendation): any {
-    if (!Array.isArray(workflow.nodes)) {
-      return workflow;
-    }
-
-    const targetIds = new Set(recommendation.preview?.affectedNodeIds || []);
-    let updatedCount = 0;
-
-    workflow.nodes = workflow.nodes.map((node: any) => {
-      const type = String(node?.type || '').toLowerCase();
-      const isLoopNode =
-        type.includes('splitinbatches') ||
-        type.includes('loop') ||
-        type.includes('split in batches');
-      const isTarget = targetIds.has(node?.id) || targetIds.has(node?.name);
-
-      if (!isLoopNode || !isTarget) {
-        return node;
-      }
-
-      const cloned = { ...node, parameters: { ...(node.parameters || {}) } };
-      const existingBatchSize = Number(cloned.parameters.batchSize);
-
-      if (!Number.isFinite(existingBatchSize) || existingBatchSize <= 1) {
-        cloned.parameters.batchSize = 25;
-        updatedCount += 1;
-      }
-
-      return cloned;
-    });
-
-    if (updatedCount > 0) {
-      this.logger.debug(`✅ Increased batch size for ${updatedCount} loop node(s)`);
-    }
-
-    return workflow;
-  }
-
-  private applyScheduleThrottle(workflow: any, recommendation: ScoredRecommendation): any {
-    if (!Array.isArray(workflow.nodes)) {
-      return workflow;
-    }
-
-    const targetIds = new Set(recommendation.preview?.affectedNodeIds || []);
-    let updatedCount = 0;
-
-    workflow.nodes = workflow.nodes.map((node: any) => {
-      const type = String(node?.type || '').toLowerCase();
-      const isScheduleNode = type.includes('scheduletrigger') || type.includes('cron');
-      const isTarget = targetIds.has(node?.id) || targetIds.has(node?.name);
-
-      if (!isScheduleNode || !isTarget) {
-        return node;
-      }
-
-      const cloned = { ...node, parameters: { ...(node.parameters || {}) } };
-      const paramsBlob = JSON.stringify(cloned.parameters).toLowerCase();
-
-      // Best-effort safe throttle that works across common schedule variants.
-      if (cloned.parameters.interval === '5m') {
-        cloned.parameters.interval = '15m';
-        updatedCount += 1;
-      }
-
-      if (typeof cloned.parameters.rule === 'object' && cloned.parameters.rule) {
-        const everyX = Number((cloned.parameters.rule as any).everyX);
-        const unit = String((cloned.parameters.rule as any).unit || '').toLowerCase();
-        if (Number.isFinite(everyX) && everyX < 15 && unit.startsWith('minute')) {
-          (cloned.parameters.rule as any).everyX = 15;
-          updatedCount += 1;
-        }
-      }
-
-      if (typeof cloned.parameters.cronExpression === 'string') {
-        const expr = cloned.parameters.cronExpression.trim();
-        if (expr.startsWith('*/1 ') || expr.startsWith('*/2 ') || expr.startsWith('*/3 ') || expr.startsWith('*/4 ') || expr.startsWith('*/5 ')) {
-          cloned.parameters.cronExpression = expr.replace(/^\*\/\d+\s+/, '*/15 ');
-          updatedCount += 1;
-        }
-      }
-
-      if (paramsBlob.includes('every 5 minutes') || paramsBlob.includes('every 1 minute')) {
-        if (!cloned.parameters.cronExpression) {
-          cloned.parameters.cronExpression = '*/15 * * * *';
-        }
-        updatedCount += 1;
-      }
-
-      return cloned;
-    });
-
-    if (updatedCount > 0) {
-      this.logger.debug(`✅ Throttled ${updatedCount} schedule trigger(s)`);
-    }
-
-    return workflow;
   }
 
   /**
@@ -492,11 +226,6 @@ export class RecommendationApplierService {
     workflow: any,
     recommendation: ScoredRecommendation,
   ): any {
-    const title = String(recommendation.title || '').toLowerCase();
-    if (title.includes('duplicate transformation')) {
-      return this.applyRemoveDuplicateSetNodes(workflow);
-    }
-
     if (recommendation.implementation?.nodesToRemove) {
       workflow.nodes = workflow.nodes.filter(
         (n: any) => !recommendation.implementation!.nodesToRemove!.includes(n.id),
@@ -532,7 +261,7 @@ export class RecommendationApplierService {
     // 3. Add caching nodes
 
     if (recommendation.title.includes('Batch')) {
-      return this.applyLoopBatchSizeOptimization(workflow, recommendation);
+      this.logger.debug('✅ Configured batching');
     }
 
     if (recommendation.title.includes('Cache')) {
@@ -554,10 +283,6 @@ export class RecommendationApplierService {
     // 1. Replace OpenAI with Groq
     // 2. Configure rate limiting
     // 3. Add conditions to skip expensive operations
-
-    if (recommendation.title.includes('High-frequency polling')) {
-      return this.applyScheduleThrottle(workflow, recommendation);
-    }
 
     if (recommendation.title.includes('OpenAI') || recommendation.title.includes('expensive')) {
       // Find OpenAI nodes and add recommendation comment

@@ -41,21 +41,12 @@ class RAGIngestionService:
     def _chunk_text(text: str, size: int, overlap: int) -> list[str]:
         if not text:
             return []
-
-        # Keep semantically close lines together before recursive splitting.
-        sections = [s.strip() for s in text.split("\n\n") if s and s.strip()]
-        if not sections:
-            sections = [text]
-
         splitter = RecursiveCharacterTextSplitter(
             chunk_size=size * 4,  # Approx 4 chars per token
             chunk_overlap=overlap * 4,
             separators=["\n\n", "\n", ".", " ", ""],
         )
-        chunks: list[str] = []
-        for section in sections:
-            chunks.extend(splitter.split_text(section))
-        return [c for c in chunks if c and c.strip()]
+        return splitter.split_text(text)
 
     def _build_expiry_iso(self) -> str:
         return (datetime.now(timezone.utc) + timedelta(days=self.retention_days)).isoformat()
@@ -91,7 +82,6 @@ class RAGIngestionService:
                         "metadata": {
                             "symbol": pred.get("symbol", "UNKNOWN"),
                             "timeframe": pred.get("timeframe", "1h"),
-                            "source": "predictions",
                             "type": "prediction",
                             "timestamp": self._to_iso(pred.get("timestamp", "")),
                             "confidence": float(pred.get("confidence", 0.0)),
@@ -128,7 +118,6 @@ class RAGIngestionService:
                         "metadata": {
                             "symbol": exp.get("symbol", "UNKNOWN"),
                             "timeframe": exp.get("timeframe", "1h"),
-                            "source": "explanations",
                             "type": "explanation",
                             "timestamp": self._to_iso(exp.get("timestamp", "")),
                             "confidence": float(exp.get("confidence", 0.0)),
@@ -165,7 +154,6 @@ class RAGIngestionService:
                         "metadata": {
                             "symbol": alert.get("symbol", "UNKNOWN"),
                             "timeframe": alert.get("timeframe", "1h"),
-                            "source": "alerts",
                             "type": "alert",
                             "timestamp": self._to_iso(
                                 alert.get("timestamp", alert.get("created_at", ""))
@@ -210,7 +198,6 @@ class RAGIngestionService:
                         "metadata": {
                             "symbol": symbol,
                             "timeframe": tf,
-                            "source": "historical_patterns",
                             "type": "historical_patterns",
                             "timestamp": self._to_iso(rec.get("timestamp", "")),
                             "risk_level": rec.get("risk_level", "unknown"),
@@ -289,20 +276,17 @@ class RAGIngestionService:
             await self.vector_store.reset_collection("explanations")
             await self.vector_store.reset_collection("alerts")
             await self.vector_store.reset_collection("historical_patterns")
-            await self.vector_store.reset_collection("market_data")
 
         predictions = await self.ingest_predictions(limit=limit_per_collection)
         explanations = await self.ingest_explanations(limit=limit_per_collection)
         alerts = await self.ingest_alerts(limit=limit_per_collection)
         historical_patterns = await self.ingest_historical_patterns(limit=limit_per_collection)
-        market_data = await self.ingest_market_data(limit=limit_per_collection)
         summary = {
             "predictions": predictions,
             "explanations": explanations,
             "alerts": alerts,
             "historical_patterns": historical_patterns,
-            "market_data": market_data,
-            "total": predictions + explanations + alerts + historical_patterns + market_data,
+            "total": predictions + explanations + alerts + historical_patterns,
         }
         logger.info("rag_ingestion_completed", **summary)
         return summary

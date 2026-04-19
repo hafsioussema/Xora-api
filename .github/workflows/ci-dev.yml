@@ -1,0 +1,36 @@
+name: CI Dev (Compile & Test)
+
+on:
+  push:
+    branches: [ "main" ]
+  pull_request:
+    branches: [ "main", "production" ]
+  workflow_dispatch:
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install dependencies
+        run: npm install
+
+      - name: Compile Backend (NestJS)
+        run: npm run build
+        env:
+          NODE_OPTIONS: "--max_old_space_size=4096"
+
+      # Tu peux décommenter ces étapes ultérieurement quand tu auras configuré des tests
+      # - name: Run Linting
+      #   run: npm run lint
+      #
+      # - name: Run Unit Tests
+      #   run: npm run test

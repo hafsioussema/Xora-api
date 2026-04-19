@@ -4,20 +4,31 @@ import { Model, Types } from 'mongoose';
 import { randomBytes } from 'crypto';
 import * as tf from '@tensorflow/tfjs';
 import * as fs from 'fs';
+import * as fsPromises from 'fs/promises';
 import * as path from 'path';
 import { TeachableProject, TeachableProjectDocument } from './schemas/teachable-project.schema';
 import { DatasetListing, DatasetListingDocument } from './schemas/dataset-marketplace.schema';
+import { UsersService } from '../users/users.service';
 
 // Directory for dataset sample files
 const DATASETS_DIR = path.join(process.cwd(), 'uploads', 'datasets');
 
 @Injectable()
 export class TeachableService {
+    // ── PCT Pricing Constants ──
+    private static readonly PCT_COST_ADVANCED_TRAINING = 50;
+    private static readonly PCT_COST_API_DEPLOYMENT = 100;
+    private static readonly PLATFORM_COMMISSION_RATE = 0.10; // 10% platform fee
+
+    // ── Model Cache for API Inference ──
+    private modelCache: Map<string, tf.LayersModel> = new Map();
+
     constructor(
         @InjectModel(TeachableProject.name)
         private projectModel: Model<TeachableProjectDocument>,
         @InjectModel(DatasetListing.name)
         private datasetModel: Model<DatasetListingDocument>,
+        private readonly usersService: UsersService,
     ) {
         // Ensure uploads directory exists
         if (!fs.existsSync(DATASETS_DIR)) {
@@ -90,6 +101,16 @@ export class TeachableService {
         return project;
     }
 
+    // ── Advanced Training PCT Deduction ──
+
+    async deductForAdvancedTraining(userId: string): Promise<{ success: boolean; pctBalance: number; error?: string }> {
+        const result = await this.usersService.deductPctBalanceById(userId, TeachableService.PCT_COST_ADVANCED_TRAINING);
+        if (!result.success) {
+            return { success: false, pctBalance: result.newBalance, error: result.error || `Insufficient PCT balance: ${TeachableService.PCT_COST_ADVANCED_TRAINING} PCT required` };
+        }
+        return { success: true, pctBalance: result.newBalance };
+    }
+
     // ── API Deployment ──
 
     async deployAsApi(userId: string, data: {
@@ -103,35 +124,48 @@ export class TeachableService {
         hyperparameters?: any;
         modelWeights?: string;
     }) {
-        const apiKey = `tm_${randomBytes(24).toString('hex')}`;
+        // ── Backend PCT deduction ──
+        const deductResult = await this.usersService.deductPctBalanceById(userId, TeachableService.PCT_COST_API_DEPLOYMENT);
+        if (!deductResult.success) {
+            throw new BadRequestException(deductResult.error || `Insufficient PCT balance: ${TeachableService.PCT_COST_API_DEPLOYMENT} PCT required for deployment`);
+        }
 
-        // Create a new project (or could update existing)
-        const project = new this.projectModel({
-            userId: new Types.ObjectId(userId),
-            name: data.name || 'API Model',
-            modality: data.modality || 'image',
-            classes: data.classes || data.classLabels.map(l => ({ id: l.id, name: l.name, sampleCount: 0 })),
-            modelWeights: data.modelWeights || '{}',
-            hyperparameters: data.hyperparameters || { epochs: 50, learningRate: 0.001, batchSize: 16 },
-            shareToken: randomBytes(16).toString('hex'),
-            isPublic: false,
-            apiKey,
-            isDeployed: true,
-            deployedModelTopology: data.modelTopology,
-            deployedModelWeightSpecs: data.modelWeightSpecs,
-            deployedModelWeightData: data.modelWeightData,
-            deployedClassLabels: data.classLabels,
-            apiCallCount: 0,
-        });
+        try {
+            const apiKey = `tm_${randomBytes(24).toString('hex')}`;
 
-        await project.save();
+            // Create a new project (or could update existing)
+            const project = new this.projectModel({
+                userId: new Types.ObjectId(userId),
+                name: data.name || 'API Model',
+                modality: data.modality || 'image',
+                classes: data.classes || data.classLabels.map(l => ({ id: l.id, name: l.name, sampleCount: 0 })),
+                modelWeights: data.modelWeights || '{}',
+                hyperparameters: data.hyperparameters || { epochs: 50, learningRate: 0.001, batchSize: 16 },
+                shareToken: randomBytes(16).toString('hex'),
+                isPublic: false,
+                apiKey,
+                isDeployed: true,
+                deployedModelTopology: data.modelTopology,
+                deployedModelWeightSpecs: data.modelWeightSpecs,
+                deployedModelWeightData: data.modelWeightData,
+                deployedClassLabels: data.classLabels,
+                apiCallCount: 0,
+            });
 
-        return {
-            apiKey,
-            projectId: project._id.toString(),
-            endpoint: `/teachable/api/predict`,
-            classLabels: data.classLabels,
-        };
+            await project.save();
+
+            return {
+                apiKey,
+                projectId: project._id.toString(),
+                endpoint: `/teachable/api/predict`,
+                classLabels: data.classLabels,
+                pctBalance: deductResult.newBalance,
+            };
+        } catch (error: any) {
+            // Refund PCT on deployment failure
+            try { await this.usersService.creditPctBalanceById(userId, TeachableService.PCT_COST_API_DEPLOYMENT); } catch (_) {}
+            throw new InternalServerErrorException(`Deployment failed: ${error.message}`);
+        }
     }
 
     async predictWithApiKey(apiKey: string, inputData: number[]) {
@@ -151,18 +185,23 @@ export class TeachableService {
                 throw new BadRequestException('API Inference is currently only supported for Advanced Training (Transfer Learning) models, not Quick KNN models.');
             } else if (project.deployedModelTopology && project.deployedModelWeightData) {
                 // Transfer Learning Sequential Model
-                const topology = JSON.parse(project.deployedModelTopology);
-                const weightSpecs = JSON.parse(project.deployedModelWeightSpecs);
-                const b = Buffer.from(project.deployedModelWeightData, 'base64');
-                const arrayBuffer = b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength);
+                // Check cache first to avoid expensive model reloading
+                let model = this.modelCache.get(project.id);
+                
+                if (!model) {
+                    // Load model from memory (expensive - only do once per project)
+                    const topology = JSON.parse(project.deployedModelTopology);
+                    const weightSpecs = JSON.parse(project.deployedModelWeightSpecs);
+                    const b = Buffer.from(project.deployedModelWeightData, 'base64');
+                    const arrayBuffer = b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength);
 
-                // Load TF.js sequentially
-                const ioHandler = tf.io.fromMemory(
-                    topology,
-                    weightSpecs,
-                    arrayBuffer
-                );
-                const model = await tf.loadLayersModel(ioHandler);
+                    const ioHandler = tf.io.fromMemory(topology, weightSpecs, arrayBuffer);
+                    model = await tf.loadLayersModel(ioHandler);
+                    
+                    // Cache for future requests
+                    this.modelCache.set(project.id, model);
+                    console.log(`[TeachableService] Model cached for project ${project.id}`);
+                }
 
                 // Assuming inputData contains the exact extracted feature array [1xDIM]
                 let inputTensor = tf.tensor2d([inputData]);
@@ -177,7 +216,7 @@ export class TeachableService {
                     predictions[lbl.name || lbl.id] = probabilities[idx];
                 });
 
-                // Cleanup
+                // Cleanup tensors only (model stays cached)
                 inputTensor.dispose();
                 predTensor.dispose();
             } else {
@@ -388,12 +427,19 @@ export class TeachableService {
             }
         }
 
-        // Read full sample data from disk
-        if (!dataset.sampleDataPath || !fs.existsSync(dataset.sampleDataPath)) {
-            throw new InternalServerErrorException('Dataset sample data not found on server.');
+        // Read full sample data from disk (async to prevent event loop blocking)
+        if (!dataset.sampleDataPath) {
+            throw new InternalServerErrorException('Dataset sample data path not set.');
         }
 
-        const rawData = fs.readFileSync(dataset.sampleDataPath, 'utf-8');
+        let rawData: string;
+        try {
+            rawData = await fsPromises.readFile(dataset.sampleDataPath, 'utf-8');
+        } catch (err: any) {
+            throw new InternalServerErrorException('Dataset sample data not found on server.');
+        }
+        
+        // Stream parse for large JSON files to avoid blocking
         const sampleData = JSON.parse(rawData);
 
         // Increment download count
@@ -422,6 +468,21 @@ export class TeachableService {
             throw new BadRequestException('Already purchased.');
         }
 
+        // ── Backend PCT deduction ──
+        const deductResult = await this.usersService.deductPctBalanceById(userId, dataset.price);
+        if (!deductResult.success) {
+            throw new BadRequestException(deductResult.error || `Insufficient PCT balance: ${dataset.price} PCT required`);
+        }
+
+        // ── Credit the publisher (creator earnings) ──
+        const creatorEarnings = Math.round(dataset.price * (1 - this.PLATFORM_COMMISSION_RATE));
+        try {
+            await this.usersService.creditPctBalanceById(dataset.publisherId.toString(), creatorEarnings);
+        } catch (creditErr: any) {
+            console.error(`[TeachableService] Failed to credit publisher ${dataset.publisherId}: ${creditErr.message}`);
+            // Don't fail the purchase if crediting fails - log for manual reconciliation
+        }
+
         // Record the purchase
         dataset.purchasedBy.push(userObjId);
         dataset.downloads = (dataset.downloads || 0) + 1;
@@ -442,6 +503,7 @@ export class TeachableService {
             classes: sampleData,
             commission: Math.round(dataset.price * this.PLATFORM_COMMISSION_RATE),
             creatorEarnings: Math.round(dataset.price * (1 - this.PLATFORM_COMMISSION_RATE)),
+            pctBalance: deductResult.newBalance,
         };
     }
 

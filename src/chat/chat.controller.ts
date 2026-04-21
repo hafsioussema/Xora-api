@@ -1,4 +1,4 @@
-﻿import { Controller, Post, Get, Delete, Patch, Body, Param, Query, HttpException, HttpStatus, UseGuards, Req } from '@nestjs/common';
+import { Controller, Post, Get, Delete, Patch, Body, Param, Query, HttpException, HttpStatus, UseGuards, Req, Logger } from '@nestjs/common';
 import { randomUUID } from 'crypto';
 import { ChatService } from './chat.service';
 import { ChatPersistenceService } from './chat-persistence.service';
@@ -53,6 +53,8 @@ class PinSessionDto {
 @UseGuards(JwtAuthGuard)
 @ApiBearerAuth('JWT')
 export class ChatController {
+  private readonly logger = new Logger(ChatController.name);
+
   constructor(
     private readonly chatService: ChatService,
     private readonly usersService: UsersService,
@@ -184,58 +186,95 @@ export class ChatController {
         }
 
         const deduction = await this.usersService.deductPcttBalanceById(userId, cost);
+        if (!deduction.success) {
+          throw new HttpException(
+            {
+              message: deduction.error || 'PCTT payment failed',
+              required: cost,
+              pcttBalance: deduction.newBalance,
+              walletAddress: user.walletAddress,
+            },
+            HttpStatus.PAYMENT_REQUIRED,
+          );
+        }
         const finalBalance = deduction.newBalance;
         const payload: any = {
           ...result,
-          pctCost: cost,
-          pctNewBalance: finalBalance,
+          pcttCost: cost,
+          pcttNewBalance: finalBalance,
         };
         const r = result as Record<string, unknown>;
         if (r.data && typeof r.data === 'object') {
-          payload.data = { ...(r.data as object), pctNewBalance: finalBalance, chatFeePct: cost };
+          payload.data = { ...(r.data as object), pcttNewBalance: finalBalance, chatFeePctt: cost };
         }
         await this.persistExchange(userId, confirmUserText, payload as Record<string, unknown>);
         return payload;
       }
 
       // Check live on-chain PCTT balance from Hedera testnet mirror node
+      this.logger.debug(`📊 Checking PCTT balance for user ${userId}`);
       const pcttBalance = await this.usersService.getPcttBalanceById(userId);
+      this.logger.debug(`💰 PCTT balance retrieved: ${pcttBalance} PCTT (wallet: ${user.walletAddress})`);
+
       if (pcttBalance < cost) {
+        this.logger.warn(`❌ Insufficient balance: ${pcttBalance} PCTT available, ${cost} PCTT required`);
         throw new HttpException(
           {
             message: 'Insufficient PCTT balance to chat with AI',
             required: cost,
             pcttBalance,
+            walletAddress: user.walletAddress,
           },
           HttpStatus.PAYMENT_REQUIRED,
         );
       }
 
-      const result = await this.chatService.processMessage(
-        dto.message!,
-        dto.history || [],
-        dto.contextCode,
-        userId,
-      );
+      this.logger.debug(`✅ Balance check passed: ${pcttBalance} PCTT >= ${cost} PCTT`);
 
-      if ((result as any).skipFlatChatFee) {
-        await this.persistExchange(userId, dto.message!, result as Record<string, unknown>);
-        return result;
+      const upfront = await this.usersService.deductPcttBalanceById(userId, cost);
+      if (!upfront.success) {
+        throw new HttpException(
+          {
+            message: upfront.error || 'PCTT payment failed',
+            required: cost,
+            pcttBalance: upfront.newBalance,
+            walletAddress: user.walletAddress,
+          },
+          HttpStatus.PAYMENT_REQUIRED,
+        );
       }
 
-      const deduction = await this.usersService.deductPcttBalanceById(userId, cost);
-      const finalBalance = deduction.newBalance;
-      const payload: any = {
-        ...result,
-        pctCost: cost,
-        pctNewBalance: finalBalance,
-      };
-      const r = result as Record<string, unknown>;
-      if (r.data && typeof r.data === 'object') {
-        payload.data = { ...(r.data as object), pctNewBalance: finalBalance, chatFeePct: cost };
+      try {
+        const result = await this.chatService.processMessage(
+          dto.message!,
+          dto.history || [],
+          dto.contextCode,
+          userId,
+        );
+
+        if ((result as any).skipFlatChatFee) {
+          await this.usersService.refundPcttBalanceById(userId, cost);
+          const finalBalance = await this.usersService.getPcttBalanceById(userId);
+          await this.persistExchange(userId, dto.message!, { ...result, pcttCost: 0, pcttNewBalance: finalBalance } as Record<string, unknown>);
+          return { ...result, pcttCost: 0, pcttNewBalance: finalBalance };
+        }
+
+        const finalBalance = await this.usersService.getPcttBalanceById(userId);
+        const payload: any = {
+          ...result,
+          pcttCost: cost,
+          pcttNewBalance: finalBalance,
+        };
+        const r = result as Record<string, unknown>;
+        if (r.data && typeof r.data === 'object') {
+          payload.data = { ...(r.data as object), pcttNewBalance: finalBalance, chatFeePctt: cost };
+        }
+        await this.persistExchange(userId, dto.message!, payload as Record<string, unknown>);
+        return payload;
+      } catch (err) {
+        await this.usersService.refundPcttBalanceById(userId, cost);
+        throw err;
       }
-      await this.persistExchange(userId, dto.message!, payload as Record<string, unknown>);
-      return payload;
     } catch (error) {
       if (error instanceof HttpException) throw error;
       throw new HttpException(
@@ -265,15 +304,25 @@ export class ChatController {
       }
 
       const deduction = await this.usersService.deductPcttBalanceById(userId, cost);
+      if (!deduction.success) {
+        throw new HttpException(
+          {
+            message: deduction.error || 'PCTT payment failed',
+            required: cost,
+            pcttBalance: deduction.newBalance,
+          },
+          HttpStatus.PAYMENT_REQUIRED,
+        );
+      }
       const finalBalance = deduction.newBalance;
       const payload: any = {
         ...result,
-        pctCost: cost,
-        pctNewBalance: finalBalance,
+        pcttCost: cost,
+        pcttNewBalance: finalBalance,
       };
       const r = result as Record<string, unknown>;
       if (r.data && typeof r.data === 'object') {
-        payload.data = { ...(r.data as object), pctNewBalance: finalBalance, chatFeePct: cost };
+        payload.data = { ...(r.data as object), pcttNewBalance: finalBalance, chatFeePctt: cost };
       }
       await this.persistSessionExchange(dto.sessionId!, userId, confirmUserText, payload as Record<string, unknown>);
       return payload;
@@ -292,31 +341,49 @@ export class ChatController {
       );
     }
 
-    const result = await this.chatService.processMessage(
-      dto.message!,
-      dto.history || session.messages.map(m => ({ role: m.role, content: m.content })),
-      dto.contextCode,
-      userId,
-    );
-
-    if ((result as any).skipFlatChatFee) {
-      await this.persistSessionExchange(dto.sessionId!, userId, dto.message!, result as Record<string, unknown>);
-      return result;
+    const upfront = await this.usersService.deductPcttBalanceById(userId, cost);
+    if (!upfront.success) {
+      throw new HttpException(
+        {
+          message: upfront.error || 'PCTT payment failed',
+          required: cost,
+          pcttBalance: upfront.newBalance,
+        },
+        HttpStatus.PAYMENT_REQUIRED,
+      );
     }
 
-    const deduction = await this.usersService.deductPcttBalanceById(userId, cost);
-    const finalBalance = deduction.newBalance;
-    const payload: any = {
-      ...result,
-      pctCost: cost,
-      pctNewBalance: finalBalance,
-    };
-    const r = result as Record<string, unknown>;
-    if (r.data && typeof r.data === 'object') {
-      payload.data = { ...(r.data as object), pctNewBalance: finalBalance, chatFeePct: cost };
+    try {
+      const result = await this.chatService.processMessage(
+        dto.message!,
+        dto.history || session.messages.map(m => ({ role: m.role, content: m.content })),
+        dto.contextCode,
+        userId,
+      );
+
+      if ((result as any).skipFlatChatFee) {
+        await this.usersService.refundPcttBalanceById(userId, cost);
+        const finalBalance = await this.usersService.getPcttBalanceById(userId);
+        await this.persistSessionExchange(dto.sessionId!, userId, dto.message!, { ...result, pcttCost: 0, pcttNewBalance: finalBalance } as Record<string, unknown>);
+        return { ...result, pcttCost: 0, pcttNewBalance: finalBalance };
+      }
+
+      const finalBalance = await this.usersService.getPcttBalanceById(userId);
+      const payload: any = {
+        ...result,
+        pcttCost: cost,
+        pcttNewBalance: finalBalance,
+      };
+      const r = result as Record<string, unknown>;
+      if (r.data && typeof r.data === 'object') {
+        payload.data = { ...(r.data as object), pcttNewBalance: finalBalance, chatFeePctt: cost };
+      }
+      await this.persistSessionExchange(dto.sessionId!, userId, dto.message!, payload as Record<string, unknown>);
+      return payload;
+    } catch (err) {
+      await this.usersService.refundPcttBalanceById(userId, cost);
+      throw err;
     }
-    await this.persistSessionExchange(dto.sessionId!, userId, dto.message!, payload as Record<string, unknown>);
-    return payload;
   }
 
   private lastUserContentFromHistory(history: unknown[] | undefined): string {

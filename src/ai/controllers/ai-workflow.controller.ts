@@ -183,8 +183,8 @@ export class AIWorkflowController {
                 throw new HttpException(
                     {
                         statusCode: HttpStatus.PAYMENT_REQUIRED,
-                        message: 'Insufficient PCT balance',
-                        detail: `At least ${estimate.minimumPct} PCT required. Current balance: ${affordability.balance} PCT.`,
+                        message: 'Insufficient PCTT balance',
+                        detail: `At least ${estimate.minimumPct} PCTT required. Current balance: ${affordability.balance} PCTT.`,
                         billing: {
                             feature: estimate.feature,
                             complexity: estimate.complexity,
@@ -309,8 +309,8 @@ export class AIWorkflowController {
                 throw new HttpException(
                     {
                         statusCode: HttpStatus.PAYMENT_REQUIRED,
-                        message: 'Insufficient PCT balance',
-                        detail: `At least ${estimate.minimumPct} PCT required. Current balance: ${affordability.balance} PCT.`,
+                        message: 'Insufficient PCTT balance',
+                        detail: `At least ${estimate.minimumPct} PCTT required. Current balance: ${affordability.balance} PCTT.`,
                     },
                     HttpStatus.PAYMENT_REQUIRED,
                 );
@@ -437,8 +437,8 @@ export class AIWorkflowController {
                 throw new HttpException(
                     {
                         statusCode: HttpStatus.PAYMENT_REQUIRED,
-                        message: 'Insufficient PCT balance',
-                        detail: `At least ${estimate.minimumPct} PCT required. Current balance: ${affordability.balance} PCT.`,
+                        message: 'Insufficient PCTT balance',
+                        detail: `At least ${estimate.minimumPct} PCTT required. Current balance: ${affordability.balance} PCTT.`,
                     },
                     HttpStatus.PAYMENT_REQUIRED,
                 );

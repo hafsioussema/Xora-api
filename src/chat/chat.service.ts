@@ -1,4 +1,4 @@
-﻿import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { SecurityAuditService } from '../security-audit/security-audit.service';
 import { IntegrationService } from '../integration/integration.service';
@@ -17,7 +17,7 @@ import {
 } from './chat-pending-confirmation.service';
 import { computeAuditToolPct, computeGenerationToolPctEstimate } from './chat-cost.utils';
 
-const CHAT_FLAT_FEE_PCT = 2;
+const CHAT_FLAT_FEE_PCTT = 2;
 const BUY_PCT_PATH = '/smart-contract';
 
 function wantsMigrationIntent(message: string): boolean {
@@ -451,13 +451,13 @@ Tone: concise, technical, cyberpunk/hacker but helpful.
     toolPct: number,
     breakdownLabels?: string[],
   ) {
-    const chatFee = CHAT_FLAT_FEE_PCT;
+    const chatFee = CHAT_FLAT_FEE_PCTT;
     const total = toolPct + chatFee;
     if (!userId) {
       return {
         type: 'text',
         content:
-          'Sign in to run generation, audit, or migration from chat (paid in PCT).',
+          'Sign in to run generation, audit, or migration from chat (paid in PCTT).',
         skipFlatChatFee: true,
       };
     }
@@ -466,12 +466,12 @@ Tone: concise, technical, cyberpunk/hacker but helpful.
       return {
         type: 'text',
         content:
-          `**Insufficient PCT balance**\n\n` +
-          `- ${toolLabel}: **${toolPct} PCT**\n` +
-          `- Chat session: **${chatFee} PCT**\n` +
-          `- **Total required: ${total} PCT**\n` +
-          `- Your balance: **${balance} PCT**\n\n` +
-          `Buy PCT from **[Smart Contract](${BUY_PCT_PATH})** (buy coins), then try again.`,
+          `**Insufficient PCTT balance**\n\n` +
+          `- ${toolLabel}: **${toolPct} PCTT**\n` +
+          `- Chat session: **${chatFee} PCTT**\n` +
+          `- **Total required: ${total} PCTT**\n` +
+          `- Your balance: **${balance} PCTT**\n\n` +
+          `Buy PCTT from **[Smart Contract](${BUY_PCT_PATH})** (buy coins), then try again.`,
         skipFlatChatFee: true,
         insufficientBalance: true,
         requiredPct: total,
@@ -498,9 +498,9 @@ Tone: concise, technical, cyberpunk/hacker but helpful.
       tool: payload.tool,
       content:
         `**Omni-Chain quote — confirmation required**\n\n` +
-        `- ${toolLabel}: **${toolPct} PCT**\n` +
-        `- Chat session: **${chatFee} PCT**\n` +
-        `- **Total: ${total} PCT** (current balance **${balance} PCT** → **${balance - total} PCT** after execution)\n` +
+        `- ${toolLabel}: **${toolPct} PCTT**\n` +
+        `- Chat session: **${chatFee} PCTT**\n` +
+        `- **Total: ${total} PCTT** (current balance **${balance} PCTT** → **${balance - total} PCTT** after execution)\n` +
         extra +
         `\n\nClick **Confirm** below or send **yes** / **confirm**.`,
       costs: { chat: chatFee, tool: toolPct, total, balance },
@@ -525,8 +525,8 @@ Tone: concise, technical, cyberpunk/hacker but helpful.
       return {
         type: 'text',
         content:
-          `**Insufficient PCT balance**\n\n**${costs.total} PCT** required (you have **${balance} PCT**). ` +
-          `Buy PCT from **[Smart Contract](${BUY_PCT_PATH})**.`,
+          `**Insufficient PCTT balance**\n\n**${costs.total} PCTT** required (you have **${balance} PCTT**). ` +
+          `Buy PCTT from **[Smart Contract](${BUY_PCT_PATH})**.`,
         skipFlatChatFee: true,
         insufficientBalance: true,
         requiredPct: costs.total,
@@ -548,23 +548,33 @@ Tone: concise, technical, cyberpunk/hacker but helpful.
   }
 
   private async runPaidGenerate(prompt: string, userId: string, toolPct: number) {
+    if (userId && toolPct > 0) {
+      const deduct = await this.usersService.deductPcttBalanceById(userId, toolPct);
+      if (!deduct.success) {
+        return {
+          type: 'text',
+          content:
+            `**Payment failed**\n\n${deduct.error || 'Could not charge PCTT.'} ` +
+            `Buy or approve PCTT from **[Smart Contract](${BUY_PCT_PATH})**, then try again.`,
+          skipFlatChatFee: true,
+        };
+      }
+    }
+
     const actionResult = await this.integrationService.analyzeAndGenerate(prompt, 2, userId);
     if (!actionResult?.success || !actionResult?.codeGeneration?.code) {
+      if (userId && toolPct > 0) {
+        await this.usersService.refundPcttBalanceById(userId, toolPct);
+      }
       return {
         type: 'text',
         content:
           actionResult?.message ||
-          'Generation failed. No PCT was charged. Retry or clarify your prompt.',
+          'Generation failed. Your PCTT tool fee was refunded. Retry or clarify your prompt.',
         skipFlatChatFee: true,
       };
     }
-    let pctNewBalance: number | undefined;
-    if (userId && toolPct > 0) {
-      const deduct = await this.usersService.deductPcttBalanceById(userId, toolPct);
-      if (deduct.success) {
-        pctNewBalance = deduct.newBalance;
-      }
-    }
+    const pcttNewBalance = await this.usersService.getPcttBalanceById(userId);
     const codeGen = actionResult?.codeGeneration;
     const wrappedData = {
       ...actionResult,
@@ -580,34 +590,49 @@ Tone: concise, technical, cyberpunk/hacker but helpful.
             }
           : null,
       pctToolCost: toolPct,
-      pctNewBalance,
+      pcttNewBalance,
     };
     return {
       type: 'tool_call',
       tool: 'generateContract',
-      content: `Contract generated (charged **${toolPct} PCT** tool + **${CHAT_FLAT_FEE_PCT} PCT** chat session).`,
+      content: `Contract generated (charged **${toolPct} PCTT** tool + **${CHAT_FLAT_FEE_PCTT} PCTT** chat session).`,
       data: wrappedData,
     };
   }
 
   private async runPaidAudit(code: string, name: string, userId: string, toolPct: number) {
-    const actionResult = await this.securityAuditService.auditContract(code, name);
+    if (userId && toolPct > 0) {
+      const deduct = await this.usersService.deductPcttBalanceById(userId, toolPct);
+      if (!deduct.success) {
+        return {
+          type: 'text',
+          content:
+            `**Payment failed**\n\n${deduct.error || 'Could not charge PCTT.'} ` +
+            `Buy or approve PCTT from **[Smart Contract](${BUY_PCT_PATH})**, then try again.`,
+          skipFlatChatFee: true,
+        };
+      }
+    }
+
+    let actionResult: unknown;
+    try {
+      actionResult = await this.securityAuditService.auditContract(code, name);
+    } catch (e: any) {
+      if (userId && toolPct > 0) {
+        await this.usersService.refundPcttBalanceById(userId, toolPct);
+      }
+      throw e;
+    }
     const ar = actionResult as unknown as Record<string, unknown>;
     ar.originalCode = code;
     ar.contractName = name;
-    let pctNewBalance: number | undefined;
-    if (userId && toolPct > 0) {
-      const deduct = await this.usersService.deductPcttBalanceById(userId, toolPct);
-      if (deduct.success) {
-        pctNewBalance = deduct.newBalance;
-      }
-    }
+    const pcttNewBalance = await this.usersService.getPcttBalanceById(userId);
     (actionResult as any).pctToolCost = toolPct;
-    (actionResult as any).pctNewBalance = pctNewBalance;
+    (actionResult as any).pcttNewBalance = pcttNewBalance;
     return {
       type: 'tool_call',
       tool: 'auditContract',
-      content: `Audit complete (charged **${toolPct} PCT** tool + **${CHAT_FLAT_FEE_PCT} PCT** chat session).`,
+      content: `Audit complete (charged **${toolPct} PCTT** tool + **${CHAT_FLAT_FEE_PCTT} PCTT** chat session).`,
       data: actionResult,
     };
   }
@@ -617,6 +642,19 @@ Tone: concise, technical, cyberpunk/hacker but helpful.
     userId: string,
     toolPct: number,
   ) {
+    if (userId && toolPct > 0) {
+      const deduct = await this.usersService.deductPcttBalanceById(userId, toolPct);
+      if (!deduct.success) {
+        return {
+          type: 'text',
+          content:
+            `**Payment failed**\n\n${deduct.error || 'Could not charge PCTT.'} ` +
+            `Buy or approve PCTT from **[Smart Contract](${BUY_PCT_PATH})**, then try again.`,
+          skipFlatChatFee: true,
+        };
+      }
+    }
+
     try {
       const migResult = await this.chainMigrationService.migrateContract({
         sourceCode: payload.sourceCode,
@@ -627,35 +665,31 @@ Tone: concise, technical, cyberpunk/hacker but helpful.
         includeTests: false,
         customInstructions: payload.customInstructions,
       });
-      let pctNewBalance: number | undefined;
-      if (userId && toolPct > 0) {
-        const deduct = await this.usersService.deductPcttBalanceById(userId, toolPct);
-        if (deduct.success) {
-          pctNewBalance = deduct.newBalance;
-        }
-      }
+      const pcttNewBalance = await this.usersService.getPcttBalanceById(userId);
       const detected = this.chainDetector.detectChain(payload.sourceCode);
       const sourceForCost = payload.explicitSource || detected.detectedChain;
       return {
         type: 'tool_call',
         tool: 'migrateContract',
-        content: `Migration **${sourceForCost}** → **${payload.targetChain}** complete (~${migResult.stats?.confidenceScore}% confidence). Charged **${toolPct} PCT** + **${CHAT_FLAT_FEE_PCT} PCT** chat session.`,
+        content: `Migration **${sourceForCost}** → **${payload.targetChain}** complete (~${migResult.stats?.confidenceScore}% confidence). Charged **${toolPct} PCTT** + **${CHAT_FLAT_FEE_PCTT} PCTT** chat session.`,
         data: {
           ...migResult,
-          pctCost: toolPct,
-          pctNewBalance,
+          pcttCost: toolPct,
+          pcttNewBalance,
           resolvedSourceChain: sourceForCost,
           targetChainId: payload.targetChain,
         },
       };
     } catch (err: any) {
       this.logger.error(`migrateContract confirmed run failed: ${err?.message}`);
+      if (userId && toolPct > 0) {
+        await this.usersService.refundPcttBalanceById(userId, toolPct);
+      }
       return {
         type: 'text',
-        content: `Migration failed: ${err?.message || 'unknown error'}. No PCT was charged for migration.`,
+        content: `Migration failed: ${err?.message || 'unknown error'}. Your PCTT tool fee was refunded.`,
         skipFlatChatFee: true,
       };
     }
-
   }
 }

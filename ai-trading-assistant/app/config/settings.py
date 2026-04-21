@@ -88,17 +88,17 @@ class Settings(BaseSettings):
         default="",
         description="Anthropic API key for optional LLM explanations",
     )
-    ollama_base_url: str = Field(
-        default="http://localhost:11434",
-        description="Ollama API base URL (local or remote)",
+    gemini_api_key: str = Field(
+        default="",
+        description="Google Gemini API key",
     )
-    ollama_model: str = Field(
-        default="qwen2.5:3b",
-        description="Ollama model to use (e.g., qwen2.5:3b, llama3.2:latest, mistral, gemma2)",
+    gemini_model: str = Field(
+        default="gemini-2.0-flash",
+        description="Gemini model to use (e.g., gemini-2.0-flash, gemini-1.5-pro)",
     )
-    ollama_enabled: bool = Field(
+    gemini_enabled: bool = Field(
         default=True,
-        description="Enable Ollama for chat agent (fallback to local if disabled/fails)",
+        description="Enable Gemini for chat agent (fallback to local if disabled/fails)",
     )
     embedding_model_name: str = Field(
         default="all-MiniLM-L6-v2",

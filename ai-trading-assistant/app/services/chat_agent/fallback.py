@@ -35,7 +35,7 @@ class ChatAgentFallbackMixin:
             "response": response_text,
             "tool": tool_name,
             "tool_output": tool_output,
-            "thought": "Local Fallback (Ollama offline)",
+            "thought": "Local Fallback (Gemini unavailable)",
             "engine": "fallback",
             "confidence": 0.45,
             "sources": ["fallback_parser"],
@@ -113,7 +113,7 @@ class ChatAgentFallbackMixin:
                 "• \"Risk for ETH 1d\"\n"
                 "• \"Explain HBAR trend\"\n"
                 "• \"Show portfolio allocation\"\n\n"
-                " Tip: start `ollama serve` for richer conversational answers."
+                " Tip: set GEMINI_API_KEY for richer conversational answers."
             )
         
         if output and output.get("error"):

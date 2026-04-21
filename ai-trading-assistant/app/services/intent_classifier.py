@@ -9,6 +9,8 @@ import httpx
 
 logger = logging.getLogger(__name__)
 
+GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta"
+
 
 class UserIntent(str, Enum):
     SMALL_TALK = "small_talk"
@@ -21,9 +23,9 @@ class UserIntent(str, Enum):
 
 
 class IntentClassifierService:
-    def __init__(self, ollama_url: str, ollama_model: str, enabled: bool = True, use_llm_classify: bool = False):
-        self.ollama_url = ollama_url
-        self.ollama_model = ollama_model
+    def __init__(self, gemini_api_key: str, gemini_model: str, enabled: bool = True, use_llm_classify: bool = False):
+        self.gemini_api_key = gemini_api_key
+        self.gemini_model = gemini_model
         self.enabled = enabled
         self.use_llm_classify = use_llm_classify
 
@@ -43,7 +45,7 @@ Output JSON only:
         context = "\n".join(context_lines)
 
         try:
-            response = await self._call_ollama(system, context)
+            response = await self._call_gemini(system, context)
             data = json.loads((response or "").strip())
             intent_raw = str(data.get("intent", UserIntent.SMALL_TALK.value))
             intent = UserIntent(intent_raw) if intent_raw in {i.value for i in UserIntent} else UserIntent.SMALL_TALK
@@ -53,17 +55,32 @@ Output JSON only:
             logger.warning("Intent classifier fallback (%s)", exc)
             return self._fallback_classify(message)
 
-    async def _call_ollama(self, system: str, context: str) -> str:
+    async def _call_gemini(self, system: str, context: str) -> str:
+        url = f"{GEMINI_API_BASE}/models/{self.gemini_model}:generateContent?key={self.gemini_api_key}"
         payload = {
-            "model": self.ollama_model,
-            "prompt": f"{system}\n\n{context}",
-            "stream": False,
-            "options": {"temperature": 0.0, "num_predict": 200},
+            "system_instruction": {
+                "parts": [{"text": system}]
+            },
+            "contents": [
+                {
+                    "role": "user",
+                    "parts": [{"text": context}],
+                }
+            ],
+            "generationConfig": {
+                "temperature": 0.0,
+                "maxOutputTokens": 200,
+            },
         }
         async with httpx.AsyncClient(timeout=15.0) as client:
-            resp = await client.post(f"{self.ollama_url}/api/generate", json=payload)
+            resp = await client.post(url, json=payload)
             resp.raise_for_status()
-            return resp.json().get("response", "")
+            body = resp.json()
+            candidates = body.get("candidates", [])
+            if not candidates:
+                return ""
+            parts = candidates[0].get("content", {}).get("parts", [])
+            return "".join(p.get("text", "") for p in parts)
 
     def _fallback_classify(self, message: str) -> Tuple[UserIntent, Dict[str, Any]]:
         msg = (message or "").lower()

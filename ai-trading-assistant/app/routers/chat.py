@@ -127,7 +127,7 @@ async def chat_stream(
     auth_user_id: str = Depends(get_authenticated_user_id),
 ):
     """
-    Stream response tokens/events as NDJSON using Ollama streaming.
+    Stream response tokens/events as NDJSON using Gemini streaming.
     Events: typing, token, tool_result, sources, source_details, suggestions, done, error
     """
     logger.info("chat_stream_request_started")

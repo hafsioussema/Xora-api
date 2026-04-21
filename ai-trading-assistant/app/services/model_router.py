@@ -6,12 +6,11 @@ from app.services.intent_classifier import UserIntent
 
 
 class ModelRouter:
-    """Route to the configured Ollama model.
+    """Route to the configured Gemini model.
 
-    Uses `settings.ollama_model` as the single source of truth.
-    Previously this had hardcoded model names which could fail if not pulled.
+    Uses `settings.gemini_model` as the single source of truth.
     """
 
     async def route(self, intent: UserIntent, user_preferences: UserPreferences) -> str:
-        # Always use the configured model — avoids "model not found" errors.
-        return settings.ollama_model
+        # Always use the configured model.
+        return settings.gemini_model

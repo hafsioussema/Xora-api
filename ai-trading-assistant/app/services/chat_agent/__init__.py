@@ -24,7 +24,7 @@ from app.repositories.risk_signals_repo import RiskSignalsRepository
 from app.repositories.user_memory_repo import UserMemoryRepository
 from app.models.user_memory import SessionSummary, UserPreferences
 from app.core.state import pause_scheduler, resume_scheduler
-from app.services.ollama_handler import OllamaHandler
+from app.services.gemini_handler import GeminiHandler
 from app.services.semantic_cache import SemanticCache
 from app.services.deterministic_responder import DeterministicResponder
 from app.utils.performance_monitor import PerformanceMonitor
@@ -51,9 +51,9 @@ class ChatAgentService(
     ChatAgentStateManagerMixin,
 ):
     """
-    Chat Agent Service — Hybrid Architecture with Ollama.
-    1. Attempts to use local Ollama LLM for "smart" responses (no API keys needed!).
-    2. If Ollama is offline or fails, falls back to local keyword parsing.
+    Chat Agent Service — Hybrid Architecture with Gemini.
+    1. Attempts to use Google Gemini API for "smart" responses.
+    2. If Gemini is unavailable or fails, falls back to local keyword parsing.
     3. This ensures 100% uptime for the user while offering LLM capabilities when available.
     """
     def __init__(self, db: AsyncIOMotorDatabase):
@@ -66,15 +66,15 @@ class ChatAgentService(
         self.explanation_orch = ExplanationOrchestrator(db)
         self.market_repo = MarketDataRepository(db)
         self.risk_repo = RiskSignalsRepository(db)
-        self.ollama_url = settings.ollama_base_url
-        self.ollama_model = settings.ollama_model
-        self.ollama_enabled = settings.ollama_enabled
+        self.gemini_api_key = settings.gemini_api_key
+        self.gemini_model = settings.gemini_model
+        self.gemini_enabled = settings.gemini_enabled
         self.embedding_service = EmbeddingService()
         self.user_memory = UserMemoryRepository(db)
         self.intent_classifier = IntentClassifierService(
-            self.ollama_url,
-            self.ollama_model,
-            enabled=self.ollama_enabled,
+            self.gemini_api_key,
+            self.gemini_model,
+            enabled=self.gemini_enabled,
         )
         self.function_calling = FunctionCallingService()
         self.safety_checker = ResponseSafetyChecker()
@@ -84,7 +84,7 @@ class ChatAgentService(
         self.hybrid_rag_service = None
         self.context_assembler = ContextAssembler()
         
-        self.ollama_handler = OllamaHandler(self.ollama_url, self.ollama_model)
+        self.gemini_handler = GeminiHandler(self.gemini_api_key, self.gemini_model)
         self.semantic_cache = SemanticCache(self.embedding_service)
         self.deterministic = DeterministicResponder()
         
@@ -96,7 +96,7 @@ class ChatAgentService(
 
     async def close(self) -> None:
         try:
-            await self.ollama_handler.close()
+            await self.gemini_handler.close()
         except Exception as _exc:
             logger.debug("Silenced exception", exc_info=True)
 
@@ -263,7 +263,7 @@ class ChatAgentService(
             extra={
                 "user_id": user_id,
                 "session_id": session_id,
-                "ollama_enabled": self.ollama_enabled,
+                "gemini_enabled": self.gemini_enabled,
                 "message_length": len(message or ""),
             },
         )
@@ -297,14 +297,14 @@ class ChatAgentService(
             )
             return result
 
-        # 1. Try Ollama (Primary)
-        if self.ollama_enabled:
+        # 1. Try Gemini (Primary)
+        if self.gemini_enabled:
             try:
                 logger.debug(
-                    "ollama_processing_start",
+                    "gemini_processing_start",
                     extra={"user_id": user_id, "session_id": session_id},
                 )
-                result = await self._process_with_ollama(
+                result = await self._process_with_gemini(
                     message,
                     history,
                     user_id,
@@ -315,14 +315,14 @@ class ChatAgentService(
                     response_policy=response_policy,
                 )
             except Exception as e:
-                if not getattr(self.ollama_handler, "is_connectivity_error", lambda x: False)(e):
+                if not getattr(self.gemini_handler, "is_connectivity_error", lambda x: False)(e):
                     logger.error(
-                        "ollama_processing_non_connectivity_error",
+                        "gemini_processing_non_connectivity_error",
                         extra={"user_id": user_id, "session_id": session_id, "error": str(e)},
                         exc_info=True,
                     )
                     if user_profile.use_strict_mode:
-                        raise RuntimeError(f"Ollama failed in strict mode: {e}") from e
+                        raise RuntimeError(f"Gemini failed in strict mode: {e}") from e
                     notice = (
                         " AI processing error. "
                         "Using local fallback responses."
@@ -355,10 +355,10 @@ class ChatAgentService(
                     result["policy"] = response_policy
                     return result
                 if user_profile.use_strict_mode:
-                    raise RuntimeError(f"Ollama failed in strict mode: {e}") from e
-                logger.warning("Ollama failed/offline (%s). Falling back to local.", e)
+                    raise RuntimeError(f"Gemini failed in strict mode: {e}") from e
+                logger.warning("Gemini failed/unavailable (%s). Falling back to local.", e)
                 logger.debug(
-                    "ollama_processing_exception",
+                    "gemini_processing_exception",
                     extra={
                         "user_id": user_id,
                         "session_id": session_id,
@@ -366,22 +366,22 @@ class ChatAgentService(
                     },
                 )
                 notice = (
-                    f" Ollama offline at {self.ollama_url}. "
+                    " Gemini API unavailable. "
                     "Using local fallback responses."
                 )
                 result = await self._process_locally(message, user_id, notice, intent=intent)
         else:
             if user_profile.use_strict_mode:
                 raise RuntimeError(
-                    f"Ollama disabled while strict mode is enabled for user={user_id}. "
-                    "Enable Ollama or disable strict mode."
+                    f"Gemini disabled while strict mode is enabled for user={user_id}. "
+                    "Enable Gemini or disable strict mode."
                 )
             logger.debug(
                 "local_fallback_selected",
                 extra={"user_id": user_id, "session_id": session_id},
             )
             notice = (
-                f" Ollama offline at {self.ollama_url}. "
+                " Gemini API disabled. "
                 "Using local fallback responses."
             )
             result = await self._process_locally(message, user_id, notice, intent=intent)
@@ -583,7 +583,7 @@ class ChatAgentService(
         tool_args = {}
         tool_output = None
 
-        if self.ollama_enabled:
+        if self.gemini_enabled:
             cached = await self.semantic_cache.check(message, intent.value)
             if cached:
                 cached_resp = cached.get("response", "")
@@ -596,7 +596,7 @@ class ChatAgentService(
             stream_timer = PerformanceMonitor.start_timer()
             stream_error: str | None = None
             try:
-                async for token in self.ollama_handler.stream(system_prompt, context, model=selected_model):
+                async for token in self.gemini_handler.stream(system_prompt, context, model=selected_model):
                     full_response += token
                     if not first_line_checked:
                         if "\n" in full_response:
@@ -623,11 +623,11 @@ class ChatAgentService(
                         yield {"type": "token", "content": token}
             except Exception as exc:
                 stream_error = type(exc).__name__
-                yield {"type": "error", "message": f"Ollama error: {str(exc)[:200]}"}
+                yield {"type": "error", "message": f"Gemini error: {str(exc)[:200]}"}
                 return
             finally:
                 PerformanceMonitor.log_phase(
-                    "ollama_inference_stream",
+                    "gemini_inference_stream",
                     stream_timer,
                     result=full_response,
                     model=selected_model,
@@ -665,7 +665,7 @@ class ChatAgentService(
             self._auto_title_if_needed(user_id, session_id, message),
             self._save_message(user_id, session_id, {
                 "id": str(uuid4()), "role": "assistant", "content": full_response,
-                "tool": tool_name, "engine": "ollama", "sources": sources, "timestamp": now,
+                "tool": tool_name, "engine": "gemini", "sources": sources, "timestamp": now,
             }),
         )
         asyncio.create_task(self._maybe_create_summary(user_id, session_id))

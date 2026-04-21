@@ -45,3 +45,6 @@ pinecone>=5.4.2,<6.0.0
 
 # Chunking
 langchain-text-splitters>=0.0.1,<0.1.0
+
+# Gemini API
+google-genai>=1.0.0,<2.0.0

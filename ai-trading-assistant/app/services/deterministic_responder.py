@@ -5,7 +5,7 @@ Handles intents that don't need natural language generation:
 - Greetings → template response
 - Price/buy/sell/portfolio/risk → tool execution + formatted template
 
-This bypasses Ollama entirely for ~70% of queries, reducing response
+This bypasses the Gemini API entirely for ~70% of queries, reducing response
 time from 30-60s to <1s.
 """
 from __future__ import annotations

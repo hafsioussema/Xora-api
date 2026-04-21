@@ -46,3 +46,4 @@ ai-trading-assistant/tests/
 *.md
 !DEPLOY_VM_PROD_GUIDE.md
 START_LOCAL.sh
+.treasury-account.json

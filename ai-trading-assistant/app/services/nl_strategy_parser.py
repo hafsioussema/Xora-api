@@ -12,7 +12,7 @@ import structlog
 import re
 from typing import Any
 
-from app.services.ollama_service import ollama_service
+from app.services.gemini_service import gemini_service
 
 logger = structlog.get_logger(__name__)
 
@@ -101,7 +101,7 @@ class NLStrategyParserService:
             "Return JSON now."
         )
 
-        result = await ollama_service.call_with_progressive_timeout(
+        result = await gemini_service.call_with_progressive_timeout(
             system_prompt=system_prompt,
             user_message=user_prompt,
             use_cache=False,

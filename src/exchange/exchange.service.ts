@@ -308,8 +308,9 @@ export class ExchangeService {
 
     try {
       // Step 1: Verify PCTT transfer to treasury on Mirror Node
+      const rawPcttAmount = Math.round(order.amountPctt * Math.pow(10, this.pcttDecimals));
       const verified = await this.verifyWithRetry(
-        () => this.mirror.verifyTokenTransfer(pcttTxId, this.pcttTokenId, order.amountPctt, this.treasuryAccountId),
+        () => this.mirror.verifyTokenTransfer(pcttTxId, this.pcttTokenId, rawPcttAmount, this.treasuryAccountId),
         5,
         3000,
       );
@@ -371,11 +372,13 @@ export class ExchangeService {
     tokenId: string;
     isAssociated: boolean;
   }> {
-    const [pcttBalance, hbarBalance, isAssociated] = await Promise.all([
+    const [rawPcttBalance, hbarBalance, isAssociated] = await Promise.all([
       this.mirror.getTokenBalance(accountId, this.pcttTokenId),
       this.mirror.getHbarBalance(accountId),
       this.mirror.isTokenAssociated(accountId, this.pcttTokenId),
     ]);
+
+    const pcttBalance = rawPcttBalance / Math.pow(10, this.pcttDecimals);
 
     return {
       pcttBalance,
@@ -405,16 +408,17 @@ export class ExchangeService {
     const client = this.getHederaClient();
 
     try {
+      const rawAmount = Math.round(amount * Math.pow(10, this.pcttDecimals));
       const tx = new TransferTransaction()
         .addTokenTransfer(
           TokenId.fromString(this.pcttTokenId),
           AccountId.fromString(this.treasuryAccountId),
-          -amount,
+          -rawAmount,
         )
         .addTokenTransfer(
           TokenId.fromString(this.pcttTokenId),
           AccountId.fromString(toAccountId),
-          amount,
+          rawAmount,
         )
         .setMaxTransactionFee(new Hbar(5));
 

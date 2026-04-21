@@ -206,6 +206,10 @@ export class HederaMirrorService {
    * Output: "0.0.12345-1234567890-123456789"
    */
   private normalizeTxId(txId: string): string {
-    return txId.replace(/@/g, '-').replace(/\./g, '-');
+    const parts = txId.split('@');
+    if (parts.length === 2) {
+      return `${parts[0]}-${parts[1].replace('.', '-')}`;
+    }
+    return txId;
   }
 }

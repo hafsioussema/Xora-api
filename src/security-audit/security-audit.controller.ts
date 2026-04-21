@@ -60,19 +60,33 @@ export class SecurityAuditController {
     }
 
     this.logger.log(`🔒 Audit request — Cost: ${cost} PCTT, lines: ${lines}`);
-    const result = await this.securityAuditService.auditContract(
-      dto.code,
-      dto.contractName,
-      dto.forceRefresh ?? false,
-      dto.fixedVulnerabilities,
-    );
 
-    // Deduct on-chain via Hedera allowance pull
     const deduction = await this.usersService.deductPcttBalanceById(userId, cost);
-    result.pctCost = cost;
-    result.pctNewBalance = deduction.newBalance;
-    
-    return result;
+    if (!deduction.success) {
+      throw new HttpException(
+        {
+          message: deduction.error || 'PCTT payment failed',
+          required: cost,
+          pcttBalance: deduction.newBalance,
+        },
+        HttpStatus.PAYMENT_REQUIRED,
+      );
+    }
+
+    try {
+      const result = await this.securityAuditService.auditContract(
+        dto.code,
+        dto.contractName,
+        dto.forceRefresh ?? false,
+        dto.fixedVulnerabilities,
+      );
+      result.pcttCost = cost;
+      result.pcttNewBalance = await this.usersService.getPcttBalanceById(userId);
+      return result;
+    } catch (err) {
+      await this.usersService.refundPcttBalanceById(userId, cost);
+      throw err;
+    }
   }
 
   @Post('audit/:contractId')
@@ -103,21 +117,34 @@ export class SecurityAuditController {
       }, HttpStatus.PAYMENT_REQUIRED);
     }
 
-    const result = await this.securityAuditService.auditContract(
-      contract.solidityCode,
-      contract.contractName,
-    );
-
-    // Persist result on the contract document
-    await this.contractStorageService.saveAuditResult(contractId, result as any);
-    this.logger.log(`✅ Audit saved for ${contract.contractName} — Score: ${result.overallScore}/100`);
-
-    // Deduct on-chain via Hedera allowance pull
     const deduction = await this.usersService.deductPcttBalanceById(userId, cost);
-    result.pctCost = cost;
-    result.pctNewBalance = deduction.newBalance;
+    if (!deduction.success) {
+      throw new HttpException(
+        {
+          message: deduction.error || 'PCTT payment failed',
+          required: cost,
+          pcttBalance: deduction.newBalance,
+        },
+        HttpStatus.PAYMENT_REQUIRED,
+      );
+    }
 
-    return result;
+    try {
+      const result = await this.securityAuditService.auditContract(
+        contract.solidityCode,
+        contract.contractName,
+      );
+
+      await this.contractStorageService.saveAuditResult(contractId, result as any);
+      this.logger.log(`✅ Audit saved for ${contract.contractName} — Score: ${result.overallScore}/100`);
+
+      result.pcttCost = cost;
+      result.pcttNewBalance = await this.usersService.getPcttBalanceById(userId);
+      return result;
+    } catch (err) {
+      await this.usersService.refundPcttBalanceById(userId, cost);
+      throw err;
+    }
   }
 
   @Get('history')

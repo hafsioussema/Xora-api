@@ -226,7 +226,7 @@ export class ExchangeController {
   @ApiOperation({ summary: 'Check PCTT token allowance status' })
   async getAllowanceStatus(@Param('accountId') accountId: string) {
     const tokenId = this.exchangeService.getRate().tokenId;
-    const treasuryId = process.env.TREASURY_ACCOUNT_ID;
+    const treasuryId = process.env.PCT_TREASURY_ACCOUNT_ID;
     if (!treasuryId) {
       throw new HttpException('Treasury account not configured', HttpStatus.INTERNAL_SERVER_ERROR);
     }

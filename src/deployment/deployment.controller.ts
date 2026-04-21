@@ -207,7 +207,7 @@ export class DeploymentController {
 
   /**
    * GET /api/deployment/account-balance/:accountId/:network
-   * Get account HBAR & PCT balance (PROTECTED)
+  * Get account HBAR & PCTT balance (PROTECTED)
    */
   @Get('account-balance/:accountId/:network')
   @UseGuards(JwtAuthGuard)

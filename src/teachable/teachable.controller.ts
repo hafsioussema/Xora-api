@@ -174,6 +174,16 @@ export class TeachableController {
         return this.teachableService.useDataset(req.user.sub || req.user.userId, id);
     }
 
+    /** Compatibility alias: some proxies/redirects can convert POST to GET */
+    @UseGuards(JwtAuthGuard)
+    @Get('datasets/:id/use')
+    async useDatasetGet(
+        @Request() req: { user: { sub: string; userId: string } },
+        @Param('id') id: string,
+    ) {
+        return this.teachableService.useDataset(req.user.sub || req.user.userId, id);
+    }
+
     /** Confirm paid dataset purchase — auth required */
     @UseGuards(JwtAuthGuard)
     @Post('datasets/:id/confirm-purchase')

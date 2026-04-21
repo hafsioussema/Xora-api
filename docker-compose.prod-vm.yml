@@ -24,13 +24,13 @@ services:
   # Backend API exposed only on localhost (public access via external reverse proxy).
   promptchain-api:
     env_file: !reset
-      - .env.prod
+      - ${API_ENV_FILE:-.env.prod}
     ports: !override
       - "127.0.0.1:3001:3001"
     environment:
       - MONGODB_URI=${MONGODB_URI}
       - FRONTEND_URL=${FRONTEND_URL}
-      - N8N_URL=http://n8n:5678/api/v1
+      - N8N_URL=${N8N_URL:-http://n8n:5678/api/v1}
       - N8N_EMBED_URL=${N8N_EMBED_URL}
       - N8N_EDITOR_URL=${N8N_EMBED_URL}
       - NEXT_PUBLIC_N8N_URL=${N8N_EMBED_URL}
@@ -39,11 +39,3 @@ services:
   redis:
     ports: !override
       - "127.0.0.1:6379:6379"
-
-  ollama:
-    ports: !override
-      - "127.0.0.1:11434:11434"
-
-  ai-trading-assistant:
-    ports: !override
-      - "127.0.0.1:8001:8001"

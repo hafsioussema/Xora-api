@@ -403,4 +403,41 @@ export class UsersService {
 
     return { success: true, newBalance: user.pctBalance };
   }
+
+  /**
+   * Consommer un free trial Web Maker (atomic)
+   */
+  async consumeWebMakerTrialById(
+    userId: string,
+    trialLimit: number,
+  ): Promise<{ success: boolean; trialsUsed: number; trialsRemaining: number }> {
+    const user = await this.userModel.findOneAndUpdate(
+      {
+        _id: userId,
+        $or: [
+          { webMakerTrialUsed: { $lt: trialLimit } },
+          { webMakerTrialUsed: { $exists: false } },
+        ],
+      },
+      { $inc: { webMakerTrialUsed: 1 } },
+      { new: true },
+    );
+
+    if (user) {
+      const trialsUsed = user.webMakerTrialUsed ?? 0;
+      return {
+        success: true,
+        trialsUsed,
+        trialsRemaining: Math.max(0, trialLimit - trialsUsed),
+      };
+    }
+
+    const existing = await this.findById(userId);
+    const trialsUsed = existing?.webMakerTrialUsed ?? 0;
+    return {
+      success: false,
+      trialsUsed,
+      trialsRemaining: Math.max(0, trialLimit - trialsUsed),
+    };
+  }
 }

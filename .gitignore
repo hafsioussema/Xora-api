@@ -1,4 +1,6 @@
 .env
+.env.prod
+.env.ai.prod
 .env.local
 .backups/
 node_modules/
@@ -37,4 +39,6 @@ ai-trading-assistant/debug_output.txt
 ai-trading-assistant/test_binance_direct.py
 ai-trading-assistant/tests/
 *.md
+!DEPLOY_VM_PROD_GUIDE.md
+!OVH_DOMAIN_PURCHASE_GUIDE.md
 START_LOCAL.sh

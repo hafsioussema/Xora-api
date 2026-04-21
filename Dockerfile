@@ -48,6 +48,9 @@ COPY --from=deps /app/node_modules ./node_modules
 # Copy built output from builder stage
 COPY --from=builder /app/dist ./dist
 
+# Copy runtime n8n templates used by N8nService file loading
+COPY --from=builder /app/src/n8n_templates ./dist/n8n_templates
+
 # Copy nest-cli.json (needed for JSON asset resolution at runtime)
 COPY nest-cli.json ./
 

@@ -104,18 +104,31 @@ export class VisualEditorController {
       }, HttpStatus.PAYMENT_REQUIRED);
     }
 
-    const result = await this.visualEditorService.aiEdit({
-      instruction: dto.instruction,
-      code: dto.code,
-      selection: dto.selection,
-    });
-
-    // Deduct on-chain via Hedera allowance pull
     const deduction = await this.usersService.deductPcttBalanceById(userId, cost);
-    result.pctCost = cost;
-    result.pctNewBalance = deduction.newBalance;
+    if (!deduction.success) {
+      throw new HttpException(
+        {
+          message: deduction.error || 'PCTT payment failed',
+          required: cost,
+          pcttBalance: deduction.newBalance,
+        },
+        HttpStatus.PAYMENT_REQUIRED,
+      );
+    }
 
-    return result;
+    try {
+      const result = await this.visualEditorService.aiEdit({
+        instruction: dto.instruction,
+        code: dto.code,
+        selection: dto.selection,
+      });
+      result.pcttCost = cost;
+      result.pcttNewBalance = await this.usersService.getPcttBalanceById(userId);
+      return result;
+    } catch (err) {
+      await this.usersService.refundPcttBalanceById(userId, cost);
+      throw err;
+    }
   }
 
   /**
@@ -140,14 +153,27 @@ export class VisualEditorController {
       }, HttpStatus.PAYMENT_REQUIRED);
     }
 
-    const result = await this.visualEditorService.aiBatchFix(dto.code, dto.vulnerabilities);
-
-    // Deduct on-chain via Hedera allowance pull
     const deduction = await this.usersService.deductPcttBalanceById(userId, cost);
-    result.pctCost = cost;
-    result.pctNewBalance = deduction.newBalance;
+    if (!deduction.success) {
+      throw new HttpException(
+        {
+          message: deduction.error || 'PCTT payment failed',
+          required: cost,
+          pcttBalance: deduction.newBalance,
+        },
+        HttpStatus.PAYMENT_REQUIRED,
+      );
+    }
 
-    return result;
+    try {
+      const result = await this.visualEditorService.aiBatchFix(dto.code, dto.vulnerabilities);
+      result.pcttCost = cost;
+      result.pcttNewBalance = await this.usersService.getPcttBalanceById(userId);
+      return result;
+    } catch (err) {
+      await this.usersService.refundPcttBalanceById(userId, cost);
+      throw err;
+    }
   }
 
   /**

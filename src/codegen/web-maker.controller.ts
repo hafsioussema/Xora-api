@@ -146,15 +146,30 @@ export class WebMakerController {
       }, HttpStatus.PAYMENT_REQUIRED);
     }
 
-    const reactCode = await this.webMakerService.generateReactComponent(dto.prompt, dto.context);
-    // Deduct on-chain via Hedera allowance pull
     const deduction = await this.usersService.deductPcttBalanceById(userId, cost);
+    if (!deduction.success) {
+      throw new HttpException(
+        {
+          message: deduction.error || 'PCTT payment failed',
+          required: cost,
+          pcttBalance: deduction.newBalance,
+        },
+        HttpStatus.PAYMENT_REQUIRED,
+      );
+    }
 
-    return {
-      code: reactCode,
-      pcttCost: cost,
-      newBalance: deduction.newBalance,
-    };
+    try {
+      const reactCode = await this.webMakerService.generateReactComponent(dto.prompt, dto.context);
+      const newBalance = await this.usersService.getPcttBalanceById(userId);
+      return {
+        code: reactCode,
+        pcttCost: cost,
+        newBalance,
+      };
+    } catch (err) {
+      await this.usersService.refundPcttBalanceById(userId, cost);
+      throw err;
+    }
   }
 
   @Post('export-zip')

@@ -15,6 +15,7 @@ import { ProjectExporterService } from './services/project-exporter.service';
 import { GeminiService } from './services/gemini.service';
 import { GithubPublisherService } from './services/github-publisher.service';
 import { WebMakerGateway } from './web-maker.gateway';
+import { PctBillingService } from '../billing/pct-billing.service';
 
 @Module({
     imports: [ConfigModule, UsersModule, AuthModule],
@@ -30,6 +31,7 @@ import { WebMakerGateway } from './web-maker.gateway';
         GeminiService,
         GithubPublisherService,
         WebMakerGateway,
+        PctBillingService,
     ],
     exports: [AICodeGenerationOrchestratorService, HardhatCompilerService, GeminiService],
 })

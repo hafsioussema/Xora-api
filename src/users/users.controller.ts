@@ -14,7 +14,7 @@ import {
 import * as crypto from 'crypto';
 import { ApiOperation, ApiResponse, ApiTags, ApiBearerAuth, ApiBody } from '@nestjs/swagger';
 import { UsersService } from './users.service';
-import { InternalWalletProfileSyncDto, InternalBehaviorProfileSyncDto, UpdateUserDto } from './dto/user.dto';
+import { InternalWalletProfileSyncDto, InternalBehaviorProfileSyncDto, UpdateUserDto, LinkHederaWalletDto } from './dto/user.dto';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 
 /**
@@ -367,6 +367,42 @@ export class UsersController {
       throw new HttpException(
         (error as any)?.message || 'Erreur lors de la récupération des utilisateurs',
         HttpStatus.INTERNAL_SERVER_ERROR,
+      );
+    }
+  }
+
+  /**
+   * POST /users/link-hedera-wallet
+   * Link a Hedera (HashPack) accountId to the authenticated user.
+   *
+   * This is required for PCTT billing, since allowance pulls need a Hedera account id.
+   */
+  @Post('link-hedera-wallet')
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth('JWT')
+  @ApiOperation({
+    summary: 'Link Hedera accountId (HashPack) to user',
+    description: 'Stores the provided Hedera account id on the user record for PCTT billing.',
+  })
+  @ApiBody({ type: LinkHederaWalletDto })
+  async linkHederaWallet(@Req() req: any, @Body() body: LinkHederaWalletDto) {
+    try {
+      const userId = req.user.userId;
+      const accountId = String(body.accountId || '').trim();
+      if (!/^\d+\.\d+\.\d+$/.test(accountId)) {
+        throw new HttpException('Invalid Hedera account id format', HttpStatus.BAD_REQUEST);
+      }
+      await this.usersService.linkWalletToUser(userId, accountId);
+      const updated = await this.usersService.findById(userId);
+      return {
+        success: true,
+        walletAddress: updated?.walletAddress || null,
+      };
+    } catch (error) {
+      if (error instanceof HttpException) throw error;
+      throw new HttpException(
+        (error as any)?.message || 'Failed to link Hedera wallet',
+        HttpStatus.BAD_REQUEST,
       );
     }
   }

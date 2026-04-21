@@ -52,18 +52,17 @@ export class PctBillingService {
   }
 
   async settleCharge(userId: string, estimate: BillingEstimate): Promise<BillingSettlement | null> {
-    const balanceBefore = await this.usersService.getPcttBalanceById(userId);
-    const deduction = await this.usersService.deductPcttBalanceById(userId, estimate.estimatedPct);
+    const settled = await this.usersService.settlePcttAllowanceCharge(userId, estimate.estimatedPct);
 
-    if (!deduction.success) {
+    if (!settled.success) {
       return null;
     }
 
     return {
       chargeId: randomUUID(),
       chargedPct: estimate.estimatedPct,
-      balanceBefore,
-      balanceAfter: deduction.newBalance,
+      balanceBefore: settled.balanceBefore,
+      balanceAfter: settled.newBalance,
       feature: estimate.feature,
       complexity: estimate.complexity,
     };

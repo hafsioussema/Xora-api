@@ -14,6 +14,8 @@ import { CreateUserDto, UpdateUserDto } from './dto/user.dto';
 @Injectable()
 export class UsersService {
   private readonly logger = new Logger(UsersService.name);
+  /** Serialize PCTT allowance pulls / treasury refunds per billing key (userId or wallet). */
+  private readonly pcttBillingChains = new Map<string, Promise<unknown>>();
 
   constructor(@InjectModel(User.name) private userModel: Model<UserDocument>) { }
 
@@ -493,6 +495,53 @@ export class UsersService {
 
   // ─── PCTT On-Chain Balance Management (Hedera Mirror Node) ───
 
+  private getPcttDecimals(): number {
+    return parseInt(
+      process.env.PCTT_DECIMALS || process.env.HEDERA_TEST_TOKEN_DECIMALS || '2',
+      10,
+    );
+  }
+
+  private enqueuePcttBilling<T>(key: string, fn: () => Promise<T>): Promise<T> {
+    const prev = this.pcttBillingChains.get(key) ?? Promise.resolve();
+    const next = prev
+      .catch(() => undefined)
+      .then(() => fn()) as Promise<T>;
+    this.pcttBillingChains.set(key, next.catch(() => undefined));
+    return next;
+  }
+
+  private getPcttTreasuryCredentials(): { treasuryIdStr: string; treasuryKeyStr: string } {
+    return {
+      treasuryIdStr:
+        process.env.PCT_TREASURY_ACCOUNT_ID ||
+        process.env.TREASURY_ACCOUNT_ID ||
+        process.env.HEDERA_OPERATOR_ID ||
+        '',
+      treasuryKeyStr:
+        process.env.PCT_TREASURY_PRIVATE_KEY ||
+        process.env.TREASURY_PRIVATE_KEY ||
+        process.env.HEDERA_OPERATOR_KEY ||
+        '',
+    };
+  }
+
+  private parseHederaPrivateKey(key: string): any {
+    const { PrivateKey } = require('@hashgraph/sdk');
+    const trimmed = String(key || '').trim();
+    const raw = trimmed.startsWith('0x') ? trimmed.slice(2) : trimmed;
+    // Try raw key first (common in .env), then fallback to SDK's generic parser (DER, mnemonic, etc.)
+    try {
+      return PrivateKey.fromStringECDSA(raw);
+    } catch {
+      try {
+        return PrivateKey.fromStringED25519(raw);
+      } catch {
+        return PrivateKey.fromString(trimmed);
+      }
+    }
+  }
+
   /**
    * Obtenir le solde PCTT On-Chain d'un utilisateur par wallet address (accountId Hedera)
    */
@@ -506,79 +555,40 @@ export class UsersService {
       const url = `${mirrorBaseUrl}/api/v1/accounts/${walletAddress}/tokens?token.id=${tokenId}`;
       
       const res = await fetch(url);
-      if (!res.ok) return 0;
+      if (!res.ok) {
+        this.logger.error(`❌ Mirror node returned ${res.status}: ${res.statusText} for wallet ${walletAddress}`);
+        return 0;
+      }
       
       const data = await res.json();
       const tokenEntry = (data.tokens || []).find((t: any) => t.token_id === tokenId);
-      if (!tokenEntry) return 0;
+      if (!tokenEntry) {
+        this.logger.warn(`⚠️  Token ${tokenId} not found/associated for wallet ${walletAddress}. Tokens available: ${data.tokens?.map((t: any) => t.token_id).join(', ') || 'none'}`);
+        return 0;
+      }
       
-      const decimals = parseInt(process.env.PCTT_DECIMALS || '2', 10);
-      return Number(tokenEntry.balance) / Math.pow(10, decimals);
-    } catch (e) {
-      this.logger.error(`Error fetching on-chain balance for ${walletAddress}: ${e.message}`);
+      const decimals = this.getPcttDecimals();
+      const formattedBalance = Number(tokenEntry.balance) / Math.pow(10, decimals);
+      this.logger.debug(`✅ Retrieved PCTT balance for ${walletAddress}: ${tokenEntry.balance} (raw) = ${formattedBalance} (formatted)`);
+      return formattedBalance;
+    } catch (e: any) {
+      this.logger.error(`❌ Error fetching on-chain balance for ${walletAddress}: ${e.message}`);
       return 0;
     }
   }
 
   /**
-   * Déduire des PCTT tokens du solde d'un utilisateur (après génération de contrat)
-   * ✅ ATOMIC OPERATION: pulls from token allowance on-chain via Hedera SDK
+   * Déduire des PCTT tokens par wallet Hedera (délègue à deductPcttBalanceById).
    */
   async deductPcttBalance(
     walletAddress: string,
     amount: number,
   ): Promise<{ success: boolean; newBalance: number; error?: string }> {
-    if (amount <= 0) {
-      return { success: false, newBalance: 0, error: 'Deduct amount must be positive' };
+    const existing = await this.findByWalletAddress(walletAddress);
+    if (!existing) {
+      return { success: false, newBalance: 0, error: `No user found with wallet ${walletAddress}` };
     }
-
-    const { TransferTransaction, Client, AccountId, PrivateKey, TokenId, TransactionId } = require('@hashgraph/sdk');
-
-    try {
-      const existing = await this.findByWalletAddress(walletAddress);
-      if (!existing) {
-        return { success: false, newBalance: 0, error: `No user found with wallet ${walletAddress}` };
-      }
-
-      const network = (process.env.HEDERA_NETWORK || 'testnet').toLowerCase();
-      const client = network === 'mainnet' ? Client.forMainnet() : Client.forTestnet();
-      const treasuryIdStr = process.env.TREASURY_ACCOUNT_ID;
-      const treasuryKeyStr = process.env.TREASURY_PRIVATE_KEY;
-      const tokenIdStr = process.env.PCTT_TOKEN_ID;
-
-      if (!treasuryIdStr || !treasuryKeyStr || !tokenIdStr) {
-        return { success: false, newBalance: 0, error: 'Missing Hedera environment variables' };
-      }
-
-      const treasuryId = AccountId.fromString(treasuryIdStr);
-      const treasuryKey = PrivateKey.fromString(treasuryKeyStr);
-      const tokenId = TokenId.fromString(tokenIdStr);
-      const userAccountId = AccountId.fromString(walletAddress);
-
-      client.setOperator(treasuryId, treasuryKey);
-
-      const transaction = new TransferTransaction()
-        .addApprovedTokenTransfer(tokenId, userAccountId, -amount)
-        .addTokenTransfer(tokenId, treasuryId, amount)
-        .setTransactionId(TransactionId.generate(treasuryId))
-        .freezeWith(client);
-
-      const txResponse = await transaction.execute(client);
-      const receipt = await txResponse.getReceipt(client);
-
-      if (receipt.status.toString() === 'SUCCESS') {
-        this.logger.log(`✅ Successfully pulled ${amount} PCTT from ${walletAddress} via allowance.`);
-        return { success: true, newBalance: 0 };
-      } else {
-        return { success: false, newBalance: 0, error: `Hedera tx failed with status: ${receipt.status}` };
-      }
-    } catch (error: any) {
-      if (error.status?.toString() === 'SPENDER_DOES_NOT_HAVE_ALLOWANCE') {
-        return { success: false, newBalance: 0, error: `Insufficient allowance. Please approve PCTT spending.` };
-      }
-      this.logger.error(`❌ Allowance pull failed for wallet: ${error.message}`);
-      return { success: false, newBalance: 0, error: error.message };
-    }
+    return this.deductPcttBalanceById(existing._id.toString(), amount);
   }
 
   /**
@@ -591,64 +601,200 @@ export class UsersService {
   }
 
   /**
-   * Déduire des PCTT tokens par user ID (après génération de contrat)
-   * ✅ ATOMIC OPERATION: pulls from token allowance on-chain via Hedera SDK
+   * Pull `amount` PCTT (human units) from user via allowance; does not enqueue — use only inside billing queue or alone.
    */
-  async deductPcttBalanceById(
+  private async executePcttAllowancePullByUserId(
     userId: string,
     amount: number,
-  ): Promise<{ success: boolean; newBalance: number; error?: string }> {
-    if (amount <= 0) {
-      return { success: false, newBalance: 0, error: 'Deduct amount must be positive' };
+  ): Promise<{ success: boolean; error?: string }> {
+    const { TransferTransaction, Client, AccountId, PrivateKey, TokenId, TransactionId, Hbar } = require('@hashgraph/sdk');
+
+    const user = await this.findById(userId);
+    if (!user || !user.walletAddress) {
+      return { success: false, error: `No wallet found for user id ${userId}` };
     }
 
-    const { TransferTransaction, Client, AccountId, PrivateKey, TokenId, TransactionId } = require('@hashgraph/sdk');
+    const { treasuryIdStr, treasuryKeyStr } = this.getPcttTreasuryCredentials();
+    const tokenIdStr = process.env.PCTT_TOKEN_ID || process.env.HEDERA_TEST_TOKEN_ID || '';
+
+    if (!treasuryIdStr || !treasuryKeyStr || !tokenIdStr) {
+      return { success: false, error: 'Missing Hedera environment variables' };
+    }
+
+    const network = (process.env.HEDERA_NETWORK || 'testnet').toLowerCase();
+    const client = network === 'mainnet' ? Client.forMainnet() : Client.forTestnet();
 
     try {
-      const user = await this.findById(userId);
-      if (!user || !user.walletAddress) {
-        return { success: false, newBalance: 0, error: `No wallet found for user id ${userId}` };
-      }
-
-      const network = (process.env.HEDERA_NETWORK || 'testnet').toLowerCase();
-      const client = network === 'mainnet' ? Client.forMainnet() : Client.forTestnet();
-      const treasuryIdStr = process.env.TREASURY_ACCOUNT_ID;
-      const treasuryKeyStr = process.env.TREASURY_PRIVATE_KEY;
-      const tokenIdStr = process.env.PCTT_TOKEN_ID;
-
-      if (!treasuryIdStr || !treasuryKeyStr || !tokenIdStr) {
-        return { success: false, newBalance: 0, error: 'Missing Hedera environment variables' };
-      }
-
       const treasuryId = AccountId.fromString(treasuryIdStr);
-      const treasuryKey = PrivateKey.fromString(treasuryKeyStr);
+      const treasuryKey = this.parseHederaPrivateKey(treasuryKeyStr);
       const tokenId = TokenId.fromString(tokenIdStr);
       const userAccountId = AccountId.fromString(user.walletAddress);
 
       client.setOperator(treasuryId, treasuryKey);
 
+      const decimals = this.getPcttDecimals();
+      const rawAmount = Math.round(amount * Math.pow(10, decimals));
+
       const transaction = new TransferTransaction()
-        .addApprovedTokenTransfer(tokenId, userAccountId, -amount)
-        .addTokenTransfer(tokenId, treasuryId, amount)
+        .addApprovedTokenTransfer(tokenId, userAccountId, -rawAmount)
+        .addTokenTransfer(tokenId, treasuryId, rawAmount)
         .setTransactionId(TransactionId.generate(treasuryId))
+        .setMaxTransactionFee(new Hbar(5))
         .freezeWith(client);
 
       const txResponse = await transaction.execute(client);
       const receipt = await txResponse.getReceipt(client);
 
       if (receipt.status.toString() === 'SUCCESS') {
-        this.logger.log(`✅ Successfully pulled ${amount} PCTT from ${user.walletAddress} via allowance.`);
-        return { success: true, newBalance: 0 };
-      } else {
-        return { success: false, newBalance: 0, error: `Hedera tx failed with status: ${receipt.status}` };
+        this.logger.log(`✅ Successfully pulled ${amount} PCTT from ${user.walletAddress} via allowance (raw=${rawAmount}).`);
+        return { success: true };
       }
+      return { success: false, error: `Hedera tx failed with status: ${receipt.status}` };
     } catch (error: any) {
       if (error.status?.toString() === 'SPENDER_DOES_NOT_HAVE_ALLOWANCE') {
-        return { success: false, newBalance: 0, error: `Insufficient allowance. Please approve PCTT spending.` };
+        return { success: false, error: 'Insufficient allowance. Please approve PCTT spending.' };
       }
       this.logger.error(`❌ Allowance pull failed: ${error.message}`);
-      return { success: false, newBalance: 0, error: error.message };
+      return { success: false, error: error.message };
+    } finally {
+      try {
+        client.close();
+      } catch {
+        /* ignore */
+      }
     }
+  }
+
+  /**
+   * Treasury sends PCTT back to user (human units). Used to refund failed paid actions.
+   */
+  private async executeTreasurySendPcttToUser(
+    userId: string,
+    amount: number,
+  ): Promise<{ success: boolean; error?: string }> {
+    const { TransferTransaction, Client, AccountId, PrivateKey, TokenId, Hbar } = require('@hashgraph/sdk');
+
+    const user = await this.findById(userId);
+    if (!user || !user.walletAddress) {
+      return { success: false, error: `No wallet found for user id ${userId}` };
+    }
+
+    const { treasuryIdStr, treasuryKeyStr } = this.getPcttTreasuryCredentials();
+    const tokenIdStr = process.env.PCTT_TOKEN_ID || process.env.HEDERA_TEST_TOKEN_ID || '';
+
+    if (!treasuryIdStr || !treasuryKeyStr || !tokenIdStr) {
+      return { success: false, error: 'Missing Hedera environment variables' };
+    }
+
+    const network = (process.env.HEDERA_NETWORK || 'testnet').toLowerCase();
+    const client = network === 'mainnet' ? Client.forMainnet() : Client.forTestnet();
+
+    try {
+      const treasuryId = AccountId.fromString(treasuryIdStr);
+      const treasuryKey = this.parseHederaPrivateKey(treasuryKeyStr);
+      const tokenId = TokenId.fromString(tokenIdStr);
+      const userAccountId = AccountId.fromString(user.walletAddress);
+
+      client.setOperator(treasuryId, treasuryKey);
+
+      const decimals = this.getPcttDecimals();
+      const rawAmount = Math.round(amount * Math.pow(10, decimals));
+
+      const transaction = new TransferTransaction()
+        .addTokenTransfer(tokenId, treasuryId, -rawAmount)
+        .addTokenTransfer(tokenId, userAccountId, rawAmount)
+        .setMaxTransactionFee(new Hbar(5))
+        .freezeWith(client);
+
+      const txResponse = await transaction.execute(client);
+      const receipt = await txResponse.getReceipt(client);
+
+      if (receipt.status.toString() === 'SUCCESS') {
+        this.logger.log(`✅ Refunded ${amount} PCTT to ${user.walletAddress} (raw=${rawAmount}).`);
+        return { success: true };
+      }
+      return { success: false, error: `Hedera refund tx failed with status: ${receipt.status}` };
+    } catch (error: any) {
+      this.logger.error(`❌ Treasury refund failed: ${error.message}`);
+      return { success: false, error: error.message };
+    } finally {
+      try {
+        client.close();
+      } catch {
+        /* ignore */
+      }
+    }
+  }
+
+  /**
+   * Déduire des PCTT tokens par user ID (pull allowance, human token amount).
+   */
+  async deductPcttBalanceById(
+    userId: string,
+    amount: number,
+  ): Promise<{ success: boolean; newBalance: number; error?: string }> {
+    if (amount <= 0) {
+      const newBalance = await this.getPcttBalanceById(userId);
+      return { success: false, newBalance, error: 'Deduct amount must be positive' };
+    }
+
+    return this.enqueuePcttBilling(userId, async () => {
+      const pull = await this.executePcttAllowancePullByUserId(userId, amount);
+      const newBalance = await this.getPcttBalanceById(userId);
+      return { success: pull.success, newBalance, error: pull.error };
+    });
+  }
+
+  /**
+   * Serialized balance check + pull for billing (avoids TOCTOU between mirror read and pull).
+   */
+  async settlePcttAllowanceCharge(
+    userId: string,
+    amount: number,
+  ): Promise<{ success: boolean; balanceBefore: number; newBalance: number; error?: string }> {
+    if (amount <= 0) {
+      const newBalance = await this.getPcttBalanceById(userId);
+      return { success: false, balanceBefore: newBalance, newBalance, error: 'Charge amount must be positive' };
+    }
+
+    return this.enqueuePcttBilling(userId, async () => {
+      const balanceBefore = await this.getPcttBalanceById(userId);
+      if (balanceBefore < amount) {
+        return {
+          success: false,
+          balanceBefore,
+          newBalance: balanceBefore,
+          error: 'Insufficient PCTT balance',
+        };
+      }
+      const pull = await this.executePcttAllowancePullByUserId(userId, amount);
+      const newBalance = await this.getPcttBalanceById(userId);
+      return {
+        success: pull.success,
+        balanceBefore,
+        newBalance,
+        error: pull.error,
+      };
+    });
+  }
+
+  /**
+   * Refund PCTT from treasury to user wallet (human units).
+   */
+  async refundPcttBalanceById(
+    userId: string,
+    amount: number,
+  ): Promise<{ success: boolean; newBalance: number; error?: string }> {
+    if (amount <= 0) {
+      const newBalance = await this.getPcttBalanceById(userId);
+      return { success: false, newBalance, error: 'Refund amount must be positive' };
+    }
+
+    return this.enqueuePcttBilling(userId, async () => {
+      const refund = await this.executeTreasurySendPcttToUser(userId, amount);
+      const newBalance = await this.getPcttBalanceById(userId);
+      return { success: refund.success, newBalance, error: refund.error };
+    });
   }
 
   /**

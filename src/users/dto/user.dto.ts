@@ -179,6 +179,24 @@ export class UpdateUserDto {
   // ⚠️ walletAddress removed from profile update (security: prevent unauthorized wallet takeover)
 }
 
+export class LinkHederaWalletDto {
+  @ApiProperty({
+    description: 'Hedera account id (HashPack) to link to the authenticated user',
+    example: '0.0.123456',
+  })
+  @IsString()
+  @IsNotEmpty()
+  accountId: string;
+
+  @ApiPropertyOptional({
+    description: 'Hedera network for the account id',
+    example: 'testnet',
+  })
+  @IsString()
+  @IsOptional()
+  network?: 'mainnet' | 'testnet' | 'previewnet';
+}
+
 /**
  * DTO pour le login
  */

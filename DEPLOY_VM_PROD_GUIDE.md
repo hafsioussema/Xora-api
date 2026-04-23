@@ -1,11 +1,11 @@
-# PromptChain API + AI Trading - OVH Single-VM Deployment Guide
+# Xora API + AI Trading - OVH Single-VM Deployment Guide
 
-This guide deploys two independent stacks from `PromptChain-api` on one OVH VM:
+This guide deploys two independent stacks from `xora-api` on one OVH VM:
 
 - API stack: `promptchain-api + n8n + nginx-n8n + redis`
 - AI stack: `ai-trading-assistant`
 
-Web stack is deployed from `PromptChain-web` repository.
+Web stack is deployed from `xora-web` repository.
 
 ## 1) DNS and subdomains (OVH)
 
@@ -22,13 +22,13 @@ Yes, this is supported by OVH domain management.
 
 - Ubuntu VM with Docker Engine + Compose plugin
 - External reverse proxy (Nginx/Caddy/Traefik) on 80/443
-- Repo cloned at `/opt/promptchain/PromptChain-api`
+- Repo cloned at `/opt/xora/xora-api`
 
 ```bash
-mkdir -p /opt/promptchain
-cd /opt/promptchain
-git clone <repo-url> PromptChain-api
-cd PromptChain-api
+mkdir -p /opt/xora
+cd /opt/xora
+git clone <repo-url> xora-api
+cd xora-api
 git checkout production
 ```
 
@@ -55,7 +55,7 @@ cp .env.ai.prod.example .env.ai.prod
 - `N8N_ADMIN_EMAIL`
 - `N8N_ADMIN_PASSWORD`
 - `AI_PROVIDER=gemini` (or another cloud provider)
-- `PROMPTCHAIN_API_IMAGE`
+- `XORA_API_IMAGE`
 
 ### AI stack (`.env.ai.prod`) minimum
 
@@ -63,7 +63,7 @@ cp .env.ai.prod.example .env.ai.prod
 - `AUTH_VALIDATE_URL=https://api.example.com/api/users/me`
 - `CORS_ALLOWED_ORIGINS=https://app.example.com`
 - `OLLAMA_ENABLED=false`
-- `PROMPTCHAIN_AI_IMAGE`
+- `XORA_AI_IMAGE`
 
 ## 4) Reverse proxy routes
 
@@ -76,14 +76,14 @@ Keep TLS enabled with valid certificates.
 ## 5) Deploy API stack
 
 ```bash
-docker compose --project-name promptchain-api \
+docker compose --project-name xora-api \
   --env-file .env.prod \
   -f docker-compose.yml \
   -f docker-compose.prod.yml \
   -f docker-compose.prod-vm.yml \
-  config > /tmp/promptchain-api-stack-config.yaml
+  config > /tmp/xora-api-stack-config.yaml
 
-docker compose --project-name promptchain-api \
+docker compose --project-name xora-api \
   --env-file .env.prod \
   -f docker-compose.yml \
   -f docker-compose.prod.yml \
@@ -94,12 +94,12 @@ docker compose --project-name promptchain-api \
 ## 6) Deploy AI stack
 
 ```bash
-docker compose --project-name promptchain-ai \
+docker compose --project-name xora-ai \
   --env-file .env.ai.prod \
   -f docker-compose.ai.prod-vm.yml \
-  config > /tmp/promptchain-ai-stack-config.yaml
+  config > /tmp/xora-ai-stack-config.yaml
 
-docker compose --project-name promptchain-ai \
+docker compose --project-name xora-ai \
   --env-file .env.ai.prod \
   -f docker-compose.ai.prod-vm.yml \
   up -d --force-recreate ai-trading-assistant
@@ -125,7 +125,7 @@ curl -I http://127.0.0.1:8001/
 Tail API stack logs:
 
 ```bash
-docker compose --project-name promptchain-api \
+docker compose --project-name xora-api \
   --env-file .env.prod \
   -f docker-compose.yml \
   -f docker-compose.prod.yml \
@@ -136,7 +136,7 @@ docker compose --project-name promptchain-api \
 Tail AI stack logs:
 
 ```bash
-docker compose --project-name promptchain-ai \
+docker compose --project-name xora-ai \
   --env-file .env.ai.prod \
   -f docker-compose.ai.prod-vm.yml \
   logs -f ai-trading-assistant

@@ -28,8 +28,8 @@ async function bootstrap() {
 
   // Configuration Swagger
   const config = new DocumentBuilder()
-    .setTitle('PromptChain API')
-    .setDescription('API d\'authentification et gestion de profil pour la plateforme PromptChain avec intégration blockchain')
+    .setTitle('Xora API')
+    .setDescription('API d\'authentification et gestion de profil pour la plateforme Xora avec intégration blockchain')
     .setVersion('1.0.0')
     .addBearerAuth(
       {
@@ -52,13 +52,13 @@ async function bootstrap() {
       operationsSorter: 'alpha',
     },
     customCss: '.swagger-ui { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Oxygen, Ubuntu, Cantarell, sans-serif; }',
-    customSiteTitle: 'PromptChain API Documentation',
+    customSiteTitle: 'Xora API Documentation',
   });
 
   const port = process.env.PORT || 3001;
   await app.listen(port, '0.0.0.0');
 
-  console.log(`✓ PromptChain API démarrée sur http://localhost:${port}`);
+  console.log(`✓ Xora API démarrée sur http://localhost:${port}`);
   console.log(`✓ Documentation Swagger: http://localhost:${port}/api/docs`);
   console.log(`✓ OpenAPI JSON: http://localhost:${port}/api/docs-json`);
 }

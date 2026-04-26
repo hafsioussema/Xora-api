@@ -1,13 +1,16 @@
-name: Deploy to Production VM
+name: Deploy API and AI stacks to Production VM
 
 on:
-  # Se déclenche après que l'image Docker a bien été construite et poussée
   workflow_run:
-    workflows: ["Build and Push Docker Image"]
+    workflows: ["Build and Push Docker Images"]
     types:
       - completed
     branches: [ "production" ]
   workflow_dispatch:
+
+concurrency:
+  group: xora-api-deploy-production
+  cancel-in-progress: true
 
 jobs:
   deploy:
@@ -15,25 +18,51 @@ jobs:
     if: ${{ github.event.workflow_run.conclusion == 'success' || github.event_name == 'workflow_dispatch' }}
 
     steps:
-      - name: Deploy to Remote Server via SSH
+      - name: Deploy API + AI to remote server via SSH
         uses: appleboy/ssh-action@v1.0.3
         with:
-          # Settings > Secrets and variables > Actions > New repository secret
           host: ${{ secrets.SERVER_HOST }}
           username: ${{ secrets.SERVER_USERNAME }}
           key: ${{ secrets.SERVER_SSH_KEY }}
           script: |
             set -euo pipefail
-            cd /opt/promptchain/PromptChain-api
 
-            CURRENT_BRANCH=$(git rev-parse --abbrev-ref HEAD)
-            if [ "$CURRENT_BRANCH" != "production" ]; then
-              git checkout production
-            fi
-            git pull --ff-only origin production
+            # Deploy immutable images by git SHA (produced by the build workflow).
+            # For workflow_run, use the triggering workflow's head SHA.
+            # For manual runs, fall back to the current workflow's SHA.
+            SHA="${{ github.event.workflow_run.head_sha || github.sha }}"
+            TAG="sha-${SHA}"
+            API_IMAGE="ghcr.io/${{ github.repository_owner }}/xora-api:${TAG}"
+            AI_IMAGE="ghcr.io/${{ github.repository_owner }}/xora-ai-trading-assistant:${TAG}"
 
-            echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u ${{ github.actor }} --password-stdin
-            docker compose --env-file .env.prod -f docker-compose.yml -f docker-compose.prod.yml -f docker-compose.prod-vm.yml config > /tmp/promptchain-compose-config.yaml
-            docker compose --env-file .env.prod -f docker-compose.yml -f docker-compose.prod.yml -f docker-compose.prod-vm.yml pull promptchain-api n8n nginx-n8n
-            docker compose --env-file .env.prod -f docker-compose.yml -f docker-compose.prod.yml -f docker-compose.prod-vm.yml up -d --force-recreate promptchain-api nginx-n8n n8n
-            docker image prune -f
+            cd /opt/xora/xora-api
+
+            echo "${{ secrets.GHCR_PAT }}" | docker login ghcr.io -u "${{ secrets.GHCR_USERNAME }}" --password-stdin
+
+            export XORA_API_IMAGE="${API_IMAGE}"
+            export XORA_AI_IMAGE="${AI_IMAGE}"
+
+            docker compose --env-file .env.prod -f docker-compose.yml -f docker-compose.prod.yml -f docker-compose.prod-vm.yml config > /tmp/xora-api-stack-config.yaml
+            docker compose --project-name xora-api --env-file .env.prod -f docker-compose.yml -f docker-compose.prod.yml -f docker-compose.prod-vm.yml pull promptchain-api n8n nginx-n8n redis
+            docker compose --project-name xora-api --env-file .env.prod -f docker-compose.yml -f docker-compose.prod.yml -f docker-compose.prod-vm.yml up -d --force-recreate promptchain-api nginx-n8n n8n redis
+
+            docker compose --env-file .env.ai.prod -f docker-compose.ai.prod-vm.yml config > /tmp/xora-ai-stack-config.yaml
+            docker compose --project-name xora-ai --env-file .env.ai.prod -f docker-compose.ai.prod-vm.yml pull ai-trading-assistant
+            docker compose --project-name xora-ai --env-file .env.ai.prod -f docker-compose.ai.prod-vm.yml up -d --force-recreate ai-trading-assistant
+
+            echo "Running smoke checks..."
+            for i in $(seq 1 30); do
+              if curl -fsS "http://127.0.0.1:3001/api/health" >/dev/null 2>&1 && \
+                 curl -fsS "http://127.0.0.1:5679/healthz" >/dev/null 2>&1 && \
+                 curl -fsS "http://127.0.0.1:8001/" >/dev/null 2>&1; then
+                echo "Smoke checks passed."
+                break
+              fi
+              if [ "$i" -eq 30 ]; then
+                echo "Smoke checks failed after retries."
+                exit 1
+              fi
+              sleep 2
+            done
+
+            docker image prune -af --filter "until=168h"

@@ -81,6 +81,16 @@ export class User extends Document {
     n8nCredentialId?: string; // Reference to n8n credential
   };
 
+  @Prop({ type: Object, default: null })
+  githubOAuth?: {
+    accessToken: string;   // Encrypted
+    tokenType?: string;
+    scope?: string;
+    login?: string;
+    connectedAt?: Date;
+    updatedAt?: Date;
+  };
+
   @Prop({ type: Object, default: {} })
   n8nCredentials: Record<string, string>; // Map of service name -> n8n credential ID (e.g. { telegram: '1' })
 
@@ -115,6 +125,7 @@ UserSchema.methods.toJSON = function () {
   if (this.n8nCredentials) userObj.n8nCredentials = this.n8nCredentials;
   if (this.googleTokens) userObj.googleTokens = this.googleTokens;
 
+  delete userObj.githubOAuth;
   delete userObj.password;
   delete userObj.refreshToken;
   return userObj;

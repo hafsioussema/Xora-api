@@ -2,8 +2,14 @@ import { Controller, Post, Body, UseGuards, Logger, UploadedFile, UseInterceptor
 import { FileInterceptor } from '@nestjs/platform-express';
 import { JwtAuthGuard } from '../../auth/guards/jwt-auth.guard';
 import { RAGWorkflowGeneratorService } from '../services/rag-workflow-generator.service';
-import { GenerateWorkflowDto, GenerateWorkflowResponseDto } from '../dto/generate-workflow.dto';
+import {
+    GenerateWorkflowDto,
+    GenerateWorkflowResponseDto,
+    AiBillingMode,
+    AiProvider,
+} from '../dto/generate-workflow.dto';
 import { AIScreenshotOrchestratorService } from '../services/ai-screenshot-orchestrator.service';
+import { AIWorkflowOrchestratorService } from '../services/ai-workflow-orchestrator.service';
 import {
     ScreenshotUploadDto,
     WorkflowStructureAnalysis,
@@ -13,9 +19,14 @@ import {
     ApplyScreenshotResponseDto,
     QualityReport,
 } from '../dto/screenshot-analysis.dto';
+import {
+    ProviderModelsRequestDto,
+    ProviderModelsResponseDto,
+} from '../dto/provider-models.dto';
 import { ApiTags, ApiOperation, ApiResponse, ApiBearerAuth } from '@nestjs/swagger';
 import { WorkflowsService } from '../../workflows/workflows.service';
 import { PctBillingService } from '../../billing/pct-billing.service';
+import { GithubOAuthService } from '../services/github-oauth.service';
 
 type WorkflowBillableFeature = 'workflow-generation' | 'screenshot-analysis' | 'sketch-analysis';
 
@@ -31,8 +42,10 @@ export class AIWorkflowController {
 
     constructor(
         private ragService: RAGWorkflowGeneratorService,
+        private orchestratorService: AIWorkflowOrchestratorService,
         private screenshotService: AIScreenshotOrchestratorService,
         private workflowsService: WorkflowsService,
+        private readonly githubOAuthService: GithubOAuthService,
         private readonly pctBillingService: PctBillingService,
     ) { }
 
@@ -40,63 +53,142 @@ export class AIWorkflowController {
     /**
      * Handle API errors with proper HTTP status codes
      */
-    private handleApiError(error: any): never {
+    private handleApiError(error: any): void {
         if (error instanceof HttpException) {
             throw error;
         }
 
-        const errorMessage = error?.message || error?.toString() || 'Unknown error';
+        const statusCode = Number(error?.status || error?.response?.status || 0);
+        const providerMessage =
+            error?.response?.data?.error?.message ||
+            error?.response?.data?.message ||
+            error?.message ||
+            error?.toString() ||
+            'Unknown error';
+        const normalized = providerMessage.toLowerCase();
 
-        // Check for Gemini API quota error
-        if (error?.status === 429 || errorMessage.includes('Too Many Requests') || errorMessage.includes('quota')) {
-            this.logger.error(`❌ API Quota Exceeded: ${errorMessage}`);
+        const throwMapped = (
+            httpStatus: HttpStatus,
+            code: string,
+            message: string,
+            detail: string,
+            retryAfter?: string,
+        ): never => {
             throw new HttpException(
                 {
-                    statusCode: HttpStatus.TOO_MANY_REQUESTS,
-                    message: 'API quota exceeded.',
-                    detail: 'The Gemini API has reached its daily limit. Please retry later.',
-                    retryAfter: '24h',
+                    statusCode: httpStatus,
+                    code,
+                    message,
+                    detail,
+                    ...(retryAfter ? { retryAfter } : {}),
                 },
-                HttpStatus.TOO_MANY_REQUESTS,
+                httpStatus,
             );
-        }
+        };
 
-        // Check for authentication errors
-        if (error?.status === 401 || errorMessage.includes('Invalid API key') || errorMessage.includes('unauthorized')) {
-            this.logger.error(`❌ Authentication Error: ${errorMessage}`);
-            throw new HttpException(
-                {
-                    statusCode: HttpStatus.UNAUTHORIZED,
-                    message: 'API authentication failed.',
-                    detail: 'The AI service credentials are invalid or expired.',
-                },
-                HttpStatus.UNAUTHORIZED,
-            );
-        }
-
-        // Check for rate limiting
-        if (error?.status === 403 || errorMessage.includes('rate limit') || errorMessage.includes('Rate limit')) {
-            this.logger.error(`❌ Rate Limited: ${errorMessage}`);
-            throw new HttpException(
-                {
-                    statusCode: HttpStatus.FORBIDDEN,
-                    message: 'Rate limit exceeded.',
-                    detail: 'Too many requests in a short time. Please wait before trying again.',
-                    retryAfter: '60s',
-                },
+        if (
+            statusCode === 403 ||
+            normalized.includes('forbidden') ||
+            normalized.includes('resource not accessible') ||
+            normalized.includes('insufficient permissions') ||
+            normalized.includes('missing models:read') ||
+            normalized.includes('models: read') ||
+            normalized.includes('models.read')
+        ) {
+            this.logger.error(`❌ Provider permission error: ${providerMessage}`);
+            throwMapped(
                 HttpStatus.FORBIDDEN,
+                'PROVIDER_PERMISSION_DENIED',
+                'Provider permission denied.',
+                'The provider token is missing required permissions (for GitHub: models:read).',
             );
         }
 
-        // Generic API error
-        this.logger.error(`❌ API Error: ${errorMessage}`);
-        throw new HttpException(
-            {
-                statusCode: HttpStatus.INTERNAL_SERVER_ERROR,
-                message: 'AI analysis failed.',
-                detail: errorMessage,
-            },
+        if (
+            statusCode === 401 ||
+            normalized.includes('invalid api key') ||
+            normalized.includes('incorrect api key') ||
+            normalized.includes('invalid x-api-key') ||
+            normalized.includes('authentication') ||
+            normalized.includes('unauthorized')
+        ) {
+            this.logger.error(`❌ Provider auth error: ${providerMessage}`);
+            throwMapped(
+                HttpStatus.UNAUTHORIZED,
+                'INVALID_API_KEY',
+                'Provider authentication failed.',
+                'The API key is invalid, expired, or missing required permissions.',
+            );
+        }
+
+        if (
+            normalized.includes('model') &&
+            (
+                normalized.includes('not found') ||
+                normalized.includes('does not exist') ||
+                normalized.includes('not available') ||
+                normalized.includes('unsupported') ||
+                normalized.includes('not allowed')
+            )
+        ) {
+            this.logger.error(`❌ Provider model error: ${providerMessage}`);
+            throwMapped(
+                HttpStatus.BAD_REQUEST,
+                'MODEL_NOT_AVAILABLE',
+                'Selected model is unavailable.',
+                'The selected model is not available for this API key or provider account.',
+            );
+        }
+
+        if (statusCode === 429 || normalized.includes('rate limit')) {
+            this.logger.error(`❌ Provider rate limit: ${providerMessage}`);
+            throwMapped(
+                HttpStatus.TOO_MANY_REQUESTS,
+                'PROVIDER_RATE_LIMIT',
+                'Provider rate limit exceeded.',
+                'Too many requests were sent in a short time. Please retry shortly.',
+                '60s',
+            );
+        }
+
+        if (normalized.includes('quota') || normalized.includes('insufficient_quota')) {
+            this.logger.error(`❌ Provider quota exceeded: ${providerMessage}`);
+            throwMapped(
+                HttpStatus.TOO_MANY_REQUESTS,
+                'PROVIDER_QUOTA_EXCEEDED',
+                'Provider quota exceeded.',
+                'The provider account has insufficient quota for this request.',
+                '24h',
+            );
+        }
+
+        if ([500, 502, 503, 504].includes(statusCode) || normalized.includes('temporarily unavailable')) {
+            this.logger.error(`❌ Provider unavailable: ${providerMessage}`);
+            throwMapped(
+                HttpStatus.SERVICE_UNAVAILABLE,
+                'PROVIDER_UNAVAILABLE',
+                'Provider is temporarily unavailable.',
+                'The AI provider is currently unavailable. Please retry shortly.',
+                '30s',
+            );
+        }
+
+        if (statusCode === 400) {
+            this.logger.error(`❌ Provider bad request: ${providerMessage}`);
+            throwMapped(
+                HttpStatus.BAD_REQUEST,
+                'PROVIDER_REQUEST_INVALID',
+                'Invalid provider request.',
+                providerMessage,
+            );
+        }
+
+        this.logger.error(`❌ API Error: ${providerMessage}`);
+        throwMapped(
             HttpStatus.INTERNAL_SERVER_ERROR,
+            'PROVIDER_REQUEST_FAILED',
+            'AI analysis failed.',
+            providerMessage,
         );
     }
 
@@ -148,6 +240,35 @@ export class AIWorkflowController {
         };
     }
 
+    @Post('providers/models')
+    @UseGuards(JwtAuthGuard)
+    @ApiOperation({
+        summary: 'List available AI models for a BYOK provider',
+        description: 'Validates provider API key and returns list of available models',
+    })
+    async listProviderModels(
+        @Body() dto: ProviderModelsRequestDto,
+        @Request() req?: any,
+    ): Promise<ProviderModelsResponseDto> {
+        try {
+            const userId = req?.user?.userId;
+            if (!userId) {
+                throw new HttpException('User not authenticated', HttpStatus.UNAUTHORIZED);
+            }
+
+            const resolvedApiKey = await this.resolveProviderApiKey(dto.provider, dto.apiKey, userId);
+            const listed = await this.orchestratorService.listProviderModels(dto.provider, resolvedApiKey);
+            return {
+                success: true,
+                provider: dto.provider,
+                models: listed.models,
+                defaultModel: listed.defaultModel,
+            };
+        } catch (error) {
+            this.handleApiError(error);
+        }
+    }
+
     /**
          * Generate a new n8n workflow using RAG (Retrieval-Augmented Generation)
          */
@@ -174,6 +295,42 @@ export class AIWorkflowController {
             const userId = req?.user?.userId;
             if (!userId) {
                 throw new HttpException('User not authenticated', HttpStatus.UNAUTHORIZED);
+            }
+
+            const billingMode = dto.billingMode || AiBillingMode.PCT;
+
+            if (billingMode === AiBillingMode.BYOK) {
+                const resolvedApiKey = await this.resolveProviderApiKey(dto.provider, dto.apiKey, userId);
+                const result = await this.ragService.generateWorkflow(dto.prompt, {
+                    platform: dto.platform,
+                    integrations: dto.integrations,
+                    category: dto.category,
+                    topK: dto.topK,
+                    providerConfig: {
+                        provider: dto.provider,
+                        model: dto.model,
+                        apiKey: resolvedApiKey,
+                    },
+                });
+
+                return {
+                    success: true,
+                    workflow: result.workflow,
+                    suggestedName: result.suggestedName,
+                    references: result.references.map(ref => ({
+                        title: ref.title,
+                        score: ref.score,
+                        url: ref.url,
+                        category: ref.category,
+                    })),
+                    explanation: result.explanation,
+                    billing: {
+                        charged: false,
+                        mode: AiBillingMode.BYOK,
+                        provider: dto.provider,
+                        model: dto.model,
+                    },
+                };
             }
 
             const estimate = this.pctBillingService.estimate('workflow-generation', dto.prompt || '');
@@ -240,6 +397,35 @@ export class AIWorkflowController {
         } catch (error) {
             this.handleApiError(error);
         }
+    }
+
+    private async resolveProviderApiKey(
+        provider: AiProvider,
+        apiKey: string | undefined,
+        userId: string,
+    ): Promise<string> {
+        if (provider === AiProvider.GITHUB) {
+            const oauthToken = await this.githubOAuthService.getAccessTokenForUser(userId);
+            if (!oauthToken) {
+                throw new HttpException(
+                    {
+                        statusCode: HttpStatus.UNAUTHORIZED,
+                        code: 'GITHUB_OAUTH_REQUIRED',
+                        message: 'GitHub account is not connected.',
+                        detail: 'Connect GitHub Copilot first to load models and generate workflows.',
+                    },
+                    HttpStatus.UNAUTHORIZED,
+                );
+            }
+
+            return oauthToken;
+        }
+
+        const trimmed = String(apiKey || '').trim();
+        if (!trimmed) {
+            throw new HttpException('apiKey is required for selected provider', HttpStatus.BAD_REQUEST);
+        }
+        return trimmed;
     }
 
     /**
@@ -620,7 +806,7 @@ export class AIWorkflowController {
                     description: `Generated from ${sourceType}`,
                     triggerType: 'manual',
                     templateId: 'manual',
-                    isActive: true,
+                    isActive: false,
                     metadata: {
                         sourceType,
                         generatedBy: 'screenshot-or-sketch-ai',

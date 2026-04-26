@@ -1,4 +1,26 @@
-import { IsString, IsNotEmpty, IsOptional, IsArray, IsNumber, Min, Max } from 'class-validator';
+import {
+    IsString,
+    IsNotEmpty,
+    IsOptional,
+    IsArray,
+    IsNumber,
+    Min,
+    Max,
+    IsEnum,
+    ValidateIf,
+} from 'class-validator';
+
+export enum AiBillingMode {
+    PCT = 'pct',
+    BYOK = 'byok',
+}
+
+export enum AiProvider {
+    GEMINI = 'gemini',
+    OPENAI = 'openai',
+    ANTHROPIC = 'anthropic',
+    GITHUB = 'github',
+}
 
 /**
  * DTO for AI workflow generation request
@@ -30,6 +52,28 @@ export class GenerateWorkflowDto {
     @Min(1)
     @Max(10)
     topK?: number;
+
+    /** Billing mode: pct (default) or byok */
+    @IsEnum(AiBillingMode)
+    @IsOptional()
+    billingMode?: AiBillingMode;
+
+    /** BYOK provider (required when billingMode=byok) */
+    @ValidateIf((o) => (o.billingMode || AiBillingMode.PCT) === AiBillingMode.BYOK)
+    @IsEnum(AiProvider)
+    provider?: AiProvider;
+
+    /** BYOK model id (required when billingMode=byok) */
+    @ValidateIf((o) => (o.billingMode || AiBillingMode.PCT) === AiBillingMode.BYOK)
+    @IsString()
+    @IsNotEmpty()
+    model?: string;
+
+    /** BYOK API key (required when billingMode=byok) */
+    @ValidateIf((o) => (o.billingMode || AiBillingMode.PCT) === AiBillingMode.BYOK && o.provider !== AiProvider.GITHUB)
+    @IsString()
+    @IsNotEmpty()
+    apiKey?: string;
 }
 
 /**

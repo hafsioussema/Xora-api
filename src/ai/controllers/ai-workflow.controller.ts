@@ -806,7 +806,7 @@ export class AIWorkflowController {
                     description: `Generated from ${sourceType}`,
                     triggerType: 'manual',
                     templateId: 'manual',
-                    isActive: true,
+                    isActive: false,
                     metadata: {
                         sourceType,
                         generatedBy: 'screenshot-or-sketch-ai',

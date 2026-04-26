@@ -68,6 +68,7 @@ export class WorkflowsService {
         private googleOAuthService: GoogleOAuthService,
         private configService: ConfigService,
         private orchestratorService: AIWorkflowOrchestratorService,
+        private editorSessionService: EditorSessionService,
     ) { }
 
     async create(createWorkflowDto: CreateWorkflowDto, userId: string): Promise<Workflow> {
@@ -275,6 +276,10 @@ export class WorkflowsService {
                 // Save the updated status
                 await savedWorkflow.save();
             }
+
+            // Add the new workflow to the user's editor session(s)
+            const workflowId = (savedWorkflow._id as any).toString();
+            await this.editorSessionService.addWorkflowToUserSessions(userId, workflowId);
 
             return savedWorkflow;
         } catch (error: any) {

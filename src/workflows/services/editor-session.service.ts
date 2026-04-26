@@ -113,6 +113,22 @@ export class EditorSessionService {
   }
 
   /**
+   * Add a workflow to all active sessions for a user.
+   * @param userId - The user's ID
+   * @param workflowId - The workflow ID to add
+   */
+  async addWorkflowToUserSessions(userId: string, workflowId: string): Promise<number> {
+    const result = await this.sessionModel.updateMany(
+      { userId, isRevoked: false, expiresAt: { $gt: new Date() } },
+      { $addToSet: { allowedWorkflowIds: workflowId } },
+    );
+    if (result.modifiedCount > 0) {
+      this.logger.log(`Added workflow ${workflowId} to ${result.modifiedCount} session(s) for user ${userId}`);
+    }
+    return result.modifiedCount;
+  }
+
+  /**
    * Delete expired sessions from the database.
    * Note: MongoDB TTL index handles this automatically, but this
    * can be called for immediate cleanup if needed.

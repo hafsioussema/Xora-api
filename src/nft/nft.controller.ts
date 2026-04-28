@@ -2,6 +2,7 @@ import {
   Controller,
   Post,
   Get,
+  Patch,
   Delete,
   Param,
   Query,
@@ -285,8 +286,13 @@ export class NFTController {
   @ApiOperation({ summary: 'Mint an NFT on Hedera' })
   @ApiResponse({ status: 200, description: 'NFT minted successfully on Hedera' })
   @ApiResponse({ status: 400, description: 'Bad request — NFT not found, already minted, or missing IPFS metadata' })
-  async mintNFT(@Param('id') id: string): Promise<any> {
-    return this.nftService.mintOnHedera(id);
+  async mintNFT(
+    @Request() req: any,
+    @Param('id') id: string,
+    @Body() body: { accountId?: string },
+  ): Promise<any> {
+    const userId = req.user.userId;
+    return this.nftService.mintOnHedera(id, userId, body?.accountId);
   }
 
   @Post(':id/evm-mint')
@@ -296,8 +302,12 @@ export class NFTController {
   @ApiOperation({ summary: 'Mint an NFT on EVM (Ethereum/Polygon/Base)' })
   @ApiResponse({ status: 200, description: 'NFT minted successfully on EVM' })
   @ApiResponse({ status: 400, description: 'Bad request — NFT not found, already minted, or EVM not configured' })
-  async mintOnEvm(@Param('id') id: string): Promise<any> {
-    return this.nftService.mintOnEVM(id);
+  async mintOnEvm(
+    @Request() req: any,
+    @Param('id') id: string,
+  ): Promise<any> {
+    const userId = req.user.userId;
+    return this.nftService.mintOnEVM(id, userId);
   }
 
   @Post(':id/solana-server-mint')
@@ -307,11 +317,54 @@ export class NFTController {
   @ApiOperation({ summary: 'Mint an NFT on Solana (server-side)' })
   @ApiResponse({ status: 200, description: 'NFT minted successfully on Solana' })
   @ApiResponse({ status: 400, description: 'Bad request — NFT not found, already minted, or Solana not configured' })
-  async mintOnSolanaServer(@Param('id') id: string): Promise<any> {
-    return this.nftService.mintOnSolanaServer(id);
+  async mintOnSolanaServer(
+    @Request() req: any,
+    @Param('id') id: string,
+  ): Promise<any> {
+    const userId = req.user.userId;
+    return this.nftService.mintOnSolanaServer(id, userId);
+  }
+
+  @Get(':id/image')
+  @ApiOperation({ summary: 'Serve NFT image directly from database' })
+  @ApiResponse({ status: 200, description: 'Image served successfully' })
+  @ApiResponse({ status: 404, description: 'NFT not found' })
+  async serveNFTImage(
+    @Param('id') id: string,
+    @Res() res: Response,
+  ): Promise<void> {
+    try {
+      const imageData = await this.nftService.getNFTImageData(id);
+      if (!imageData) {
+        res.status(404).send('NFT image not found');
+        return;
+      }
+
+      // Set cache headers (images don't change once generated)
+      res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+      res.setHeader('Access-Control-Allow-Origin', '*');
+
+      if (imageData.startsWith('data:')) {
+        // Parse base64 data URI
+        const match = imageData.match(/^data:(image\/\w+);base64,(.+)$/);
+        if (match) {
+          res.setHeader('Content-Type', match[1]);
+          res.send(Buffer.from(match[2], 'base64'));
+          return;
+        }
+      }
+      
+      // If it's a URL, redirect to it
+      res.redirect(imageData);
+    } catch (error) {
+      console.error('Serve NFT image error:', error);
+      res.status(500).send('Failed to serve image');
+    }
   }
 
   @Get(':id')
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth('JWT')
   @ApiOperation({ summary: 'Get a specific NFT by ID' })
   @ApiResponse({
     status: 200,
@@ -321,6 +374,10 @@ export class NFTController {
   @ApiResponse({
     status: 404,
     description: 'NFT not found',
+  })
+  @ApiResponse({
+    status: 401,
+    description: 'Unauthorized',
   })
   async getNFTById(@Param('id') id: string): Promise<any> {
     return this.nftService.getNFTById(id);
@@ -354,5 +411,23 @@ export class NFTController {
   @ApiResponse({ status: 404, description: 'NFT not found' })
   async transferToCollection(@Param('id') id: string): Promise<{ success: boolean }> {
     return this.nftService.transferToCollection(id);
+  }
+
+  @Patch(':id/metadata')
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth('JWT')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Update NFT metadata (name, description, attributes)' })
+  @ApiResponse({ status: 200, description: 'NFT metadata updated successfully' })
+  @ApiResponse({ status: 404, description: 'NFT not found' })
+  async updateNFTMetadata(
+    @Param('id') id: string,
+    @Body() metadata: {
+      name?: string;
+      description?: string;
+      attributes?: Array<{ trait_type: string; value: string }>;
+    },
+  ): Promise<any> {
+    return this.nftService.updateMetadata(id, metadata);
   }
 }

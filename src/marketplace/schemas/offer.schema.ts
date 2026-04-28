@@ -5,6 +5,8 @@ export type OfferDocument = Offer & Document & { createdAt: Date };
 
 export type OfferStatus = 'pending' | 'accepted' | 'rejected' | 'expired';
 
+const OFFER_STATUSES: OfferStatus[] = ['pending', 'accepted', 'rejected', 'expired'];
+
 @Schema({ timestamps: { createdAt: true, updatedAt: false } })
 export class Offer {
     @Prop({ required: true })
@@ -19,7 +21,7 @@ export class Offer {
     @Prop({ required: true })
     currency: string;
 
-    @Prop({ default: 'pending' })
+    @Prop({ type: String, enum: OFFER_STATUSES, default: 'pending' })
     status: OfferStatus;
 
     @Prop()

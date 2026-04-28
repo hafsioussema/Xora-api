@@ -38,14 +38,14 @@ export class User extends Document {
   walletAddress?: string;
 
   // ⚠️ DEPRECATED: Moved to Wallet collection
-  @Prop({ default: null })
+  @Prop({ type: String, default: null })
   nonce: string | null;
 
   // ⚠️ DEPRECATED: Moved to Wallet collection
-  @Prop({ default: null })
+  @Prop({ type: Date, default: null })
   nonceExpiresAt: Date | null;
 
-  @Prop({ default: null })
+  @Prop({ type: String, default: null })
   profilePicture: string | null;
 
   @Prop({ type: String, enum: UserRole, default: UserRole.USER })
@@ -57,13 +57,13 @@ export class User extends Document {
   @Prop({ default: true })
   isActive: boolean;
 
-  @Prop({ default: null })
+  @Prop({ type: Date, default: null })
   lastLogin: Date | null;
 
-  @Prop({ default: null })
+  @Prop({ type: String, default: null })
   refreshToken: string | null;
 
-  @Prop({ default: null })
+  @Prop({ type: Date, default: null })
   walletLinkVerifiedAt: Date | null;
 
   @Prop({ default: 100 })

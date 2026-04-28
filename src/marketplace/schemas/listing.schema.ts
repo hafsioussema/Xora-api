@@ -7,6 +7,10 @@ export type ListingStatus = 'active' | 'sold' | 'cancelled';
 export type SupportedCurrency = 'ETH' | 'HBAR' | 'MATIC' | 'SOL' | 'BNB';
 export type SupportedChain = 'ethereum' | 'hedera' | 'polygon' | 'solana' | 'binance';
 
+const SUPPORTED_CURRENCIES: SupportedCurrency[] = ['ETH', 'HBAR', 'MATIC', 'SOL', 'BNB'];
+const SUPPORTED_CHAINS: SupportedChain[] = ['ethereum', 'hedera', 'polygon', 'solana', 'binance'];
+const LISTING_STATUSES: ListingStatus[] = ['active', 'sold', 'cancelled'];
+
 @Schema({ timestamps: true })
 export class Listing {
     @Prop({ required: true })
@@ -29,10 +33,10 @@ export class Listing {
     @Prop({ required: true, type: Number })
     price: number;
 
-    @Prop({ required: true, default: 'ETH' })
+    @Prop({ type: String, required: true, enum: SUPPORTED_CURRENCIES, default: 'ETH' })
     currency: SupportedCurrency;
 
-    @Prop({ required: true, default: 'ethereum' })
+    @Prop({ type: String, required: true, enum: SUPPORTED_CHAINS, default: 'ethereum' })
     blockchain: SupportedChain;
 
     /** Contract address of the NFT (on-chain) */
@@ -43,7 +47,7 @@ export class Listing {
     @Prop()
     tokenId?: string;
 
-    @Prop({ default: 'active' })
+    @Prop({ type: String, enum: LISTING_STATUSES, default: 'active' })
     status: ListingStatus;
 
     /** IPFS URI for metadata */

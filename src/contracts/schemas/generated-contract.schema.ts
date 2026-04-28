@@ -40,7 +40,7 @@ export class GeneratedContract extends Document {
   @Prop()
   tags?: string[];
 
-  @Prop({ default: 'draft' })
+  @Prop({ type: String, enum: ['draft', 'validated', 'deployed', 'archived'], default: 'draft' })
   status: 'draft' | 'validated' | 'deployed' | 'archived';
 
   @Prop()

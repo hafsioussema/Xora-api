@@ -1,6 +1,6 @@
 services:
   ai-trading-assistant:
-    image: ${PROMPTCHAIN_AI_IMAGE:-ghcr.io/${GITHUB_REPOSITORY_OWNER:-hafsioussema}/promptchain-ai-trading-assistant:latest}
+    image: ${XORA_AI_IMAGE:-ghcr.io/${GITHUB_REPOSITORY_OWNER:-hafsioussema}/xora-ai-trading-assistant:latest}
     pull_policy: always
     restart: always
     ports:
@@ -11,10 +11,15 @@ services:
       - API_HOST=0.0.0.0
       - API_PORT=8001
       - MONGODB_URI=${MONGODB_URI}
-      - REDIS_URL=${REDIS_URL:-redis://host.docker.internal:6379/0}
+      - REDIS_URL=${REDIS_URL:-redis://redis:6379/0}
       - AUTH_VALIDATE_URL=${AUTH_VALIDATE_URL}
       - CORS_ALLOWED_ORIGINS=${CORS_ALLOWED_ORIGINS}
       - OLLAMA_ENABLED=${OLLAMA_ENABLED:-false}
       - OLLAMA_BASE_URL=${OLLAMA_BASE_URL:-http://host.docker.internal:11434}
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
+    networks:
+      - n8n_network
+
+networks:
+  n8n_network:
+    external: true
+    name: n8n_network

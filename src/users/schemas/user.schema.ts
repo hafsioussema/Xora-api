@@ -38,14 +38,14 @@ export class User extends Document {
   walletAddress?: string;
 
   // ⚠️ DEPRECATED: Moved to Wallet collection
-  @Prop({ default: null })
+  @Prop({ type: String, default: null })
   nonce: string | null;
 
   // ⚠️ DEPRECATED: Moved to Wallet collection
-  @Prop({ default: null })
+  @Prop({ type: Date, default: null })
   nonceExpiresAt: Date | null;
 
-  @Prop({ default: null })
+  @Prop({ type: String, default: null })
   profilePicture: string | null;
 
   @Prop({ type: String, enum: UserRole, default: UserRole.USER })
@@ -57,13 +57,13 @@ export class User extends Document {
   @Prop({ default: true })
   isActive: boolean;
 
-  @Prop({ default: null })
+  @Prop({ type: Date, default: null })
   lastLogin: Date | null;
 
-  @Prop({ default: null })
+  @Prop({ type: String, default: null })
   refreshToken: string | null;
 
-  @Prop({ default: null })
+  @Prop({ type: Date, default: null })
   walletLinkVerifiedAt: Date | null;
 
   @Prop({ default: 100 })
@@ -79,6 +79,16 @@ export class User extends Document {
     refreshToken: string;     // Encrypted
     expiryDate: number;       // Unix timestamp
     n8nCredentialId?: string; // Reference to n8n credential
+  };
+
+  @Prop({ type: Object, default: null })
+  githubOAuth?: {
+    accessToken: string;   // Encrypted
+    tokenType?: string;
+    scope?: string;
+    login?: string;
+    connectedAt?: Date;
+    updatedAt?: Date;
   };
 
   @Prop({ type: Object, default: {} })
@@ -115,6 +125,7 @@ UserSchema.methods.toJSON = function () {
   if (this.n8nCredentials) userObj.n8nCredentials = this.n8nCredentials;
   if (this.googleTokens) userObj.googleTokens = this.googleTokens;
 
+  delete userObj.githubOAuth;
   delete userObj.password;
   delete userObj.refreshToken;
   return userObj;

@@ -89,7 +89,7 @@ services:
     environment:
       - NODE_ENV=development
       - PORT=3001
-      - NODE_OPTIONS=${PROMPTCHAIN_API_NODE_OPTIONS:---max-old-space-size=3072}
+      - NODE_OPTIONS=${PROMPTCHAIN_API_NODE_OPTIONS:---max-old-space-size=1536}
       - REDIS_HOST=redis
       - MONGODB_URI=mongodb://host.docker.internal:27017/promptchain
       - N8N_URL=http://n8n:5678/api/v1
@@ -97,7 +97,7 @@ services:
       - NEXT_PUBLIC_N8N_URL=http://n8n:5678
     env_file:
       - .env
-    command: sh -c "if [ ! -d /app/node_modules/@nestjs ]; then npm install --ignore-scripts --no-audit --no-fund; fi && npm run start:dev"
+    command: sh -c "if [ ! -d /app/node_modules/@nestjs ] || [ ! -d /app/node_modules/@swc/cli ]; then npm install --ignore-scripts --no-audit --no-fund; fi && npm run start:dev:swc"
     mem_limit: ${PROMPTCHAIN_API_MEM_LIMIT:-4g}
     mem_reservation: ${PROMPTCHAIN_API_MEM_RESERVATION:-1500m}
     volumes:

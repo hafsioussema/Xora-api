@@ -7,6 +7,7 @@ import { User, UserDocument } from '../users/schemas/user.schema';
 import { CreateWorkflowDto } from './dto/create-workflow.dto';
 import { TelegramAdapter } from './adapters/platforms/telegram.adapter';
 import { N8nService } from './services/n8n.service';
+import { EditorSessionService } from './services/editor-session.service';
 import { TwilioService } from './services/twilio.service';
 import { DiscordService } from './services/discord.service';
 import { GoogleOAuthService } from './services/google-oauth.service';
@@ -16,6 +17,10 @@ import { randomUUID } from 'crypto';
 const WORKFLOW_ASSISTANT_FREE_MESSAGES_PER_DAY = 3;
 
 type WorkflowAssistantMessageType = 'message' | 'clarification' | 'proposal' | 'status';
+
+type WorkflowObjectIdLike = {
+    _id?: { toString?: () => string } | string;
+};
 
 export interface WorkflowAssistantMessageView {
     id: string;
@@ -68,6 +73,7 @@ export class WorkflowsService {
         private googleOAuthService: GoogleOAuthService,
         private configService: ConfigService,
         private orchestratorService: AIWorkflowOrchestratorService,
+        private editorSessionService: EditorSessionService,
     ) { }
 
     async create(createWorkflowDto: CreateWorkflowDto, userId: string): Promise<Workflow> {
@@ -275,6 +281,21 @@ export class WorkflowsService {
                 // Save the updated status
                 await savedWorkflow.save();
             }
+
+            // Add the new workflow to the user's editor session(s)
+            const workflowId =
+                (savedWorkflow as WorkflowObjectIdLike)?._id &&
+                typeof (savedWorkflow as WorkflowObjectIdLike)._id === 'object' &&
+                typeof (savedWorkflow as WorkflowObjectIdLike)._id?.toString === 'function'
+                    ? (savedWorkflow as WorkflowObjectIdLike)._id.toString()
+                    : String((savedWorkflow as WorkflowObjectIdLike)?._id || '');
+
+            if (!workflowId) {
+                this.logger.warn(`Unable to resolve workflow id for session update (userId=${userId})`);
+                return savedWorkflow;
+            }
+
+            await this.editorSessionService.addWorkflowToUserSessions(userId, workflowId);
 
             return savedWorkflow;
         } catch (error: any) {

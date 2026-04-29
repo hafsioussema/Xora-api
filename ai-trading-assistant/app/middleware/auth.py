@@ -22,9 +22,39 @@ _MEM_CACHE_TTL = 300  # 5 minutes
 class AuthTokenMiddleware(BaseHTTPMiddleware):
     """Attach auth token to request.state and validate identity globally."""
 
+    # Paths that never require authentication
+    _PUBLIC_PATHS = frozenset([
+        "/", "/docs", "/openapi.json", "/redoc", "/health", "/readyz",
+    ])
+
+    # Path prefixes that are public (no auth required)
+    _PUBLIC_PREFIXES = (
+        "/api/v1/social/leaderboard",
+        "/api/v1/social/signals/feed",
+        "/api/v1/social/traders/",
+    )
+
+    def _is_public(self, path: str) -> bool:
+        if path in self._PUBLIC_PATHS:
+            return True
+        for prefix in self._PUBLIC_PREFIXES:
+            if path.startswith(prefix):
+                return True
+        return False
+
+    def _cors_headers(self, request: Request) -> dict[str, str]:
+        """Build minimal CORS headers so the browser shows the real error."""
+        origin = request.headers.get("origin", "")
+        if origin:
+            return {
+                "access-control-allow-origin": origin,
+                "access-control-allow-credentials": "true",
+            }
+        return {}
+
     async def dispatch(self, request: Request, call_next):
         # Whitelisted paths where auth is not strictly required
-        if request.method == "OPTIONS" or request.url.path in ["/", "/docs", "/openapi.json", "/redoc", "/health", "/readyz"]:
+        if request.method == "OPTIONS" or self._is_public(request.url.path):
             return await call_next(request)
 
         auth_header = request.headers.get("authorization", "")
@@ -42,7 +72,11 @@ class AuthTokenMiddleware(BaseHTTPMiddleware):
             if not token:
                 if settings.api_debug and request.state.auth_claimed_user_id:
                     return await call_next(request)
-                return JSONResponse(status_code=401, content={"detail": "Missing authentication token"})
+                return JSONResponse(
+                    status_code=401,
+                    content={"detail": "Missing authentication token"},
+                    headers=self._cors_headers(request),
+                )
 
             # Validate using Redis cache → in-memory cache → HTTP Auth service
             redis = getattr(request.app.state, "redis", None)
@@ -87,7 +121,11 @@ class AuthTokenMiddleware(BaseHTTPMiddleware):
                         _mem_token_cache[token_hash] = (user_id, time.time() + _MEM_CACHE_TTL)
                 except Exception as exc:
                     detail = exc.detail if hasattr(exc, "detail") else "Invalid authentication token"
-                    return JSONResponse(status_code=401, content={"detail": detail})
+                    return JSONResponse(
+                        status_code=401,
+                        content={"detail": detail},
+                        headers=self._cors_headers(request),
+                    )
             
             # Auth is valid; override claimed user ID with the verified identity
             request.state.auth_claimed_user_id = user_id

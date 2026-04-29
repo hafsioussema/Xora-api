@@ -148,7 +148,13 @@ export class AuthService {
 
     // ✅ SECURITY: Verify refresh token signature before accepting it
     try {
-      const decoded = this.jwtService.verify(refreshToken);
+      const decoded = this.jwtService.verify(refreshToken, {
+        secret: process.env.JWT_REFRESH_SECRET || 'your-refresh-secret-key-change-in-prod'
+      });
+
+      if (decoded.type !== 'refresh') {
+        throw new Error('Invalid token type');
+      }
 
       // Ensure token belongs to the requesting user
       if (decoded.sub !== userId) {
@@ -185,10 +191,13 @@ export class AuthService {
       expiresIn: (process.env.JWT_EXPIRATION || '15m') as any,
     });
 
-    const refresh_token = this.jwtService.sign(payload, {
-      expiresIn: (process.env.JWT_REFRESH_EXPIRATION || '7d') as any,
-      // Utiliser la même clé que pour l'access_token pour la cohérence
-    });
+    const refresh_token = this.jwtService.sign(
+      { ...payload, type: 'refresh' },
+      {
+        expiresIn: (process.env.JWT_REFRESH_EXPIRATION || '7d') as any,
+        secret: process.env.JWT_REFRESH_SECRET || 'your-refresh-secret-key-change-in-prod',
+      }
+    );
 
     return { access_token, refresh_token };
   }

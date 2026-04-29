@@ -1,4 +1,5 @@
 import { Controller, Post, Body, UseGuards, Logger, UploadedFile, UseInterceptors, BadRequestException, Request, HttpException, HttpStatus, Get } from '@nestjs/common';
+import { createHash } from 'crypto';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { JwtAuthGuard } from '../../auth/guards/jwt-auth.guard';
 import { RAGWorkflowGeneratorService } from '../services/rag-workflow-generator.service';
@@ -36,6 +37,16 @@ export class AIWorkflowController {
         private readonly pctBillingService: PctBillingService,
     ) { }
 
+
+    /**
+     * Resolve idempotency key from headers or payload hash
+     */
+    private resolveIdempotencyKey(req: any, userId: string, payload: any): string {
+        const key = req?.headers?.['x-idempotency-key'];
+        if (key && typeof key === 'string') return key;
+        const hash = createHash('sha256').update(userId + JSON.stringify(payload || {})).digest('hex');
+        return `auto-${hash}`;
+    }
 
     /**
      * Handle API errors with proper HTTP status codes
@@ -204,7 +215,8 @@ export class AIWorkflowController {
                 topK: dto.topK,
             });
 
-            const settlement = await this.pctBillingService.settleCharge(userId, estimate);
+            const idempotencyKey = this.resolveIdempotencyKey(req, userId, dto);
+            const settlement = await this.pctBillingService.settleCharge(userId, estimate, idempotencyKey);
             if (!settlement) {
                 throw new HttpException(
                     {
@@ -374,7 +386,8 @@ export class AIWorkflowController {
                 );
             }
 
-            const settlement = await this.pctBillingService.settleCharge(userId, estimate);
+            const idempotencyKey = this.resolveIdempotencyKey(req, userId, { notes: body?.notes, size: file.size, name: file.originalname });
+            const settlement = await this.pctBillingService.settleCharge(userId, estimate, idempotencyKey);
             if (!settlement) {
                 throw new HttpException(
                     {
@@ -503,7 +516,8 @@ export class AIWorkflowController {
                 );
             }
 
-            const settlement = await this.pctBillingService.settleCharge(userId, estimate);
+            const idempotencyKey = this.resolveIdempotencyKey(req, userId, { notes: body?.notes, size: file.size, name: file.originalname });
+            const settlement = await this.pctBillingService.settleCharge(userId, estimate, idempotencyKey);
             if (!settlement) {
                 throw new HttpException(
                     {

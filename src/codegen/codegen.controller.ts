@@ -1,4 +1,5 @@
 import { Controller, Post, Get, Body, Param, Logger, UseGuards, Req, HttpException, HttpStatus } from '@nestjs/common';
+import { createHash } from 'crypto';
 import { CodeGenerationRequest, CodeGenerationResponse } from './interfaces/blueprint.interface';
 import { AICodeGenerationOrchestratorService } from './services/ai-codegen-orchestrator.service';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
@@ -41,8 +42,15 @@ export class CodegenController {
     return estimate;
   }
 
-  private async settlePcttCharge(userId: string, estimate: BillingEstimate): Promise<void> {
-    const settlement = await this.pctBillingService.settleCharge(userId, estimate);
+  private resolveIdempotencyKey(req: any, userId: string, payload: any): string {
+    const key = req?.headers?.['x-idempotency-key'];
+    if (key && typeof key === 'string') return key;
+    const hash = createHash('sha256').update(userId + JSON.stringify(payload || {})).digest('hex');
+    return `auto-${hash}`;
+  }
+
+  private async settlePcttCharge(userId: string, estimate: BillingEstimate, idempotencyKey: string): Promise<void> {
+    const settlement = await this.pctBillingService.settleCharge(userId, estimate, idempotencyKey);
     if (!settlement) {
       throw new HttpException(
         {
@@ -82,7 +90,8 @@ export class CodegenController {
       const response = await this.codegenOrchestrator.generateSmartContract(request);
 
       if (response.success) {
-        await this.settlePcttCharge(userId, estimate);
+        const idempotencyKey = this.resolveIdempotencyKey(req, userId, request);
+        await this.settlePcttCharge(userId, estimate, idempotencyKey);
       }
 
       if (response.success) {
@@ -134,7 +143,8 @@ export class CodegenController {
     const response = await this.codegenOrchestrator.generateSmartContract(codeGenRequest);
 
     if (response.success) {
-      await this.settlePcttCharge(userId, estimate);
+      const idempotencyKey = this.resolveIdempotencyKey(req, userId, request);
+      await this.settlePcttCharge(userId, estimate, idempotencyKey);
     }
 
     return response;

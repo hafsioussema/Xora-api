@@ -9,6 +9,7 @@ import { AuthModule } from './auth/auth.module';
 import { UsersModule } from './users/users.module';
 import { NFTModule } from './nft/nft.module';
 import { AnalysisModule } from './analysis/analysis.module';
+import { BillingModule } from './billing/billing.module';
 import { TemplateModule } from './templates/template.module';
 import { CodegenModule } from './codegen/codegen.module';
 import { IntegrationModule } from './integration/integration.module';
@@ -57,6 +58,7 @@ const isRedisEnabled = ['true', '1', 'yes', 'on'].includes(
     }), NFTModule, WorkflowsModule, TeachableModule] : []),
     AuthModule,
     UsersModule,
+    BillingModule,
     AnalysisModule,
     TemplateModule,
     CodegenModule,

@@ -15,6 +15,7 @@ import {
     HttpException,
     HttpStatus,
 } from '@nestjs/common';
+import { createHash } from 'crypto';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { ApiTags, ApiOperation, ApiResponse, ApiBearerAuth, ApiParam, ApiQuery, ApiConsumes } from '@nestjs/swagger';
 import { WorkflowsService } from './workflows.service';
@@ -42,6 +43,13 @@ export class WorkflowsController {
     // ════════════════════════════════════════════════════
     //  CRUD
     // ════════════════════════════════════════════════════
+
+    private resolveIdempotencyKey(req: any, userId: string, payload: any): string {
+        const key = req?.headers?.['x-idempotency-key'];
+        if (key && typeof key === 'string') return key;
+        const hash = createHash('sha256').update(userId + JSON.stringify(payload || {})).digest('hex');
+        return `auto-${hash}`;
+    }
 
     @Post()
     @ApiBearerAuth('JWT')
@@ -324,7 +332,8 @@ export class WorkflowsController {
             !!body.forceApply,
         );
 
-        const settlement = await this.pctBillingService.settleCharge(userId, estimate);
+        const idempotencyKey = this.resolveIdempotencyKey(req, userId, { workflowId: id, instruction: body.instruction });
+        const settlement = await this.pctBillingService.settleCharge(userId, estimate, idempotencyKey);
         if (!settlement) {
             throw new HttpException(
                 {
@@ -481,7 +490,8 @@ export class WorkflowsController {
                 userId,
             );
 
-            const settlement = await this.pctBillingService.settleCharge(userId, estimate);
+            const idempotencyKey = this.resolveIdempotencyKey(req, userId, { workflowId });
+            const settlement = await this.pctBillingService.settleCharge(userId, estimate, idempotencyKey);
             if (!settlement) {
                 throw new HttpException(
                     {

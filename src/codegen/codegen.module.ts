@@ -15,10 +15,10 @@ import { ProjectExporterService } from './services/project-exporter.service';
 import { GeminiService } from './services/gemini.service';
 import { GithubPublisherService } from './services/github-publisher.service';
 import { WebMakerGateway } from './web-maker.gateway';
-import { PctBillingService } from '../billing/pct-billing.service';
+import { BillingModule } from '../billing/billing.module';
 
 @Module({
-    imports: [ConfigModule, UsersModule, AuthModule],
+    imports: [ConfigModule, UsersModule, AuthModule, BillingModule],
     controllers: [CodegenController, VisualEditorController, WebMakerController],
     providers: [
         AICodeGenerationOrchestratorService,
@@ -31,7 +31,6 @@ import { PctBillingService } from '../billing/pct-billing.service';
         GeminiService,
         GithubPublisherService,
         WebMakerGateway,
-        PctBillingService,
     ],
     exports: [AICodeGenerationOrchestratorService, HardhatCompilerService, GeminiService],
 })

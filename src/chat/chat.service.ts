@@ -402,8 +402,9 @@ Tone: concise, technical, cyberpunk/hacker but helpful.
       // Import HttpService dynamically or use axios directly
       const axios = (await import('axios')).default;
       
-      // Fetch from our own news endpoint
-      const response = await axios.get('http://localhost:3001/api/news?limit=5');
+      // Fetch from our own news endpoint (using dynamic port for Docker/Prod support)
+      const port = process.env.PORT || 3001;
+      const response = await axios.get(`http://127.0.0.1:${port}/api/news?limit=5`);
       const articles = response.data?.articles || [];
       
       if (articles.length === 0) {

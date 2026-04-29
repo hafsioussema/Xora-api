@@ -77,6 +77,16 @@ export class TeachableController {
         return this.teachableService.generateShareLink(req.user.sub || req.user.userId, id);
     }
 
+    // ── Advanced Training PCTT Deduction ──
+
+    @UseGuards(JwtAuthGuard)
+    @Post('deduct-training')
+    async deductForTraining(
+        @Request() req: { user: { sub: string; userId: string } },
+    ) {
+        return this.teachableService.deductForAdvancedTraining(req.user.sub || req.user.userId);
+    }
+
     // ── API Deployment ──
 
     @UseGuards(JwtAuthGuard)

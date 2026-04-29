@@ -165,7 +165,7 @@ export class MigrationController {
     });
   }
 
-  // ── POST /migration/migrate — Full migration pipeline (JWT required, PCT deduction) ──
+  // ── POST /migration/migrate — Full migration pipeline (JWT required, PCTT deduction) ──
   @Post('migrate')
   @UseGuards(JwtAuthGuard)
   async migrateContract(@Body() dto: MigrateContractDto, @Req() req: any) {

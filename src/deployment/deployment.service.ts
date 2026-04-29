@@ -639,8 +639,8 @@ export class DeploymentService {
   }
 
   /**
-   * Purchase PCT tokens by transferring HBAR
-   * Rate: 1 HBAR = 100 PCT (configurable)
+   * Purchase PCTT tokens by transferring HBAR
+   * Rate: 1 HBAR = 100 PCTT (configurable)
    */
   async purchaseTokens(
     accountId: string,

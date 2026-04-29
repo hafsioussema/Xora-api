@@ -7,13 +7,13 @@ export class ChatMessage {
   @Prop({ required: true })
   id: string;
 
-  @Prop({ required: true })
+  @Prop({ type: String, required: true, enum: ['user', 'model', 'assistant'] })
   role: 'user' | 'model' | 'assistant';
 
   @Prop({ required: true })
   content: string;
 
-  @Prop({ required: true, default: 'text' })
+  @Prop({ type: String, required: true, default: 'text', enum: ['text', 'tool_call', 'error', 'cost_confirm'] })
   type: 'text' | 'tool_call' | 'error' | 'cost_confirm';
 
   @Prop()

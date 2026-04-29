@@ -112,7 +112,7 @@ export class WebMakerGateway implements OnGatewayInit, OnGatewayConnection, OnGa
     private readonly configService: ConfigService,
     private readonly usersService: UsersService,
   ) {
-    this.webMakerCost = Number(this.configService.get<string>('WEBMAKER_PCT_COST', '15'));
+    this.webMakerCost = Number(this.configService.get<string>('WEBMAKER_PCTT_COST', '15'));
     this.freeTrialLimit = Number(this.configService.get<string>('WEBMAKER_FREE_TRIAL_LIMIT', '3'));
   }
 

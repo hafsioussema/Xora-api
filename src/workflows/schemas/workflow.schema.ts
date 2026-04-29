@@ -5,6 +5,46 @@ import { WorkflowVersion, WorkflowVersionSchema } from './workflow-version.schem
 
 export type WorkflowDocument = Workflow & Document;
 
+@Schema({ _id: false })
+export class WorkflowAssistantMessage {
+  @Prop({ required: true })
+  id: string;
+
+  @Prop({ type: String, required: true, enum: ['user', 'assistant'] })
+  role: 'user' | 'assistant';
+
+  @Prop({ required: true })
+  content: string;
+
+  @Prop({ type: String, required: true, default: 'message', enum: ['message', 'clarification', 'proposal', 'status'] })
+  type: 'message' | 'clarification' | 'proposal' | 'status';
+
+  @Prop({ default: Date.now })
+  createdAt: Date;
+}
+
+const WorkflowAssistantMessageSchema = SchemaFactory.createForClass(WorkflowAssistantMessage);
+
+@Schema({ _id: false })
+export class WorkflowAssistantThread {
+  @Prop({ type: [WorkflowAssistantMessageSchema], default: [] })
+  messages: WorkflowAssistantMessage[];
+
+  @Prop({ default: false })
+  readyToApply: boolean;
+
+  @Prop({ type: String, default: null })
+  pendingInstruction?: string | null;
+
+  @Prop({ type: String, default: null })
+  pendingSuggestion?: string | null;
+
+  @Prop({ default: Date.now })
+  updatedAt: Date;
+}
+
+const WorkflowAssistantThreadSchema = SchemaFactory.createForClass(WorkflowAssistantThread);
+
 @Schema({ timestamps: true })
 export class Workflow {
   @ApiProperty({ example: 'Bot Immobilier', description: 'Nom du workflow' })
@@ -58,6 +98,10 @@ export class Workflow {
   @ApiProperty({ description: 'ID of the currently active version' })
   @Prop({ type: Types.ObjectId })
   currentVersionId: Types.ObjectId;
+
+  @ApiProperty({ description: 'Workflow-scoped assistant conversation state', required: false })
+  @Prop({ type: WorkflowAssistantThreadSchema, default: () => ({ messages: [], readyToApply: false, pendingInstruction: null, pendingSuggestion: null }) })
+  assistantThread?: WorkflowAssistantThread;
 }
 
 export const WorkflowSchema = SchemaFactory.createForClass(Workflow);

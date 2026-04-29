@@ -7,11 +7,57 @@ import { User, UserDocument } from '../users/schemas/user.schema';
 import { CreateWorkflowDto } from './dto/create-workflow.dto';
 import { TelegramAdapter } from './adapters/platforms/telegram.adapter';
 import { N8nService } from './services/n8n.service';
+import { EditorSessionService } from './services/editor-session.service';
 import { TwilioService } from './services/twilio.service';
 import { DiscordService } from './services/discord.service';
 import { GoogleOAuthService } from './services/google-oauth.service';
 import { AIWorkflowOrchestratorService } from '../ai/services/ai-workflow-orchestrator.service';
 import { randomUUID } from 'crypto';
+
+const WORKFLOW_ASSISTANT_FREE_MESSAGES_PER_DAY = 3;
+
+type WorkflowAssistantMessageType = 'message' | 'clarification' | 'proposal' | 'status';
+
+type WorkflowObjectIdLike = {
+    _id?: { toString?: () => string } | string;
+};
+
+export interface WorkflowAssistantMessageView {
+    id: string;
+    role: 'user' | 'assistant';
+    content: string;
+    type: WorkflowAssistantMessageType;
+    createdAt: string;
+}
+
+export interface WorkflowAssistantUsage {
+    todayUserMessages: number;
+    freeDailyLimit: number;
+    willChargeOnApply: boolean;
+}
+
+export interface WorkflowAssistantThreadPayload {
+    workflowId: string;
+    readyToApply: boolean;
+    pendingInstruction?: string | null;
+    pendingSuggestion?: string | null;
+    messages: WorkflowAssistantMessageView[];
+    usage: WorkflowAssistantUsage;
+}
+
+export interface WorkflowAssistantMessageResult {
+    success: boolean;
+    assistantMessage: WorkflowAssistantMessageView;
+    thread: WorkflowAssistantThreadPayload;
+}
+
+export interface WorkflowAssistantApplyResult {
+    success: boolean;
+    message: string;
+    workflow: any;
+    appliedInstruction: string;
+    thread: WorkflowAssistantThreadPayload;
+}
 
 @Injectable()
 export class WorkflowsService {
@@ -27,6 +73,7 @@ export class WorkflowsService {
         private googleOAuthService: GoogleOAuthService,
         private configService: ConfigService,
         private orchestratorService: AIWorkflowOrchestratorService,
+        private editorSessionService: EditorSessionService,
     ) { }
 
     async create(createWorkflowDto: CreateWorkflowDto, userId: string): Promise<Workflow> {
@@ -145,12 +192,48 @@ export class WorkflowsService {
                 { ...metadata, googleSheetsCredId, gmailCredId, googleCalendarCredId },
             );
 
+            const persistedWorkflowJson =
+                result?.n8nWorkflowJson &&
+                    typeof result.n8nWorkflowJson === 'object' &&
+                    !Array.isArray(result.n8nWorkflowJson)
+                    ? {
+                        name:
+                            typeof result.n8nWorkflowJson.name === 'string' && result.n8nWorkflowJson.name.trim().length > 0
+                                ? result.n8nWorkflowJson.name
+                                : createWorkflowDto.name,
+                        nodes: Array.isArray(result.n8nWorkflowJson.nodes)
+                            ? result.n8nWorkflowJson.nodes
+                            : [],
+                        connections:
+                            result.n8nWorkflowJson.connections &&
+                                typeof result.n8nWorkflowJson.connections === 'object' &&
+                                !Array.isArray(result.n8nWorkflowJson.connections)
+                                ? result.n8nWorkflowJson.connections
+                                : {},
+                        settings:
+                            result.n8nWorkflowJson.settings &&
+                                typeof result.n8nWorkflowJson.settings === 'object' &&
+                                !Array.isArray(result.n8nWorkflowJson.settings)
+                                ? result.n8nWorkflowJson.settings
+                                : {},
+                    }
+                    : {
+                        name: createWorkflowDto.name,
+                        nodes: [],
+                        connections: {},
+                        settings: {},
+                    };
+
+            this.logger.log(
+                `Persisting workflow ${createWorkflowDto.name} with nodes=${persistedWorkflowJson.nodes.length} connections=${Object.keys(persistedWorkflowJson.connections).length}`,
+            );
+
             const createdWorkflow = new this.workflowModel({
                 ...createWorkflowDto,
                 userId,
                 n8nWorkflowId: result.n8nWorkflowId,
                 n8nActive: result.n8nActive,
-                n8nWorkflowJson: result.n8nWorkflowJson,
+                n8nWorkflowJson: persistedWorkflowJson,
                 templateId: createWorkflowDto.templateId,
                 metadata, // Save the updated metadata with WEBHOOK_ID
                 webhookConfigStatus: 'pending'
@@ -198,6 +281,21 @@ export class WorkflowsService {
                 // Save the updated status
                 await savedWorkflow.save();
             }
+
+            // Add the new workflow to the user's editor session(s)
+            const workflowId =
+                (savedWorkflow as WorkflowObjectIdLike)?._id &&
+                typeof (savedWorkflow as WorkflowObjectIdLike)._id === 'object' &&
+                typeof (savedWorkflow as WorkflowObjectIdLike)._id?.toString === 'function'
+                    ? (savedWorkflow as WorkflowObjectIdLike)._id.toString()
+                    : String((savedWorkflow as WorkflowObjectIdLike)?._id || '');
+
+            if (!workflowId) {
+                this.logger.warn(`Unable to resolve workflow id for session update (userId=${userId})`);
+                return savedWorkflow;
+            }
+
+            await this.editorSessionService.addWorkflowToUserSessions(userId, workflowId);
 
             return savedWorkflow;
         } catch (error: any) {
@@ -551,6 +649,205 @@ export class WorkflowsService {
         return results.filter((v, i, a) => a.findIndex(t => t.id === v.id) === i);
     }
 
+    async getAssistantThread(id: string, userId: string): Promise<WorkflowAssistantThreadPayload> {
+        const workflow = await this.findOne(id, userId) as any;
+        if (!workflow) {
+            throw new HttpException('Workflow not found', HttpStatus.NOT_FOUND);
+        }
+
+        const thread = this.ensureAssistantThread(workflow);
+        const usage = await this.getAssistantUsageForUser(userId);
+
+        return {
+            workflowId: workflow._id?.toString?.() || id,
+            readyToApply: !!thread.readyToApply,
+            pendingInstruction: thread.pendingInstruction || null,
+            pendingSuggestion: thread.pendingSuggestion || null,
+            messages: (thread.messages || []).map((msg: any) => this.toAssistantMessageView(msg)),
+            usage,
+        };
+    }
+
+    async getAssistantUsageForWorkflow(id: string, userId: string): Promise<WorkflowAssistantUsage> {
+        const workflow = await this.findOne(id, userId) as any;
+        if (!workflow) {
+            throw new HttpException('Workflow not found', HttpStatus.NOT_FOUND);
+        }
+        return this.getAssistantUsageForUser(userId);
+    }
+
+    async sendAssistantMessage(
+        id: string,
+        userId: string,
+        message: string,
+    ): Promise<WorkflowAssistantMessageResult> {
+        const workflow = await this.findOne(id, userId) as any;
+        if (!workflow) {
+            throw new HttpException('Workflow not found', HttpStatus.NOT_FOUND);
+        }
+
+        const cleanedMessage = String(message || '').trim();
+        if (!cleanedMessage) {
+            throw new HttpException('message is required', HttpStatus.BAD_REQUEST);
+        }
+
+        const thread = this.ensureAssistantThread(workflow);
+        const now = new Date();
+
+        const userMessage = {
+            id: randomUUID(),
+            role: 'user' as const,
+            content: cleanedMessage,
+            type: 'message' as const,
+            createdAt: now,
+        };
+        thread.messages.push(userMessage as any);
+
+        let assistantType: WorkflowAssistantMessageType = 'clarification';
+        let assistantContent = '';
+
+        const conversationInstruction = this.buildAssistantInstruction(thread.messages || []);
+        const needsClarification = this.shouldAskClarification(cleanedMessage, thread.messages || []);
+
+        if (needsClarification) {
+            assistantType = 'clarification';
+            assistantContent = this.buildClarificationPrompt(cleanedMessage);
+            thread.readyToApply = false;
+            thread.pendingInstruction = null;
+            thread.pendingSuggestion = null;
+        } else {
+            const latest = await this.getLatestWorkflowFromN8nOrThrow(workflow);
+
+            let generated: any;
+            try {
+                generated = await this.orchestratorService.generateWorkflow(
+                    conversationInstruction,
+                    'edit',
+                    latest,
+                    { forceApply: false },
+                );
+            } catch (error: any) {
+                throw new HttpException(
+                    `AI generation failed: ${error?.message || 'unknown error'}`,
+                    HttpStatus.BAD_REQUEST,
+                );
+            }
+
+            if (generated?.mode === 'apply') {
+                assistantType = 'proposal';
+                assistantContent = this.buildApplyReadyConfirmation(
+                    cleanedMessage,
+                    generated?.suggestion,
+                    generated?.explanation,
+                );
+                thread.readyToApply = true;
+                thread.pendingInstruction = conversationInstruction;
+                thread.pendingSuggestion = generated?.suggestion || null;
+            } else {
+                assistantType = 'clarification';
+                assistantContent = generated?.explanation
+                    || generated?.suggestion
+                    || 'I need one more detail before applying changes. Can you clarify what to update first?';
+                thread.readyToApply = false;
+                thread.pendingInstruction = null;
+                thread.pendingSuggestion = generated?.suggestion || null;
+            }
+        }
+
+        const assistantMessage = {
+            id: randomUUID(),
+            role: 'assistant' as const,
+            content: assistantContent,
+            type: assistantType,
+            createdAt: new Date(),
+        };
+        thread.messages.push(assistantMessage as any);
+
+        if (thread.messages.length > 120) {
+            thread.messages = thread.messages.slice(-120);
+        }
+
+        thread.updatedAt = new Date();
+        workflow.assistantThread = thread;
+        workflow.markModified('assistantThread');
+        await workflow.save();
+
+        const usage = await this.getAssistantUsageForUser(userId);
+        return {
+            success: true,
+            assistantMessage: this.toAssistantMessageView(assistantMessage),
+            thread: {
+                workflowId: workflow._id?.toString?.() || id,
+                readyToApply: !!thread.readyToApply,
+                pendingInstruction: thread.pendingInstruction || null,
+                pendingSuggestion: thread.pendingSuggestion || null,
+                messages: (thread.messages || []).map((msg: any) => this.toAssistantMessageView(msg)),
+                usage,
+            },
+        };
+    }
+
+    async applyAssistantChanges(
+        id: string,
+        userId: string,
+        instruction?: string,
+    ): Promise<WorkflowAssistantApplyResult> {
+        const workflow = await this.findOne(id, userId) as any;
+        if (!workflow) {
+            throw new HttpException('Workflow not found', HttpStatus.NOT_FOUND);
+        }
+
+        const thread = this.ensureAssistantThread(workflow);
+        const instructionToApply = String(instruction || thread.pendingInstruction || '').trim();
+        if (!instructionToApply) {
+            throw new HttpException(
+                'No pending instruction to apply. Send a message first.',
+                HttpStatus.BAD_REQUEST,
+            );
+        }
+
+        const applyResult = await this.editWorkflowWithAi(id, userId, instructionToApply, true);
+
+        const statusMessage = {
+            id: randomUUID(),
+            role: 'assistant' as const,
+            content: applyResult.message || 'Workflow updated successfully.',
+            type: 'status' as const,
+            createdAt: new Date(),
+        };
+
+        thread.messages.push(statusMessage as any);
+        if (thread.messages.length > 120) {
+            thread.messages = thread.messages.slice(-120);
+        }
+
+        thread.readyToApply = false;
+        thread.pendingInstruction = null;
+        thread.pendingSuggestion = null;
+        thread.updatedAt = new Date();
+
+        workflow.assistantThread = thread;
+        workflow.markModified('assistantThread');
+        await workflow.save();
+
+        const usage = await this.getAssistantUsageForUser(userId);
+
+        return {
+            success: true,
+            message: applyResult.message || 'Workflow updated successfully.',
+            workflow: applyResult.workflow,
+            appliedInstruction: instructionToApply,
+            thread: {
+                workflowId: workflow._id?.toString?.() || id,
+                readyToApply: !!thread.readyToApply,
+                pendingInstruction: thread.pendingInstruction || null,
+                pendingSuggestion: thread.pendingSuggestion || null,
+                messages: (thread.messages || []).map((msg: any) => this.toAssistantMessageView(msg)),
+                usage,
+            },
+        };
+    }
+
     /**
      * Edit workflow with AI assistance using unified orchestrator
      * Delegates to AIWorkflowOrchestratorService with 'edit' mode
@@ -578,6 +875,8 @@ export class WorkflowsService {
         if (!latest) {
             throw new HttpException('Workflow not found in n8n', HttpStatus.NOT_FOUND);
         }
+
+        const latestNodeCount = Array.isArray(latest?.nodes) ? latest.nodes.length : 0;
 
         this.logger.log(`🤖 Calling AI orchestrator in edit mode...`);
         let result: any;
@@ -620,6 +919,16 @@ export class WorkflowsService {
             throw new HttpException('AI returned invalid workflow structure: connections must be an object', HttpStatus.BAD_REQUEST);
         }
 
+        const generatedNodeCount = generatedWorkflow.nodes.length;
+        if (latestNodeCount > 0 && generatedNodeCount === 0) {
+            throw new HttpException(
+                'AI returned an empty workflow update. Please provide a more specific instruction.',
+                HttpStatus.BAD_REQUEST,
+            );
+        }
+
+        generatedWorkflow = this.ensureWorkflowNodeIds(generatedWorkflow, latest);
+
         // Normalize connections: if keys are node names instead of IDs, map them to IDs
         generatedWorkflow = this.normalizeWorkflowConnections(generatedWorkflow);
 
@@ -635,6 +944,14 @@ export class WorkflowsService {
             active: latest.active !== undefined ? latest.active : true,
         };
 
+        const mergedNodeCount = Array.isArray(mergedWorkflow?.nodes) ? mergedWorkflow.nodes.length : 0;
+        if (latestNodeCount > 0 && mergedNodeCount === 0) {
+            throw new HttpException(
+                'Refusing to apply an empty workflow update to avoid data loss.',
+                HttpStatus.BAD_REQUEST,
+            );
+        }
+
         this.logger.log(`📤 Updating workflow in n8n...`);
         try {
             await this.n8nService.updateWorkflow(workflow.n8nWorkflowId, mergedWorkflow);
@@ -645,10 +962,31 @@ export class WorkflowsService {
 
         let updated: any;
         try {
-            updated = await this.n8nService.getWorkflow(workflow.n8nWorkflowId);
+            updated = await this.getWorkflowWithRetry(workflow.n8nWorkflowId, mergedNodeCount);
         } catch (error) {
             this.logger.error(`Failed to fetch updated workflow: ${error.message}`);
             throw new HttpException(`Failed to fetch updated workflow: ${error.message}`, HttpStatus.BAD_REQUEST);
+        }
+
+        const updatedNodeCount = Array.isArray(updated?.nodes) ? updated.nodes.length : 0;
+        if (mergedNodeCount > 0 && updatedNodeCount === 0) {
+            this.logger.error(
+                `Applied workflow appears empty after update (expected ~${mergedNodeCount} nodes). Rolling back to previous version...`,
+            );
+
+            try {
+                await this.n8nService.updateWorkflow(workflow.n8nWorkflowId, latest);
+                await this.sleep(350);
+            } catch (rollbackError: any) {
+                this.logger.error(
+                    `Rollback failed for workflow ${workflow.n8nWorkflowId}: ${rollbackError?.message || rollbackError}`,
+                );
+            }
+
+            throw new HttpException(
+                'AI apply returned an empty workflow. Previous workflow was restored. Please retry with a clearer instruction.',
+                HttpStatus.BAD_REQUEST,
+            );
         }
 
         // Update in MongoDB
@@ -668,6 +1006,313 @@ export class WorkflowsService {
             message: result.explanation,
             workflow: updated,
         };
+    }
+
+    private ensureWorkflowNodeIds(workflow: any, latestWorkflow: any): any {
+        if (!workflow || typeof workflow !== 'object' || !Array.isArray(workflow.nodes)) {
+            return workflow;
+        }
+
+        const existingIdByName = new Map<string, string>();
+        if (Array.isArray(latestWorkflow?.nodes)) {
+            for (const node of latestWorkflow.nodes) {
+                if (node?.name && node?.id) {
+                    existingIdByName.set(String(node.name), String(node.id));
+                }
+            }
+        }
+
+        const usedIds = new Set<string>();
+        const normalizedNodes = workflow.nodes.map((rawNode: any, index: number) => {
+            const node = rawNode && typeof rawNode === 'object' ? { ...rawNode } : {};
+
+            let id = node?.id ? String(node.id) : '';
+            if (!id && node?.name && existingIdByName.has(String(node.name))) {
+                id = existingIdByName.get(String(node.name)) || '';
+            }
+            if (!id) {
+                id = randomUUID();
+            }
+
+            while (usedIds.has(id)) {
+                id = randomUUID();
+            }
+            usedIds.add(id);
+
+            node.id = id;
+            if (!node.name || typeof node.name !== 'string') {
+                node.name = `Node ${index + 1}`;
+            }
+
+            return node;
+        });
+
+        return {
+            ...workflow,
+            nodes: normalizedNodes,
+        };
+    }
+
+    private async getWorkflowWithRetry(n8nWorkflowId: string, expectedNodeCount: number): Promise<any> {
+        const maxAttempts = expectedNodeCount > 0 ? 5 : 1;
+        let lastWorkflow: any = null;
+
+        for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+            const workflow = await this.n8nService.getWorkflow(n8nWorkflowId);
+            lastWorkflow = workflow;
+
+            const currentNodeCount = Array.isArray(workflow?.nodes) ? workflow.nodes.length : 0;
+            if (expectedNodeCount <= 0 || currentNodeCount > 0) {
+                if (attempt > 1) {
+                    this.logger.log(
+                        `Workflow ${n8nWorkflowId} became ready on attempt ${attempt}/${maxAttempts} (nodes=${currentNodeCount})`,
+                    );
+                }
+                return workflow;
+            }
+
+            if (attempt < maxAttempts) {
+                this.logger.warn(
+                    `Workflow ${n8nWorkflowId} fetched empty on attempt ${attempt}/${maxAttempts}; retrying...`,
+                );
+                await this.sleep(350);
+            }
+        }
+
+        return lastWorkflow;
+    }
+
+    private async sleep(ms: number): Promise<void> {
+        await new Promise((resolve) => setTimeout(resolve, ms));
+    }
+
+    private ensureAssistantThread(workflow: any): any {
+        if (!workflow.assistantThread || typeof workflow.assistantThread !== 'object') {
+            workflow.assistantThread = {
+                messages: [],
+                readyToApply: false,
+                pendingInstruction: null,
+                pendingSuggestion: null,
+                updatedAt: new Date(),
+            };
+            return workflow.assistantThread;
+        }
+
+        if (!Array.isArray(workflow.assistantThread.messages)) {
+            workflow.assistantThread.messages = [];
+        }
+
+        if (typeof workflow.assistantThread.readyToApply !== 'boolean') {
+            workflow.assistantThread.readyToApply = false;
+        }
+
+        if (workflow.assistantThread.pendingInstruction === undefined) {
+            workflow.assistantThread.pendingInstruction = null;
+        }
+
+        if (workflow.assistantThread.pendingSuggestion === undefined) {
+            workflow.assistantThread.pendingSuggestion = null;
+        }
+
+        if (!workflow.assistantThread.updatedAt) {
+            workflow.assistantThread.updatedAt = new Date();
+        }
+
+        return workflow.assistantThread;
+    }
+
+    private toAssistantMessageView(msg: any): WorkflowAssistantMessageView {
+        return {
+            id: String(msg?.id || randomUUID()),
+            role: msg?.role === 'assistant' ? 'assistant' : 'user',
+            content: String(msg?.content || ''),
+            type: (msg?.type || 'message') as WorkflowAssistantMessageType,
+            createdAt: new Date(msg?.createdAt || Date.now()).toISOString(),
+        };
+    }
+
+    private async getAssistantUsageForUser(userId: string): Promise<WorkflowAssistantUsage> {
+        const todayUserMessages = await this.countTodayUserMessagesForUser(userId);
+        return {
+            todayUserMessages,
+            freeDailyLimit: WORKFLOW_ASSISTANT_FREE_MESSAGES_PER_DAY,
+            willChargeOnApply: todayUserMessages > WORKFLOW_ASSISTANT_FREE_MESSAGES_PER_DAY,
+        };
+    }
+
+    private async countTodayUserMessagesForUser(userId: string): Promise<number> {
+        const startOfDay = new Date();
+        startOfDay.setHours(0, 0, 0, 0);
+
+        const workflows = await this.workflowModel
+            .find(
+                {
+                    userId,
+                    'assistantThread.messages.createdAt': { $gte: startOfDay },
+                },
+                {
+                    assistantThread: 1,
+                },
+            )
+            .lean();
+
+        let total = 0;
+        for (const workflow of workflows || []) {
+            const messages = (workflow as any)?.assistantThread?.messages || [];
+            for (const msg of messages) {
+                if (msg?.role !== 'user') {
+                    continue;
+                }
+                const ts = new Date(msg?.createdAt || 0);
+                if (Number.isNaN(ts.getTime())) {
+                    continue;
+                }
+                if (ts >= startOfDay) {
+                    total += 1;
+                }
+            }
+        }
+
+        return total;
+    }
+
+    private shouldAskClarification(message: string, messages: any[]): boolean {
+        const trimmed = (message || '').trim().toLowerCase();
+        if (!trimmed) {
+            return true;
+        }
+
+        const hasFewTokens = trimmed.split(/\s+/).filter(Boolean).length < 5;
+        const vagueKeywords = /(improve|optimize|fix|make better|upgrade|update it|clean this|enhance)/i.test(trimmed);
+        const hasSpecificAction = /(add|remove|replace|rename|connect|set|change|create|route|if|when|retry|http|webhook|slack|email|discord|whatsapp|telegram|google sheets|node)/i.test(trimmed);
+        const hasExplicitReplacement = /(change|replace|switch|swap|migrate)\s+.+\s+(to|with)\s+.+/i.test(trimmed);
+        const answeredPriorClarification = this.didAnswerLastClarification(trimmed, messages || []);
+        const recentUserTurns = (messages || []).filter((m: any) => m?.role === 'user').slice(-3).length;
+
+        if ((hasExplicitReplacement || answeredPriorClarification) && hasSpecificAction) {
+            return false;
+        }
+
+        if (hasFewTokens && !hasExplicitReplacement && !answeredPriorClarification) {
+            return true;
+        }
+
+        if (vagueKeywords && !hasSpecificAction) {
+            return true;
+        }
+
+        if (recentUserTurns <= 1 && !hasSpecificAction) {
+            return true;
+        }
+
+        return false;
+    }
+
+    private didAnswerLastClarification(message: string, messages: any[]): boolean {
+        if (!Array.isArray(messages) || messages.length === 0) {
+            return false;
+        }
+
+        const lastAssistant = [...messages].reverse().find((m: any) => m?.role === 'assistant');
+        if (!lastAssistant) {
+            return false;
+        }
+
+        const assistantText = String(lastAssistant?.content || '').toLowerCase();
+        const askedClarification =
+            lastAssistant?.type === 'clarification'
+            || /clarify|which node|exact rule|expected output|before i apply/i.test(assistantText);
+
+        if (!askedClarification) {
+            return false;
+        }
+
+        const providedActionableFollowup = /(change|replace|switch|swap|migrate|add|remove|rename|to|node|if|when|retry|slack|discord|telegram|whatsapp|webhook|http|email)/i.test(
+            message,
+        );
+
+        return providedActionableFollowup;
+    }
+
+    private buildClarificationPrompt(message: string): string {
+        const normalized = (message || '').trim();
+        if (!normalized) {
+            return 'What exact change should I apply first? Tell me target node(s), trigger condition, and expected output.';
+        }
+
+        return `I can do that. Before I apply anything, please clarify three details: 1) which node(s) to change, 2) the exact rule/condition, and 3) expected output.`;
+    }
+
+    private buildApplyReadyConfirmation(
+        userMessage: string,
+        suggestion?: string,
+        explanation?: string,
+    ): string {
+        const conciseAction = this.summarizeAction(userMessage, suggestion);
+        const intro = conciseAction
+            ? `Understood: ${conciseAction}.`
+            : 'Understood.';
+        const detail = explanation && explanation.trim().length > 0
+            ? ` ${explanation.trim()}`
+            : '';
+
+        return `${intro}${detail} I am ready to apply these changes.`;
+    }
+
+    private summarizeAction(userMessage: string, suggestion?: string): string | null {
+        const source = `${suggestion || ''} ${userMessage || ''}`.trim();
+        if (!source) {
+            return null;
+        }
+
+        const normalized = source.replace(/\s+/g, ' ').trim();
+        const replacementMatch = normalized.match(/(?:change|replace|switch|swap|migrate)\s+(.+?)\s+(?:to|with)\s+(.+?)(?:[\.,;!?]|$)/i);
+        if (replacementMatch && replacementMatch[1] && replacementMatch[2]) {
+            const from = replacementMatch[1].trim();
+            const to = replacementMatch[2].trim();
+            if (from && to) {
+                return `replace ${from} with ${to}`;
+            }
+        }
+
+        const clipped = normalized.length > 120 ? `${normalized.slice(0, 117)}...` : normalized;
+        return clipped;
+    }
+
+    private buildAssistantInstruction(messages: any[]): string {
+        const recent = (messages || []).slice(-10);
+        const lines = recent.map((msg: any) => {
+            const role = msg?.role === 'assistant' ? 'Assistant' : 'User';
+            const content = String(msg?.content || '').trim();
+            return `${role}: ${content}`;
+        });
+
+        return [
+            'Use this conversation context to edit the workflow.',
+            ...lines,
+        ].join('\n');
+    }
+
+    private async getLatestWorkflowFromN8nOrThrow(workflow: any): Promise<any> {
+        if (!workflow?.n8nWorkflowId) {
+            throw new HttpException('Workflow not found or missing n8n connection', HttpStatus.NOT_FOUND);
+        }
+
+        try {
+            const latest = await this.n8nService.getWorkflow(workflow.n8nWorkflowId);
+            if (!latest) {
+                throw new HttpException('Workflow not found in n8n', HttpStatus.NOT_FOUND);
+            }
+            return latest;
+        } catch (error: any) {
+            if (error instanceof HttpException) {
+                throw error;
+            }
+            throw new HttpException(
+                `Could not fetch workflow from n8n: ${error?.message || 'unknown error'}`,
+                HttpStatus.BAD_REQUEST,
+            );
+        }
     }
 
     /**

@@ -1,7 +1,7 @@
 services:
   promptchain-api:
     # Production image published by GitHub Actions
-    image: ${PROMPTCHAIN_API_IMAGE:-ghcr.io/${GITHUB_REPOSITORY_OWNER:-hafsioussema}/promptchain-api:latest}
+    image: ${XORA_API_IMAGE:-ghcr.io/${GITHUB_REPOSITORY_OWNER:-hafsioussema}/xora-api:latest}
     build: !reset null
     command: ["node", "dist/main.js"]
     pull_policy: always
@@ -20,4 +20,3 @@ services:
       - n8n_network
     depends_on:
       - redis
-      - ollama

@@ -1,4 +1,4 @@
-﻿import { Controller, Post, Get, Body, Param, Logger, UseGuards } from '@nestjs/common';
+import { Controller, Post, Get, Body, Param, Logger, UseGuards } from '@nestjs/common';
 import { DeploymentService } from './deployment.service';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { ApiBearerAuth } from '@nestjs/swagger';
@@ -184,7 +184,7 @@ export class DeploymentController {
 
   /**
    * POST /api/deployment/deduct-coins
-   * Deduct PCT tokens after contract generation (PUBLIC - accountId is proof of ownership)
+   * Deduct PCTT tokens after contract generation (PUBLIC - accountId is proof of ownership)
    */
   @Post('deduct-coins')
   async deductCoins(

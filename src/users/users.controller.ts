@@ -409,7 +409,7 @@ export class UsersController {
 
   /**
    * POST /users/deduct-coins
-   * Déduire des PCT tokens du solde de l'utilisateur connecté
+   * Déduire des PCTT tokens du solde de l'utilisateur connecté
    * ⚠️ REQUIRES JWT — uses authenticated user ID
    */
   @Post('deduct-coins')

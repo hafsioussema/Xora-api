@@ -24,6 +24,7 @@ import { SpeechToTextService } from './services/speech-to-text.service';
 import { WorkflowAnalyzerService } from './services/workflow-analyzer.service';
 import { CreateWorkflowDto } from './dto/create-workflow.dto';
 import { SaveWorkflowVersionDto } from './dto/save-workflow-version.dto';
+import { WorkflowAssistantApplyDto, WorkflowAssistantMessageDto } from './dto/workflow-assistant.dto';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { Workflow } from './schemas/workflow.schema';
 import { PctBillingService } from '../billing/pct-billing.service';
@@ -287,6 +288,131 @@ export class WorkflowsController {
         return this.n8nService.deleteCredential(credentialId);
     }
 
+    @Get(':id/assistant/thread')
+    @ApiBearerAuth('JWT')
+    @ApiOperation({ summary: 'Get workflow assistant conversation thread' })
+    @ApiParam({ name: 'id', description: 'MongoDB Workflow ID' })
+    async getAssistantThread(
+        @Param('id') id: string,
+        @Request() req,
+    ) {
+        const userId = req?.user?.userId;
+        if (!userId) {
+            throw new HttpException('User not authenticated', HttpStatus.UNAUTHORIZED);
+        }
+
+        const thread = await this.workflowsService.getAssistantThread(id, userId);
+        return {
+            success: true,
+            ...thread,
+        };
+    }
+
+    @Post(':id/assistant/message')
+    @ApiBearerAuth('JWT')
+    @ApiOperation({ summary: 'Send a workflow assistant message (clarification-first)' })
+    @ApiParam({ name: 'id', description: 'MongoDB Workflow ID' })
+    async sendAssistantMessage(
+        @Param('id') id: string,
+        @Body() body: WorkflowAssistantMessageDto,
+        @Request() req,
+    ) {
+        const userId = req?.user?.userId;
+        if (!userId) {
+            throw new HttpException('User not authenticated', HttpStatus.UNAUTHORIZED);
+        }
+
+        return this.workflowsService.sendAssistantMessage(id, userId, body.message);
+    }
+
+    @Post(':id/assistant/apply')
+    @ApiBearerAuth('JWT')
+    @ApiOperation({ summary: 'Apply workflow assistant changes (PCTT charged only on apply after 3+ messages/day)' })
+    @ApiParam({ name: 'id', description: 'MongoDB Workflow ID' })
+    async applyAssistantChanges(
+        @Param('id') id: string,
+        @Body() body: WorkflowAssistantApplyDto,
+        @Request() req,
+    ) {
+        const userId = req?.user?.userId;
+        if (!userId) {
+            throw new HttpException('User not authenticated', HttpStatus.UNAUTHORIZED);
+        }
+
+        const threadBefore = await this.workflowsService.getAssistantThread(id, userId);
+        const instruction = (body?.instruction || threadBefore.pendingInstruction || '').trim();
+        if (!instruction) {
+            throw new BadRequestException('No pending instruction to apply');
+        }
+
+        const shouldCharge = threadBefore.usage.todayUserMessages > threadBefore.usage.freeDailyLimit;
+
+        let estimate: ReturnType<PctBillingService['estimate']> | null = null;
+        if (shouldCharge) {
+            estimate = this.pctBillingService.estimate('workflow-ai-edit', instruction);
+            const affordability = await this.pctBillingService.ensureCanAfford(userId, estimate.minimumPct);
+            if (!affordability.canAfford) {
+                throw new HttpException(
+                    {
+                        statusCode: HttpStatus.PAYMENT_REQUIRED,
+                        message: 'Insufficient PCTT balance',
+                        detail: `At least ${estimate.minimumPct} PCTT required. Current balance: ${affordability.balance} PCTT.`,
+                        billing: {
+                            feature: estimate.feature,
+                            complexity: estimate.complexity,
+                            estimatedPct: estimate.estimatedPct,
+                            minPct: estimate.minimumPct,
+                            maxPct: estimate.maximumPct,
+                        },
+                    },
+                    HttpStatus.PAYMENT_REQUIRED,
+                );
+            }
+        }
+
+        const result = await this.workflowsService.applyAssistantChanges(id, userId, body?.instruction);
+
+        if (!shouldCharge || !estimate) {
+            return {
+                ...result,
+                billing: {
+                    charged: false,
+                    waived: true,
+                    reason: 'free-daily-assistant-messages',
+                    threshold: threadBefore.usage.freeDailyLimit,
+                    todayUserMessages: threadBefore.usage.todayUserMessages,
+                },
+            };
+        }
+
+        const settlement = await this.pctBillingService.settleCharge(userId, estimate);
+        if (!settlement) {
+            throw new HttpException(
+                {
+                    statusCode: HttpStatus.CONFLICT,
+                    message: 'Assistant apply succeeded but payment settlement failed',
+                    code: 'PARTIAL_SUCCESS_PAYMENT_FAILED',
+                },
+                HttpStatus.CONFLICT,
+            );
+        }
+
+        return {
+            ...result,
+            billing: {
+                charged: true,
+                chargeId: settlement.chargeId,
+                feature: settlement.feature,
+                complexity: settlement.complexity,
+                chargedPct: settlement.chargedPct,
+                balanceBefore: settlement.balanceBefore,
+                balanceAfter: settlement.balanceAfter,
+                threshold: threadBefore.usage.freeDailyLimit,
+                todayUserMessages: threadBefore.usage.todayUserMessages,
+            },
+        };
+    }
+
     @Post(':id/ai-edit')
     @ApiBearerAuth('JWT')
     @ApiOperation({ summary: 'Edit workflow with natural language using AI' })
@@ -361,7 +487,7 @@ export class WorkflowsController {
 
     @Get(':id/ai-edit/estimate')
     @ApiBearerAuth('JWT')
-    @ApiOperation({ summary: 'Estimate PCT cost for workflow AI edit' })
+    @ApiOperation({ summary: 'Estimate PCTT cost for workflow AI edit' })
     @ApiResponse({ status: 200, description: 'Estimated AI edit cost and affordability' })
     @ApiParam({ name: 'id', description: 'MongoDB Workflow ID' })
     async estimateWorkflowAiEditCost(
@@ -526,7 +652,7 @@ export class WorkflowsController {
 
     @Get(':id/analyze/estimate')
     @ApiBearerAuth('JWT')
-    @ApiOperation({ summary: 'Estimate PCT cost for workflow analysis' })
+    @ApiOperation({ summary: 'Estimate PCTT cost for workflow analysis' })
     @ApiResponse({ status: 200, description: 'Estimated analysis cost and affordability' })
     @ApiParam({ name: 'id', description: 'MongoDB Workflow ID' })
     async estimateWorkflowAnalysisCost(

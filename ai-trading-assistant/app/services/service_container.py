@@ -8,7 +8,7 @@ from typing import Optional
 
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
-from app.services.chat_agent import ChatAgentService
+from app.services.agent.orchestrator import ChatOrchestrator
 from app.services.decision_engine import DecisionEngineService
 from app.services.orchestrators import (
     PredictionOrchestrator,
@@ -26,7 +26,7 @@ class ServiceContainer:
         self._lock = asyncio.Lock()
         self._initialized = False
         self._db: Optional[AsyncIOMotorDatabase] = None
-        self._agent_service: Optional[ChatAgentService] = None
+        self._agent_service: Optional[ChatOrchestrator] = None
         self._decision_engine: Optional[DecisionEngineService] = None
         self._pred_orch: Optional[PredictionOrchestrator] = None
         self._risk_orch: Optional[RiskOrchestrator] = None
@@ -43,7 +43,7 @@ class ServiceContainer:
             if self._initialized and self._agent_service is not None:
                 return
             self._db = db
-            self._agent_service = ChatAgentService(db)
+            self._agent_service = ChatOrchestrator(db)
             self._decision_engine = DecisionEngineService(db)
             self._pred_orch = PredictionOrchestrator(db)
             self._risk_orch = RiskOrchestrator(db)
@@ -54,7 +54,7 @@ class ServiceContainer:
             self._portfolio_orch = PortfolioOrchestrator(db)
             self._initialized = True
 
-    def get_agent_service(self) -> ChatAgentService:
+    def get_agent_service(self) -> ChatOrchestrator:
         if not self._initialized or self._agent_service is None:
             raise RuntimeError("ServiceContainer not initialized")
         return self._agent_service
@@ -112,6 +112,11 @@ class ServiceContainer:
             self._risk_orch = None
             self._expl_orch = None
             self._alert_orch = None
+            if self._data_collector is not None:
+                try:
+                    await self._data_collector.close()
+                except Exception:
+                    pass
             self._data_collector = None
             self._feature_eng = None
             self._portfolio_orch = None

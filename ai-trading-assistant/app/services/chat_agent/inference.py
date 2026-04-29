@@ -7,6 +7,7 @@ from typing import Dict, Any, List
 from app.models.user_memory import UserPreferences, SessionSummary
 from app.services.intent_classifier import UserIntent
 from app.utils.performance_monitor import PerformanceMonitor
+from app.core.tracing import get_correlation_id
 from .utils import IMPROVED_SYSTEM
 
 logger = structlog.get_logger(__name__)
@@ -25,22 +26,55 @@ class ChatAgentInferenceMixin:
         request_timeout_seconds: float | None = None,
         num_predict: int | None = None,
     ) -> str:
+        tenant_id = getattr(self, "default_tenant_id", None) or "default-tenant"
+        workspace_id = getattr(self, "default_workspace_id", None) or "trading-assistant"
+        user_id = getattr(self, "_active_user_id", "anonymous")
+        preflight = await self.llm_governance.preflight(
+            user_id=user_id,
+            tenant_id=tenant_id,
+            workspace_id=workspace_id,
+            requested_model=model or self.gemini_model,
+        )
+        if not preflight.allowed:
+            raise RuntimeError(preflight.reason or "LLM hard quota reached")
+        selected_model = preflight.model
         logger.info(
             "gemini_request_payload",
             extra={
-                "model": model or self.gemini_model,
+                "model": selected_model,
                 "system_chars": len(system_prompt or ""),
                 "context_chars": len(context or ""),
                 "prompt_chars": len(system_prompt or "") + len(context or "") + 2,
+                "budget_throttle_level": preflight.throttle_level,
+                "correlation_id": get_correlation_id(),
             },
         )
-        return await self.gemini_handler.call(
+        started = datetime.now(timezone.utc)
+        output = await self.gemini_handler.call(
             system_prompt,
             context,
-            model=model,
+            model=selected_model,
             request_timeout_seconds=request_timeout_seconds,
             num_predict=num_predict,
         )
+        usage = self.gemini_handler.get_last_usage_metadata()
+        prompt_tokens = int(usage.get("promptTokenCount") or 0)
+        completion_tokens = int(usage.get("candidatesTokenCount") or 0)
+        total_tokens = int(usage.get("totalTokenCount") or (prompt_tokens + completion_tokens))
+        latency_ms = int((datetime.now(timezone.utc) - started).total_seconds() * 1000)
+        await self.llm_governance.record_usage(
+            user_id=user_id,
+            tenant_id=tenant_id,
+            workspace_id=workspace_id,
+            model=selected_model,
+            operation="chat_inference",
+            prompt_tokens=prompt_tokens,
+            completion_tokens=completion_tokens,
+            total_tokens=total_tokens,
+            latency_ms=latency_ms,
+            status="ok",
+        )
+        return output
 
     async def _process_with_gemini(
         self,
@@ -62,13 +96,14 @@ class ChatAgentInferenceMixin:
         -  Streaming support
         -  Multiple model tiers (flash, pro)
         """
+        self._active_user_id = user_id
         if self._is_greeting_only(message):
             raw = await self._call_gemini(
                 "You are a concise trading assistant. Reply naturally to the greeting in one short sentence. Do not call tools or output JSON.",
                 f"user: {message}",
             )
             return {
-                "response": self._sanitize_response_text(raw.strip() or "Hi! How can I help you with HBAR today?"),
+                "response": self._sanitize_response_text(raw.strip() or "Hi! How can I help you with your trading today?"),
                 "tool": "none",
                 "tool_output": None,
                 "thought": f"Gemini ({self.gemini_model})",
@@ -154,7 +189,7 @@ class ChatAgentInferenceMixin:
         system_prompt = (
             f"{IMPROVED_SYSTEM}\n"
             f"ALLOWED TOOLS: {', '.join(allowed_tools) if allowed_tools else 'none'}\n"
-            "Format: TOOL:{\"tool\":\"name\",\"args\":{\"symbol\":\"HBAR/USDT\",\"timeframe\":\"1h\"}}"
+            "Format: TOOL:{\"tool\":\"name\",\"args\":{\"symbol\":\"BTC/USDT\",\"timeframe\":\"1h\"}}"
         )
         logger.info(
             "chat_context_stats",
@@ -185,7 +220,13 @@ class ChatAgentInferenceMixin:
             first_newline = response_text.find("\n")
             try:
                 line = response_text if first_newline == -1 else response_text[:first_newline]
-                tool_name, tool_args = await self.function_calling.parse_and_validate(line)
+                if getattr(self, "chat_tool_allowlist_strict", True):
+                    tool_name, tool_args = await self.function_calling.parse_validate_allowlisted(
+                        line,
+                        allowed_tools=allowed_tools,
+                    )
+                else:
+                    tool_name, tool_args = await self.function_calling.parse_and_validate(line)
                 response_text = "" if first_newline == -1 else response_text[first_newline + 1:].strip()
             except Exception:
                 # Keep as plain text if validation fails.
@@ -196,9 +237,15 @@ class ChatAgentInferenceMixin:
             if parsed_block:
                 candidate_tool, candidate_args, remaining = parsed_block
                 try:
-                    tool_name, tool_args = await self.function_calling.parse_and_validate(
-                        json.dumps({"tool": candidate_tool, "args": candidate_args})
-                    )
+                    if getattr(self, "chat_tool_allowlist_strict", True):
+                        tool_name, tool_args = await self.function_calling.parse_validate_allowlisted(
+                            json.dumps({"tool": candidate_tool, "args": candidate_args}),
+                            allowed_tools=allowed_tools,
+                        )
+                    else:
+                        tool_name, tool_args = await self.function_calling.parse_and_validate(
+                            json.dumps({"tool": candidate_tool, "args": candidate_args})
+                        )
                     response_text = remaining
                 except Exception:
                     tool_name = "none"
@@ -208,7 +255,13 @@ class ChatAgentInferenceMixin:
                 first_newline = response_text.find("\n")
                 first_line = response_text if first_newline == -1 else response_text[:first_newline].strip()
                 try:
-                    tool_name, tool_args = await self.function_calling.parse_and_validate(first_line)
+                    if getattr(self, "chat_tool_allowlist_strict", True):
+                        tool_name, tool_args = await self.function_calling.parse_validate_allowlisted(
+                            first_line,
+                            allowed_tools=allowed_tools,
+                        )
+                    else:
+                        tool_name, tool_args = await self.function_calling.parse_and_validate(first_line)
                     response_text = "" if first_newline == -1 else response_text[first_newline + 1:].strip()
                 except Exception as _exc:
                     logger.debug("Silenced exception", exc_info=True)
@@ -274,6 +327,7 @@ class ChatAgentInferenceMixin:
             "tool_output": tool_output,
             "thought": f"Gemini ({selected_model})",
             "engine": "gemini",
+            "fallback_state": {"active": False},
             "confidence": confidence,
             "sources": sources,
             "source_details": source_details,

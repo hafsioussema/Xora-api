@@ -76,6 +76,9 @@ Always answer trading-related questions (market structure, indicators, risk, por
 When live data or actions are needed, call a tool on line 1 using TOOL:{"tool":"name","args":{...}}.
 If no tool is needed, answer directly in concise, practical language.
 Available tools: get_price, buy, sell, portfolio, predict, risk, explain
+IMPORTANT — Symbol handling:
+- If the user specifies a symbol (e.g. "BTC", "ETH", "HBAR"), use it.
+- If the user asks for a prediction, price, or analysis WITHOUT specifying a symbol, DO NOT guess or default. Instead, ask the user to clarify which asset they mean (e.g. "Which asset are you interested in? I support BTC, ETH, HBAR, SOL, and more.").
 """
 
 
@@ -651,7 +654,7 @@ class ChatAgentService:
                 f"user: {message}",
             )
             return {
-                "response": self._sanitize_response_text(raw.strip() or "Hi! How can I help you with HBAR today?"),
+                "response": self._sanitize_response_text(raw.strip() or "Hi! How can I help you with your trading today?"),
                 "tool": "none",
                 "tool_output": None,
                 "thought": f"Ollama ({self.ollama_model})",
@@ -737,7 +740,7 @@ class ChatAgentService:
         system_prompt = (
             f"{IMPROVED_SYSTEM}\n"
             f"ALLOWED TOOLS: {', '.join(allowed_tools) if allowed_tools else 'none'}\n"
-            "Format: TOOL:{\"tool\":\"name\",\"args\":{\"symbol\":\"HBAR/USDT\",\"timeframe\":\"1h\"}}"
+            "Format: TOOL:{\"tool\":\"name\",\"args\":{\"symbol\":\"BTC/USDT\",\"timeframe\":\"1h\"}}"
         )
         logger.info(
             "chat_context_stats",

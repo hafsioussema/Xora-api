@@ -19,7 +19,9 @@ class ChatAgentFallbackMixin:
         intent: UserIntent | None = None,
     ) -> Dict[str, Any]:
         """Keyword-based intent parsing when LLM fails."""
-        logger.info(" Using Local Fallback for: %s", message)
+        guard = getattr(self, "compliance_guard", None)
+        safe_message = guard.scrub_text(message) if guard is not None else message
+        logger.info(" Using Local Fallback for: %s", safe_message)
         
         tool_name, tool_args = self._parse_intent_local(message)
         tool_output = None
@@ -37,6 +39,11 @@ class ChatAgentFallbackMixin:
             "tool_output": tool_output,
             "thought": "Local Fallback (Gemini unavailable)",
             "engine": "fallback",
+            "fallback_state": {
+                "active": True,
+                "reason": "gemini_unavailable_or_failed",
+                "parser": "deterministic_keyword",
+            },
             "confidence": 0.45,
             "sources": ["fallback_parser"],
             "source_details": [

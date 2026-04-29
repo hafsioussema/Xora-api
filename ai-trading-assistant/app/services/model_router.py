@@ -11,6 +11,13 @@ class ModelRouter:
     Uses `settings.gemini_model` as the single source of truth.
     """
 
-    async def route(self, intent: UserIntent, user_preferences: UserPreferences) -> str:
-        # Always use the configured model.
+    async def route(
+        self,
+        intent: UserIntent,
+        user_preferences: UserPreferences,
+        *,
+        budget_throttle_level: str = "none",
+    ) -> str:
+        if budget_throttle_level == "soft":
+            return settings.gemini_fallback_model or settings.gemini_model
         return settings.gemini_model

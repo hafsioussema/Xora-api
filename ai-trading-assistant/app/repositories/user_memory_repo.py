@@ -67,3 +67,19 @@ class UserMemoryRepository:
             },
             upsert=True,
         )
+
+    # ── Convenience aliases used by ChatOrchestrator ─────────
+
+    async def get_or_create_profile(self, user_id: str) -> UserPreferences:
+        """Alias for get_user_profile (already returns a default)."""
+        return await self.get_user_profile(user_id)
+
+    async def get_relevant_cross_session_context(
+        self, user_id: str, message: str
+    ) -> str:
+        """Return cross-session summary text for context enrichment."""
+        summary = await self.get_cross_session_summary(user_id)
+        if summary is None:
+            return ""
+        return summary.summary
+

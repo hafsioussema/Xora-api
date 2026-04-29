@@ -19,6 +19,7 @@ from app.services.function_calling import FunctionCallingService
 from app.services.response_safety import ResponseSafetyChecker
 from app.services.model_router import ModelRouter
 from app.services.eval_service import EvalService
+from app.services.llm_governance import LlmGovernanceService
 from app.repositories.market_data_repo import MarketDataRepository
 from app.repositories.risk_signals_repo import RiskSignalsRepository
 from app.repositories.user_memory_repo import UserMemoryRepository
@@ -28,6 +29,7 @@ from app.services.gemini_handler import GeminiHandler
 from app.services.semantic_cache import SemanticCache
 from app.services.deterministic_responder import DeterministicResponder
 from app.utils.performance_monitor import PerformanceMonitor
+from app.services.compliance_guard import ComplianceGuardService
 
 from .utils import ChatAgentUtilsMixin
 from .guards import ChatAgentGuardsMixin
@@ -69,6 +71,9 @@ class ChatAgentService(
         self.gemini_api_key = settings.gemini_api_key
         self.gemini_model = settings.gemini_model
         self.gemini_enabled = settings.gemini_enabled
+        self.default_tenant_id = settings.llm_default_tenant_id
+        self.default_workspace_id = settings.llm_default_workspace_id
+        self._active_user_id = "anonymous"
         self.embedding_service = EmbeddingService()
         self.user_memory = UserMemoryRepository(db)
         self.intent_classifier = IntentClassifierService(
@@ -80,6 +85,9 @@ class ChatAgentService(
         self.safety_checker = ResponseSafetyChecker()
         self.model_router = ModelRouter()
         self.eval_service = EvalService()
+        self.llm_governance = LlmGovernanceService(db)
+        self.compliance_guard = ComplianceGuardService()
+        self.chat_tool_allowlist_strict = settings.chat_tool_allowlist_strict
         self.vector_store = None
         self.hybrid_rag_service = None
         self.context_assembler = ContextAssembler()
@@ -595,6 +603,7 @@ class ChatAgentService(
 
             stream_timer = PerformanceMonitor.start_timer()
             stream_error: str | None = None
+            engine_used = "gemini"
             try:
                 async for token in self.gemini_handler.stream(system_prompt, context, model=selected_model):
                     full_response += token
@@ -604,7 +613,13 @@ class ChatAgentService(
                             first_line_checked = True
                             if first_line.startswith("TOOL:"):
                                 try:
-                                    tool_name, tool_args = await self.function_calling.parse_and_validate(first_line)
+                                    if self.chat_tool_allowlist_strict:
+                                        tool_name, tool_args = await self.function_calling.parse_validate_allowlisted(
+                                            first_line,
+                                            allowed_tools=allowed_tools,
+                                        )
+                                    else:
+                                        tool_name, tool_args = await self.function_calling.parse_and_validate(first_line)
                                     full_response = full_response.split("\n", 1)[1] if "\n" in full_response else ""
                                 except Exception:
                                     tool_name = "none"
@@ -612,7 +627,13 @@ class ChatAgentService(
                                 parsed = self._try_parse_tool_json_line(first_line)
                                 if parsed:
                                     try:
-                                        tool_name, tool_args = await self.function_calling.parse_and_validate(first_line)
+                                        if self.chat_tool_allowlist_strict:
+                                            tool_name, tool_args = await self.function_calling.parse_validate_allowlisted(
+                                                first_line,
+                                                allowed_tools=allowed_tools,
+                                            )
+                                        else:
+                                            tool_name, tool_args = await self.function_calling.parse_and_validate(first_line)
                                         full_response = full_response.split("\n", 1)[1] if "\n" in full_response else ""
                                     except Exception as _exc:
                                         logger.debug("Silenced exception", exc_info=True)
@@ -623,8 +644,22 @@ class ChatAgentService(
                         yield {"type": "token", "content": token}
             except Exception as exc:
                 stream_error = type(exc).__name__
-                yield {"type": "error", "message": f"Gemini error: {str(exc)[:200]}"}
-                return
+                error_msg = str(exc).lower()
+                # Check for rate limit (429) or resource exhausted errors
+                if "429" in error_msg or "resource exhausted" in error_msg or "rate limit" in error_msg:
+                    logger.warning("Gemini rate limit (429). Falling back to local processing.")
+                    engine_used = "fallback"
+                    notice = "⚡ Gemini API rate limited. Using local fallback responses."
+                    result = await self._process_locally(message, user_id, notice, intent=intent)
+                    full_response = result.get("response", "")
+                    sources = result.get("sources", ["local_fallback"])
+                    source_details = result.get("source_details", [{"type": "fallback", "content": "Rate limit fallback"}])
+                    tool_name = result.get("tool", "none")
+                    yield {"type": "token", "content": full_response}
+                    # Continue with normal flow (sources, done)
+                else:
+                    yield {"type": "error", "message": f"Gemini error: {str(exc)[:200]}"}
+                    return
             finally:
                 PerformanceMonitor.log_phase(
                     "gemini_inference_stream",
@@ -634,9 +669,13 @@ class ChatAgentService(
                     error=stream_error,
                 )
         else:
+            engine_used = "fallback"
             result = await self._process_locally(message, user_id, intent=intent)
             yield {"type": "token", "content": result.get("response", "")}
             full_response = result.get("response", "")
+            sources = result.get("sources", ["local_fallback"])
+            source_details = result.get("source_details", [{"type": "fallback", "content": "Gemini disabled"}])
+            tool_name = result.get("tool", "none")
 
         if tool_name != "none":
             if not self._is_tool_allowed_for_intent(tool_name, intent):
@@ -665,7 +704,7 @@ class ChatAgentService(
             self._auto_title_if_needed(user_id, session_id, message),
             self._save_message(user_id, session_id, {
                 "id": str(uuid4()), "role": "assistant", "content": full_response,
-                "tool": tool_name, "engine": "gemini", "sources": sources, "timestamp": now,
+                "tool": tool_name, "engine": engine_used, "sources": sources, "timestamp": now,
             }),
         )
         asyncio.create_task(self._maybe_create_summary(user_id, session_id))

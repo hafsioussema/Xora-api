@@ -10,7 +10,7 @@ SUPPORTED_BASE_ASSETS = {s.split("/")[0] for s in SUPPORTED_SYMBOL_SET}
 DEFAULT_SYMBOL = "HBAR/USDT" if "HBAR/USDT" in SUPPORTED_SYMBOL_SET else next(iter(SUPPORTED_SYMBOL_SET), "HBAR/USDT")
 SUPPORTED_TIMEFRAME_SET = {t.lower() for t in SUPPORTED_TIMEFRAMES}
 DEFAULT_TIMEFRAME = "1h" if "1h" in SUPPORTED_TIMEFRAME_SET else next(iter(SUPPORTED_TIMEFRAME_SET), "1h")
-INTENT_CONFIDENCE_THRESHOLD = 0.75
+INTENT_CONFIDENCE_THRESHOLD = 0.40
 INTENT_LOW_CONFIDENCE_THRESHOLD = 0.45
 SYMBOL_ALIASES = {
     "bitcoin": "BTC",
@@ -29,6 +29,9 @@ You do not execute trades or place buy/sell orders. If the user asks you to buy 
 When live data is needed, call a tool on line 1 using TOOL:{"tool":"name","args":{...}}.
 If no tool is needed, answer directly in concise, practical language.
 Available tools: get_price, portfolio, predict, risk, explain
+IMPORTANT — Symbol handling:
+- If the user specifies a symbol (e.g. "BTC", "ETH", "HBAR"), use it.
+- If the user asks for a prediction, price, or analysis WITHOUT specifying a symbol, DO NOT guess or default. Instead, ask the user to clarify which asset they mean (e.g. "Which asset are you interested in? I support BTC, ETH, HBAR, SOL, and more.").
 """
 
 

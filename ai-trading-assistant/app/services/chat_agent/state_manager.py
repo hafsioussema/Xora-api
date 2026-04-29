@@ -116,6 +116,9 @@ class ChatAgentStateManagerMixin:
             await self._migrate_embedded_messages_if_needed(user_id, session_id, session or {})
         ts = self._coerce_timestamp(message.get("timestamp"))
         content = str(message.get("content", ""))
+        guard = getattr(self, "compliance_guard", None)
+        if guard is not None:
+            content = guard.scrub_text(content)
         payload = {
             "user_id": user_id,
             "session_id": session_id,
@@ -133,6 +136,8 @@ class ChatAgentStateManagerMixin:
             "edited": bool(message.get("edited", False)),
             "edited_at": message.get("edited_at"),
         }
+        if guard is not None:
+            payload["compliance"] = guard.classify_payload(payload)
         await self.chat_history.insert_one(payload)
         await self.chat_sessions.update_one(
             {"user_id": user_id, "session_id": session_id},

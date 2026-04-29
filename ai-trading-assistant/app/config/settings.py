@@ -56,6 +56,14 @@ class Settings(BaseSettings):
         default="http://localhost:3000,http://127.0.0.1:3000",
         description="Comma-separated list of allowed CORS origins",
     )
+    cors_allowed_methods: str = Field(
+        default="GET,POST,PUT,PATCH,DELETE,OPTIONS",
+        description="Comma-separated list of allowed CORS methods",
+    )
+    cors_allowed_headers: str = Field(
+        default="Authorization,Content-Type,X-Auth-Token,X-User-Id,X-Correlation-Id",
+        description="Comma-separated list of allowed CORS request headers",
+    )
 
     # ── Hedera ───────────────────────────────────────────────
     hedera_mirror_node_url: str = Field(
@@ -99,6 +107,58 @@ class Settings(BaseSettings):
     gemini_enabled: bool = Field(
         default=True,
         description="Enable Gemini for chat agent (fallback to local if disabled/fails)",
+    )
+    gemini_fallback_model: str = Field(
+        default="gemini-1.5-flash",
+        description="Lower-cost fallback Gemini model used under budget pressure",
+    )
+    llm_default_workspace_id: str = Field(
+        default="trading-assistant",
+        description="Workspace attribution key for LLM usage ledger",
+    )
+    llm_default_tenant_id: str = Field(
+        default="default-tenant",
+        description="Tenant attribution key for LLM usage ledger",
+    )
+    llm_cost_per_1k_prompt_tokens_usd: float = Field(
+        default=0.0001,
+        ge=0.0,
+        description="Estimated USD cost per 1k prompt tokens for primary Gemini model",
+    )
+    llm_cost_per_1k_completion_tokens_usd: float = Field(
+        default=0.0003,
+        ge=0.0,
+        description="Estimated USD cost per 1k completion tokens for primary Gemini model",
+    )
+    llm_soft_quota_user_daily_usd: float = Field(
+        default=2.0,
+        ge=0.0,
+        description="Soft daily per-user LLM budget in USD",
+    )
+    llm_hard_quota_user_daily_usd: float = Field(
+        default=5.0,
+        ge=0.0,
+        description="Hard daily per-user LLM budget in USD",
+    )
+    llm_soft_quota_tenant_daily_usd: float = Field(
+        default=50.0,
+        ge=0.0,
+        description="Soft daily per-tenant LLM budget in USD",
+    )
+    llm_hard_quota_tenant_daily_usd: float = Field(
+        default=100.0,
+        ge=0.0,
+        description="Hard daily per-tenant LLM budget in USD",
+    )
+    llm_soft_quota_workspace_daily_usd: float = Field(
+        default=100.0,
+        ge=0.0,
+        description="Soft daily per-workspace LLM budget in USD",
+    )
+    llm_hard_quota_workspace_daily_usd: float = Field(
+        default=200.0,
+        ge=0.0,
+        description="Hard daily per-workspace LLM budget in USD",
     )
     embedding_model_name: str = Field(
         default="all-MiniLM-L6-v2",
@@ -205,7 +265,7 @@ class Settings(BaseSettings):
 
     # ── Scheduler ────────────────────────────────────────────
     scheduler_enabled: bool = Field(default=True)
-    data_collection_interval_minutes: int = Field(default=15)
+    data_collection_interval_minutes: int = Field(default=10)
     weekly_report_scheduler_enabled: bool = Field(
         default=False,
         description="Enable periodic weekly analytics report generation job",
@@ -227,7 +287,51 @@ class Settings(BaseSettings):
         description="Lookback window used for generated weekly reports",
     )
 
-    # ── ML Training & Monitoring ─────────────────────────────
+    # ── Staleness Watchdog ──────────────────────────────────
+    staleness_watchdog_enabled: bool = Field(
+        default=True,
+        description="Enable independent staleness watchdog loop (survives APScheduler crashes)",
+    )
+    staleness_watchdog_check_interval_seconds: int = Field(
+        default=120,
+        ge=30,
+        le=600,
+        description="How often the watchdog checks data freshness (seconds)",
+    )
+    staleness_market_max_age_seconds: int = Field(
+        default=1200,
+        ge=120,
+        le=7200,
+        description="Market data older than this triggers emergency collection (seconds)",
+    )
+    staleness_prediction_max_age_seconds: int = Field(
+        default=1800,
+        ge=300,
+        le=7200,
+        description="Predictions older than this triggers full pipeline re-run (seconds)",
+    )
+
+    # ── Scheduler Heartbeat ────────────────────────────────
+    scheduler_heartbeat_interval_seconds: int = Field(
+        default=60,
+        ge=10,
+        le=300,
+        description="Scheduler heartbeat write interval (seconds)",
+    )
+    scheduler_heartbeat_max_age_seconds: int = Field(
+        default=180,
+        ge=60,
+        le=600,
+        description="Missing heartbeat older than this means scheduler is dead",
+    )
+
+    # ── Auto-start WebSocket ───────────────────────────────
+    realtime_auto_start_symbols: str = Field(
+        default="HBAR/USDT",
+        description="Comma-separated symbols to auto-start WebSocket monitoring on boot",
+    )
+
+
     training_random_state: int | None = Field(
         default=None,
         description="Optional random seed for train/test split and model training",
@@ -251,6 +355,70 @@ class Settings(BaseSettings):
     training_feature_selection_min_importance: float = Field(
         default=0.01,
         description="Minimum relative importance threshold to keep a feature (0.01 = 1%)",
+    )
+    ml_model_pinning_enforced: bool = Field(
+        default=True,
+        description="Require active model versions to be explicitly pinned before inference",
+    )
+    ml_allow_unpinned_fallback: bool = Field(
+        default=True,
+        description="Allow latest active model fallback when no pinned version exists",
+    )
+    ml_dataset_snapshot_max_rows: int = Field(
+        default=2000,
+        description="Maximum rows persisted in dataset snapshots for training auditability",
+    )
+    ml_confidence_min_trade_threshold: float = Field(
+        default=0.55,
+        ge=0.0,
+        le=1.0,
+        description="Minimum blended confidence required for non-wait recommendations",
+    )
+    ml_risk_score_block_threshold: float = Field(
+        default=85.0,
+        ge=0.0,
+        le=100.0,
+        description="Risk score threshold above which execution is blocked",
+    )
+    ml_offline_online_degradation_threshold: float = Field(
+        default=0.10,
+        ge=0.0,
+        le=1.0,
+        description="Minimum absolute accuracy gap to flag online degradation",
+    )
+    ml_offline_online_eval_window: int = Field(
+        default=150,
+        ge=20,
+        le=2000,
+        description="Number of latest evaluated predictions used for online accuracy",
+    )
+    strategy_parse_min_confidence: float = Field(
+        default=0.6,
+        ge=0.0,
+        le=1.0,
+        description="Minimum confidence required to allow NL strategy parse-and-run execution",
+    )
+    chat_tool_allowlist_strict: bool = Field(
+        default=True,
+        description="Enforce strict tool-call allowlist and argument validation for chat inference",
+    )
+    retention_chat_history_days: int = Field(
+        default=30,
+        ge=1,
+        le=3650,
+        description="Retention period for chat history documents",
+    )
+    retention_decision_history_days: int = Field(
+        default=365,
+        ge=7,
+        le=3650,
+        description="Retention period for decision history documents",
+    )
+    retention_model_artifacts_days: int = Field(
+        default=365,
+        ge=7,
+        le=3650,
+        description="Retention period for model artifacts and metadata",
     )
 
     # ── Backtesting Enhancements ────────────────────────────
@@ -446,6 +614,7 @@ class Settings(BaseSettings):
     decision_alert_email_from: str = Field(default="")
     decision_alert_email_use_starttls: bool = Field(default=True)
     decision_alert_email_use_ssl: bool = Field(default=False)
+    decision_alert_telegram_bot_token: str = Field(default="")
 
     # ── Decision Event Bus ──────────────────────────────────
     decision_event_bus_use_redis: bool = Field(
@@ -595,6 +764,7 @@ class Settings(BaseSettings):
             email_from=self.decision_alert_email_from,
             email_use_starttls=self.decision_alert_email_use_starttls,
             email_use_ssl=self.decision_alert_email_use_ssl,
+            telegram_bot_token=self.decision_alert_telegram_bot_token,
         )
 
     model_config = {

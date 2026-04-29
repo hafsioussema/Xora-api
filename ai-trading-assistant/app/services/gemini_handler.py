@@ -10,8 +10,10 @@ import httpx
 import json
 import logging
 import random
+import re
 import time
 from typing import AsyncGenerator
+from app.core.tracing import get_correlation_id
 
 logger = logging.getLogger(__name__)
 
@@ -51,6 +53,10 @@ class GeminiHandler:
         self._client = httpx.AsyncClient(
             limits=httpx.Limits(max_connections=20, max_keepalive_connections=10),
         )
+        self._last_usage_metadata: dict = {}
+    def get_last_usage_metadata(self) -> dict:
+        return dict(self._last_usage_metadata or {})
+
 
     def _is_circuit_open(self) -> bool:
         now = time.monotonic()
@@ -68,12 +74,46 @@ class GeminiHandler:
     async def close(self) -> None:
         try:
             await self._client.aclose()
-        except Exception as _exc:
-            logger.debug("Silenced exception", exc_info=True)
+        except Exception as exc:
+            logger.debug("Silenced exception: %s", self._safe_error_str(exc))
 
     def _build_url(self, model: str, stream: bool = False) -> str:
         action = "streamGenerateContent" if stream else "generateContent"
-        return f"{GEMINI_API_BASE}/models/{model}:{action}?key={self.api_key}"
+        return f"{GEMINI_API_BASE}/models/{model}:{action}"
+
+    def _build_auth_headers(self) -> dict[str, str]:
+        headers = {
+            "x-goog-api-key": self.api_key,
+        }
+        correlation_id = get_correlation_id()
+        if correlation_id:
+            headers["x-correlation-id"] = correlation_id
+        return headers
+
+    @staticmethod
+    def _safe_error_str(exc: Exception) -> str:
+        """Safely convert exception to string, scrubbing sensitive data."""
+        return GeminiHandler._scrub_sensitive(str(exc))
+
+    @staticmethod
+    def _scrub_sensitive(value: str) -> str:
+        if not value:
+            return value
+        scrubbed = value
+        scrubbed = re.sub(r"([?&]key=)[^&\s]+", r"\1[REDACTED]", scrubbed, flags=re.IGNORECASE)
+        scrubbed = re.sub(
+            r"(authorization['\"]?\s*[:=]\s*['\"]?bearer\s+)[^'\"\s,}]+",
+            r"\1[REDACTED]",
+            scrubbed,
+            flags=re.IGNORECASE,
+        )
+        scrubbed = re.sub(
+            r"(x-goog-api-key['\"]?\s*[:=]\s*['\"]?)[^'\"\s,}]+",
+            r"\1[REDACTED]",
+            scrubbed,
+            flags=re.IGNORECASE,
+        )
+        return scrubbed
 
     def _build_payload(
         self,
@@ -111,6 +151,7 @@ class GeminiHandler:
         """
         Call Gemini API with retry logic.
         """
+        self._last_usage_metadata = {}
         target_model = model or self.default_model
         url = self._build_url(target_model, stream=False)
         logger.debug("gemini_call_prepare", extra={"model": target_model})
@@ -144,7 +185,12 @@ class GeminiHandler:
                     else self.request_timeout_seconds
                 )
                 timeout = httpx.Timeout(connect=10.0, read=read_timeout, write=10.0, pool=10.0)
-                resp = await self._client.post(url, json=payload, timeout=timeout)
+                resp = await self._client.post(
+                    url,
+                    json=payload,
+                    timeout=timeout,
+                    headers=self._build_auth_headers(),
+                )
                 logger.debug("gemini_call_response", extra={"status_code": resp.status_code, "attempt": attempt})
 
                 if resp.status_code == 200:
@@ -161,6 +207,7 @@ class GeminiHandler:
 
                         attempt_ms = int((time.perf_counter() - attempt_start) * 1000)
                         usage = body.get("usageMetadata", {})
+                        self._last_usage_metadata = usage if isinstance(usage, dict) else {}
                         logger.info(
                             "gemini_timing",
                             extra={
@@ -176,13 +223,14 @@ class GeminiHandler:
                         logger.debug("gemini_call_success", extra={"response_length": len(res_text)})
                         return res_text
                     except (KeyError, json.JSONDecodeError) as e:
-                        logger.debug("gemini_call_parse_error", extra={"error": str(e)})
+                        logger.debug("gemini_call_parse_error", extra={"error": self._safe_error_str(e)})
                         self._record_success()
                         return ""
 
                 # Handle rate-limit (429) and server errors (5xx) with retry
                 if resp.status_code in (429, 500, 502, 503):
-                    last_error = RuntimeError(f"Gemini Error {resp.status_code}: {resp.text[:200]}")
+                    scrubbed_body = self._scrub_sensitive(resp.text[:200])
+                    last_error = RuntimeError(f"Gemini Error {resp.status_code}: {scrubbed_body}")
                     logger.debug("gemini_call_retryable_error", extra={"error": str(last_error)})
                     if attempt < max_retries:
                         wait = (2 ** (attempt - 1)) + random.uniform(0, 0.5)
@@ -194,13 +242,14 @@ class GeminiHandler:
                         continue
                 else:
                     # Non-retryable client error (400, 401, 403, etc.)
-                    last_error = RuntimeError(f"Gemini Error {resp.status_code}: {resp.text[:200]}")
+                    scrubbed_body = self._scrub_sensitive(resp.text[:200])
+                    last_error = RuntimeError(f"Gemini Error {resp.status_code}: {scrubbed_body}")
                     logger.error("gemini_call_client_error", extra={"error": str(last_error)})
                     break
 
             except (httpx.ConnectError, httpx.ReadTimeout, httpx.ConnectTimeout) as e:
                 attempt_ms = int((time.perf_counter() - attempt_start) * 1000)
-                logger.debug("gemini_call_connection_error", extra={"error": str(e), "attempt": attempt})
+                logger.debug("gemini_call_connection_error", extra={"error": self._safe_error_str(e), "attempt": attempt})
                 logger.info(
                     "gemini_attempt_timing",
                     extra={
@@ -220,9 +269,10 @@ class GeminiHandler:
                     continue
 
         self._record_failure()
-        logger.error("❌ Gemini failed after %d attempts: %s", max_retries, last_error)
-        raise last_error or RuntimeError(
-            f"Gemini API unreachable (model: {target_model})"
+        safe_err = self._safe_error_str(last_error) if last_error else "Unknown error"
+        logger.error("❌ Gemini failed after %d attempts: %s", max_retries, safe_err)
+        raise RuntimeError(
+            f"Gemini API unreachable (model: {target_model}). Details: {safe_err}"
         )
 
     async def stream(self, system: str, user_msg: str, model: str | None = None) -> AsyncGenerator[str, None]:
@@ -231,7 +281,7 @@ class GeminiHandler:
         Yields individual token strings as they arrive.
         """
         target_model = model or self.default_model
-        url = self._build_url(target_model, stream=True) + "&alt=sse"
+        url = self._build_url(target_model, stream=True) + "?alt=sse"
         payload = self._build_payload(system, user_msg)
 
         if self._is_circuit_open():
@@ -244,10 +294,17 @@ class GeminiHandler:
 
         for attempt in range(1, max_stream_attempts + 1):
             try:
-                async with self._client.stream("POST", url, json=payload, timeout=timeout) as resp:
+                async with self._client.stream(
+                    "POST",
+                    url,
+                    json=payload,
+                    timeout=timeout,
+                    headers=self._build_auth_headers(),
+                ) as resp:
                     if resp.status_code != 200:
                         body = await resp.aread()
-                        raise RuntimeError(f"Gemini Error {resp.status_code}: {body.decode()[:200]}")
+                        scrubbed_body = self._scrub_sensitive(body.decode()[:200])
+                        raise RuntimeError(f"Gemini Error {resp.status_code}: {scrubbed_body}")
 
                     buffer = ""
                     async for line in resp.aiter_lines():
@@ -282,7 +339,8 @@ class GeminiHandler:
                 break
 
         self._record_failure()
-        raise last_exc or RuntimeError("Gemini stream failed")
+        safe_exc = self._safe_error_str(last_exc) if last_exc else "Unknown error"
+        raise RuntimeError(f"Gemini API unreachable (stream failed). Details: {safe_exc}")
 
     @staticmethod
     def detect_prompt_injection(message: str) -> list[str]:

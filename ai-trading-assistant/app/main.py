@@ -2,11 +2,12 @@
 FastAPI application factory.
 Wires up lifecycle hooks, middleware, exception handlers, and routers.
 """
-import structlog
 import asyncio
+import structlog
 from contextlib import asynccontextmanager
+from urllib.parse import urlsplit, urlunsplit
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, Request, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from slowapi import _rate_limit_exceeded_handler
@@ -16,9 +17,11 @@ from app.config import settings
 from app.core.database import connect_to_mongo, close_mongo_connection, get_database, is_connected
 from app.core.redis import connect_to_redis, close_redis_connection, get_redis as get_redis_client
 from app.core.exceptions import AppException
+from app.core.error_envelope import normalize_http_detail
 from app.core.logging_config import configure_logging
 from app.dependencies import limiter
 from app.middleware.auth import AuthTokenMiddleware
+from app.middleware.correlation import CorrelationIdMiddleware
 from app.tasks.scheduler import start_scheduler, stop_scheduler
 from app.services.vector_store import VectorStoreService
 from app.services.service_container import service_container
@@ -40,6 +43,7 @@ from app.routers import (
     sandbox,
     strategies,
     decisions,
+    social_trading,
 )
 
 configure_logging(debug=settings.api_debug)
@@ -146,21 +150,69 @@ app = FastAPI(
 app.state.limiter = limiter
 app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 
+def _normalize_origin(origin: str) -> str:
+    raw = (origin or "").strip().strip("'\"").rstrip("/")
+    if not raw:
+        return ""
+    try:
+        parsed = urlsplit(raw)
+        if parsed.scheme and parsed.netloc:
+            # Normalize host casing and remove trailing slash variance.
+            return urlunsplit((parsed.scheme.lower(), parsed.netloc.lower(), "", "", ""))
+    except Exception:
+        pass
+    return raw
+
+
 configured_origins = [
-    origin.strip()
-    for origin in settings.cors_allowed_origins.split(",")
-    if origin.strip()
+    normalized
+    for normalized in (
+        _normalize_origin(origin)
+        for origin in settings.cors_allowed_origins.split(",")
+    )
+    if normalized
 ]
 if not configured_origins:
     configured_origins = ["http://localhost:3000", "http://127.0.0.1:3000"]
 
+# Always keep local dev origins available in non-production unless explicitly removed.
+if settings.environment.lower() != "production":
+    dev_defaults = {"http://localhost:3000", "http://127.0.0.1:3000"}
+    configured_origins = sorted(set(configured_origins).union(dev_defaults))
+
+configured_methods = [
+    method.strip().upper()
+    for method in settings.cors_allowed_methods.split(",")
+    if method.strip()
+]
+if not configured_methods:
+    configured_methods = ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]
+
+configured_headers = [
+    header.strip()
+    for header in settings.cors_allowed_headers.split(",")
+    if header.strip()
+]
+if not configured_headers:
+    configured_headers = ["Authorization", "Content-Type", "X-Auth-Token", "X-User-Id"]
+
+# Ensure internal observability headers used by the web client are always accepted.
+required_cors_headers = ["X-Correlation-Id"]
+configured_headers_lower = {header.lower() for header in configured_headers}
+for required_header in required_cors_headers:
+    if required_header.lower() not in configured_headers_lower:
+        configured_headers.append(required_header)
+        configured_headers_lower.add(required_header.lower())
+
 app.add_middleware(AuthTokenMiddleware)
+app.add_middleware(CorrelationIdMiddleware)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=configured_origins,
-    allow_credentials=False,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_origin_regex=r"^https?://(localhost|127\.0\.0\.1)(:\d+)?$" if settings.environment.lower() != "production" else None,
+    allow_credentials=True,
+    allow_methods=configured_methods,
+    allow_headers=configured_headers,
 )
 
 
@@ -169,19 +221,37 @@ async def app_exception_handler(_request: Request, exc: AppException):
     return JSONResponse(status_code=exc.status_code, content={"error": exc.message})
 
 
-app.include_router(data_collector.router)
-app.include_router(feature_engineering.router)
-app.include_router(ml_engine.router)
-app.include_router(risk_management.router)
-app.include_router(backtesting.router)
-app.include_router(explanation.router)
-app.include_router(monitoring.router)
-app.include_router(portfolio.router)
-app.include_router(streaming.router)
-app.include_router(chat.router)
-app.include_router(sandbox.router)
-app.include_router(strategies.router)
-app.include_router(decisions.router)
+@app.exception_handler(HTTPException)
+async def http_exception_handler(_request: Request, exc: HTTPException):
+    detail = normalize_http_detail(exc.detail, fallback_code=f"HTTP_{exc.status_code}")
+    return JSONResponse(
+        status_code=exc.status_code,
+        content={
+            "status": "error",
+            "error": detail,
+        },
+    )
+
+
+from fastapi import APIRouter
+
+api_v1 = APIRouter(prefix="/api/v1")
+api_v1.include_router(data_collector.router)
+api_v1.include_router(feature_engineering.router)
+api_v1.include_router(ml_engine.router)
+api_v1.include_router(risk_management.router)
+api_v1.include_router(backtesting.router)
+api_v1.include_router(explanation.router)
+api_v1.include_router(monitoring.router)
+api_v1.include_router(portfolio.router)
+api_v1.include_router(streaming.router)
+api_v1.include_router(chat.router)
+api_v1.include_router(sandbox.router)
+api_v1.include_router(strategies.router)
+api_v1.include_router(decisions.router)
+api_v1.include_router(social_trading.router)
+
+app.include_router(api_v1)
 
 
 @app.get("/", include_in_schema=False)

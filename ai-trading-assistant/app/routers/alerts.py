@@ -6,7 +6,7 @@ from app.models.alerts import CustomAlertCreateRequest
 from app.services.custom_alerts import CustomAlertsService
 from app.services.macro_alerts import MacroAlertsService
 
-router = APIRouter(prefix="/api/v1/alerts", tags=["Custom Alerts"])
+router = APIRouter(prefix="/alerts", tags=["Custom Alerts"])
 
 
 def _service(db = Depends(get_database)) -> CustomAlertsService:

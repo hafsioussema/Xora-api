@@ -104,6 +104,11 @@ COLLECTION_INDEXES = {
             "keys": [("model_type", ASCENDING), ("symbol", ASCENDING), ("is_active", ASCENDING)],
             "name": "idx_type_symbol_active",
         },
+        {
+            "keys": [("created_at", ASCENDING)],
+            "name": "idx_ttl_model_artifacts",
+            "expireAfterSeconds": int(settings.retention_model_artifacts_days) * 86400,
+        },
     ],
     "backtests": [
         {
@@ -170,6 +175,92 @@ COLLECTION_INDEXES = {
             "name": "idx_ttl_timestamp_30d",
             "expireAfterSeconds": 2592000,
         },
+    ],
+    "llm_usage_ledger": [
+        {
+            "keys": [("timestamp", DESCENDING)],
+            "name": "idx_timestamp_desc",
+        },
+        {
+            "keys": [("user_id", ASCENDING), ("date_key", ASCENDING)],
+            "name": "idx_user_date",
+        },
+        {
+            "keys": [("tenant_id", ASCENDING), ("date_key", ASCENDING)],
+            "name": "idx_tenant_date",
+        },
+        {
+            "keys": [("workspace_id", ASCENDING), ("date_key", ASCENDING)],
+            "name": "idx_workspace_date",
+        },
+    ],
+    "llm_usage_daily_agg": [
+        {
+            "keys": [("scope_type", ASCENDING), ("scope_id", ASCENDING), ("date_key", ASCENDING)],
+            "name": "idx_scope_date_unique",
+            "unique": True,
+        },
+        {
+            "keys": [("date_key", DESCENDING)],
+            "name": "idx_date_desc",
+        },
+    ],
+    "llm_quota_alerts": [
+        {
+            "keys": [("timestamp", DESCENDING)],
+            "name": "idx_timestamp_desc",
+        },
+        {
+            "keys": [("scope_type", ASCENDING), ("scope_id", ASCENDING), ("date_key", ASCENDING)],
+            "name": "idx_scope_date",
+        },
+    ],
+    "trading_product_events": [
+        {"keys": [("timestamp", DESCENDING)], "name": "idx_timestamp_desc"},
+        {"keys": [("user_id", ASCENDING), ("event_name", ASCENDING), ("timestamp", DESCENDING)], "name": "idx_user_event_ts"},
+        {"keys": [("session_id", ASCENDING), ("timestamp", DESCENDING)], "name": "idx_session_ts"},
+    ],
+    "request_traces": [
+        {"keys": [("timestamp", DESCENDING)], "name": "idx_timestamp_desc"},
+        {"keys": [("correlation_id", ASCENDING)], "name": "idx_correlation_id"},
+        {"keys": [("route", ASCENDING), ("timestamp", DESCENDING)], "name": "idx_route_ts"},
+    ],
+    "slo_alerts": [
+        {"keys": [("timestamp", DESCENDING)], "name": "idx_timestamp_desc"},
+        {"keys": [("alert_type", ASCENDING), ("timestamp", DESCENDING)], "name": "idx_alert_type_ts"},
+    ],
+    "drift_calibration_alerts": [
+        {"keys": [("timestamp", DESCENDING)], "name": "idx_timestamp_desc"},
+        {"keys": [("user_id", ASCENDING), ("symbol", ASCENDING), ("timeframe", ASCENDING), ("timestamp", DESCENDING)], "name": "idx_user_symbol_tf_ts"},
+    ],
+    "ml_training_runs": [
+        {"keys": [("timestamp", DESCENDING)], "name": "idx_timestamp_desc"},
+        {"keys": [("symbol", ASCENDING), ("timeframe", ASCENDING), ("timestamp", DESCENDING)], "name": "idx_symbol_tf_ts"},
+        {"keys": [("run_id", ASCENDING)], "name": "idx_run_id", "unique": True},
+        {"keys": [("timestamp", ASCENDING)], "name": "idx_ttl_ml_training_runs", "expireAfterSeconds": int(settings.retention_model_artifacts_days) * 86400},
+    ],
+    "ml_dataset_snapshots": [
+        {"keys": [("run_id", ASCENDING)], "name": "idx_run_id"},
+        {"keys": [("timestamp", DESCENDING)], "name": "idx_timestamp_desc"},
+        {"keys": [("timestamp", ASCENDING)], "name": "idx_ttl_ml_dataset_snapshots", "expireAfterSeconds": int(settings.retention_model_artifacts_days) * 86400},
+    ],
+    "ml_quality_alerts": [
+        {"keys": [("timestamp", DESCENDING)], "name": "idx_timestamp_desc"},
+        {"keys": [("alert_type", ASCENDING), ("symbol", ASCENDING), ("timeframe", ASCENDING), ("timestamp", DESCENDING)], "name": "idx_alert_type_symbol_tf_ts"},
+    ],
+    "chat_history": [
+        {"keys": [("user_id", ASCENDING), ("session_id", ASCENDING), ("timestamp", DESCENDING)], "name": "idx_user_session_ts"},
+        {"keys": [("timestamp", ASCENDING)], "name": "idx_ttl_chat_history", "expireAfterSeconds": int(settings.retention_chat_history_days) * 86400},
+    ],
+    "decision_history": [
+        {"keys": [("user_id", ASCENDING), ("created_at", DESCENDING)], "name": "idx_user_created"},
+        {"keys": [("recommendation.signal_id", ASCENDING)], "name": "idx_signal_id"},
+        {"keys": [("created_at", ASCENDING)], "name": "idx_ttl_decision_history", "expireAfterSeconds": int(settings.retention_decision_history_days) * 86400},
+    ],
+    "decision_audit_trail": [
+        {"keys": [("signal_id", ASCENDING)], "name": "idx_signal_id"},
+        {"keys": [("timestamp", DESCENDING)], "name": "idx_timestamp_desc"},
+        {"keys": [("chain_hash", ASCENDING)], "name": "idx_chain_hash"},
     ],
 }
 

@@ -181,6 +181,7 @@ class AlertsConfig(BaseModel):
     email_from: str = ""
     email_use_starttls: bool = True
     email_use_ssl: bool = False
+    telegram_bot_token: str = ""
 
     @model_validator(mode="after")
     def validate_email_adapter(self) -> "AlertsConfig":

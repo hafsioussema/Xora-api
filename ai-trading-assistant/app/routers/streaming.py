@@ -19,7 +19,7 @@ from app.services.realtime_orchestrator import get_realtime_orchestrator
 logger = structlog.get_logger(__name__)
 
 router = APIRouter(
-    prefix="/api/v1/stream",
+    prefix="/stream",
     tags=["streaming", "websocket"],
 )
 

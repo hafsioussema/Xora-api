@@ -177,6 +177,9 @@ export class NFTService {
 
       // ── Backend PCT deduction (only for premium models) ──
       const isFreeModel = provider === 'free';
+      if (!isFreeModel && !apiKey?.trim()) {
+        throw new BadRequestException('A personal API key is required for premium NFT models');
+      }
       const cost = isFreeModel ? 0 : NFTService.PCT_COST_GENERATION * count;
       let pctBalance = user.pctBalance || 0;
 
@@ -355,8 +358,8 @@ export class NFTService {
   }
 
   private async generateImageGemini(fullPrompt: string, customApiKey?: string): Promise<string> {
-    const geminiKey = customApiKey || this.configService.get<string>('GEMINI_API_KEY');
-    if (!geminiKey) throw new BadRequestException('Gemini API key is required you must supply one');
+    const geminiKey = customApiKey?.trim();
+    if (!geminiKey) throw new BadRequestException('Gemini API key is required for premium NFT models');
 
     const geminiModels = [
       'gemini-2.5-flash-image',
@@ -440,7 +443,7 @@ export class NFTService {
    * to Gemini's vision model so it can modify the existing image rather than generating from scratch.
    */
   private async generateImageGeminiEdit(editPrompt: string, referenceImageUrl: string, customApiKey?: string): Promise<string> {
-    const geminiKey = customApiKey || this.configService.get<string>('GEMINI_API_KEY');
+    const geminiKey = customApiKey?.trim();
     if (!geminiKey) throw new BadRequestException('Gemini API key is required for image editing');
 
     console.log(`[NFTService] Gemini image-to-image edit mode activated...`);

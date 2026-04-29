@@ -47,3 +47,8 @@ services:
   ai-trading-assistant:
     ports: !override
       - "127.0.0.1:8001:8001"
+    environment:
+      - ENVIRONMENT=production
+      - API_DEBUG=false
+      - REDIS_ENABLED=true
+      - AUTH_ENABLED=true

@@ -145,28 +145,36 @@ services:
       - n8n_network
 
   ai-trading-assistant:
-    profiles:
-      - ai-assistant
     build:
       context: ./ai-trading-assistant
       dockerfile: Dockerfile
     ports:
       - "8001:8001"
     volumes:
-      - ./ai-trading-assistant:/app
+      - trading_models:/app/models
+      - trading_hf_cache:/app/data/hf_cache
+    env_file:
+      - ./ai-trading-assistant/.env
     environment:
-      - MONGODB_URI=mongodb://host.docker.internal:27017/promptchain
       - REDIS_URL=redis://redis:6379/0
-      - OLLAMA_BASE_URL=http://ollama:11434
-      - AUTH_VALIDATE_URL=http://promptchain-api:3001/api/users/me
+      - AUTH_VALIDATE_URL=http://host.docker.internal:3001/api/users/me
+      - TRANSFORMERS_CACHE=/app/data/hf_cache
+      - HF_HOME=/app/data/hf_cache
+      - SENTENCE_TRANSFORMERS_HOME=/app/data/hf_cache
     extra_hosts:
       - "host.docker.internal:host-gateway"
     depends_on:
       redis:
         condition: service_healthy
-      ollama:
-        condition: service_started
     restart: unless-stopped
+    mem_limit: ${TRADING_ASSISTANT_MEM_LIMIT:-4g}
+    mem_reservation: ${TRADING_ASSISTANT_MEM_RESERVATION:-2g}
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8001/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 120s
     networks:
       - n8n_network
 
@@ -175,6 +183,8 @@ volumes:
   redis_data:
   ollama_data:
   promptchain_api_node_modules:
+  trading_models:
+  trading_hf_cache:
 
 networks:
   n8n_network:

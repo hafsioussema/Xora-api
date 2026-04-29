@@ -20,9 +20,11 @@ from app.services.nl_strategy_parser import NLStrategyParserService
 from app.services.analytics_p0_reference import build_p0_reference_dataset
 from app.services.analytics_intelligence import AnalyticsIntelligenceService
 from app.services.backtest_monte_carlo import run_monte_carlo
+from app.core.error_envelope import build_error_detail
 import dataclasses
+from app.config import settings
 
-router = APIRouter(prefix="/api/v1/backtest", tags=["Backtesting"])
+router = APIRouter(prefix="/backtest", tags=["Backtesting"])
 logger = structlog.get_logger(__name__)
 
 
@@ -71,7 +73,10 @@ class NLStrategyParseAndRunRequest(NLStrategyParseRequest):
 
 def _service(db=Depends(get_database)) -> BacktestingService:
     if db is None:
-        raise HTTPException(status_code=503, detail="MongoDB is not connected")
+        raise HTTPException(
+            status_code=503,
+            detail=build_error_detail("BACKTEST_DB_UNAVAILABLE", "MongoDB is not connected"),
+        )
     return BacktestingService(db)
 
 
@@ -96,7 +101,10 @@ async def parse_nl_strategy(
         )
     except Exception as exc:
         logger.error("nl_strategy_parse_failed", exc_info=True)
-        raise HTTPException(status_code=502, detail="NL strategy parser unavailable") from exc
+        raise HTTPException(
+            status_code=502,
+            detail=build_error_detail("BACKTEST_NL_PARSE_UNAVAILABLE", "NL strategy parser unavailable"),
+        ) from exc
 
 
 @router.post("/nl/parse-and-run")
@@ -116,6 +124,17 @@ async def parse_and_run_nl_strategy(
             timeframe=body.timeframe,
             prefer_llm=body.prefer_llm,
         )
+        if parsed.get("status") != "ok":
+            raise HTTPException(
+                status_code=422,
+                detail=build_error_detail("BACKTEST_NL_PARSE_REJECTED", str(parsed.get("message") or "NL strategy rejected")),
+            )
+        parse_conf = float(parsed.get("parse_confidence") or 0.0)
+        if parse_conf < float(settings.strategy_parse_min_confidence):
+            raise HTTPException(
+                status_code=422,
+                detail=build_error_detail("BACKTEST_NL_PARSE_LOW_CONFIDENCE", "NL strategy confidence below safety threshold"),
+            )
 
         payload = parsed.get("backtest_payload") or {}
         parameters = payload.get("parameters") if isinstance(payload.get("parameters"), dict) else {}
@@ -140,7 +159,10 @@ async def parse_and_run_nl_strategy(
         raise
     except Exception as exc:
         logger.error("nl_strategy_parse_and_run_failed", exc_info=True)
-        raise HTTPException(status_code=502, detail="NL strategy parse-and-run failed") from exc
+        raise HTTPException(
+            status_code=502,
+            detail=build_error_detail("BACKTEST_NL_PARSE_AND_RUN_FAILED", "NL strategy parse-and-run failed"),
+        ) from exc
 
 
 @router.post("/run")
@@ -197,7 +219,10 @@ async def get_backtest(
     enforce_user_scope(user_id, auth_user_id)
     result = await svc.get_backtest(backtest_id, user_id=auth_user_id)
     if not result:
-        raise HTTPException(status_code=404, detail=f"Backtest '{backtest_id}' not found")
+        raise HTTPException(
+            status_code=404,
+            detail=build_error_detail("BACKTEST_NOT_FOUND", f"Backtest '{backtest_id}' not found"),
+        )
     return result
 
 
@@ -235,7 +260,7 @@ async def delete_backtest(
     enforce_user_scope(user_id, auth_user_id)
     deleted = await svc.delete_backtest(backtest_id, user_id=auth_user_id)
     if not deleted:
-        raise HTTPException(status_code=404, detail="Backtest not found")
+        raise HTTPException(status_code=404, detail=build_error_detail("BACKTEST_NOT_FOUND", "Backtest not found"))
     return {"status": "deleted", "backtest_id": backtest_id}
 
 
@@ -249,43 +274,6 @@ async def delete_all_backtests(
     enforce_user_scope(user_id, auth_user_id)
     count = await svc.delete_all_backtests(user_id=auth_user_id)
     return {"status": "deleted", "count": count}
-
-
-@router.get("/analytics/heatmaps")
-async def get_analytics_heatmaps(
-    user_id: Optional[str] = Query(default=None),
-    auth_user_id: str = Depends(get_authenticated_user_id),
-):
-    """Retrieve performance heatmaps for analytics dashboard."""
-    enforce_user_scope(user_id, auth_user_id)
-    return {
-        "status": "ok",
-        "total_trades": 0,
-        "hour_of_day": [],
-        "day_of_week": [],
-        "timeframe": [],
-        "asset": []
-    }
-
-
-@router.get("/analytics/regimes")
-async def get_analytics_regimes(
-    user_id: Optional[str] = Query(default=None),
-    auth_user_id: str = Depends(get_authenticated_user_id),
-):
-    """Retrieve market regime analytics."""
-    enforce_user_scope(user_id, auth_user_id)
-    return {"status": "ok", "count": 0, "items": []}
-
-
-@router.get("/analytics/weekly-reports")
-async def get_analytics_weekly_reports(
-    user_id: Optional[str] = Query(default=None),
-    auth_user_id: str = Depends(get_authenticated_user_id),
-):
-    """Retrieve weekly performance reports."""
-    enforce_user_scope(user_id, auth_user_id)
-    return {"status": "ok", "count": 0, "items": []}
 
 
 @router.get("/analytics/p0-reference")
@@ -308,7 +296,10 @@ async def get_regime_comparison(
 ):
     """Comparative strategy performance segmented by market regime."""
     if db is None:
-        raise HTTPException(status_code=503, detail="MongoDB is not connected")
+        raise HTTPException(
+            status_code=503,
+            detail=build_error_detail("BACKTEST_DB_UNAVAILABLE", "MongoDB is not connected"),
+        )
     svc = AnalyticsIntelligenceService(db)
     return await svc.get_regime_comparison(
         user_id=auth_user_id,
@@ -328,7 +319,10 @@ async def get_performance_heatmaps(
 ):
     """Performance heatmaps across hour/day/timeframe/asset dimensions."""
     if db is None:
-        raise HTTPException(status_code=503, detail="MongoDB is not connected")
+        raise HTTPException(
+            status_code=503,
+            detail=build_error_detail("BACKTEST_DB_UNAVAILABLE", "MongoDB is not connected"),
+        )
     svc = AnalyticsIntelligenceService(db)
     return await svc.get_performance_heatmaps(
         user_id=auth_user_id,
@@ -346,7 +340,10 @@ async def generate_weekly_report(
 ):
     """Generate and persist a weekly analytics report on-demand."""
     if db is None:
-        raise HTTPException(status_code=503, detail="MongoDB is not connected")
+        raise HTTPException(
+            status_code=503,
+            detail=build_error_detail("BACKTEST_DB_UNAVAILABLE", "MongoDB is not connected"),
+        )
     svc = AnalyticsIntelligenceService(db)
     return await svc.generate_and_store_weekly_report(
         user_id=auth_user_id,
@@ -366,13 +363,16 @@ async def monte_carlo_simulation(
     """Run Monte Carlo permutation test on an existing backtest's trade list."""
     bt = await svc.get_backtest(body.backtest_id, user_id=auth_user_id)
     if not bt:
-        raise HTTPException(status_code=404, detail="Backtest not found")
+        raise HTTPException(status_code=404, detail=build_error_detail("BACKTEST_NOT_FOUND", "Backtest not found"))
 
     trades = bt.get("trades") or []
     if not trades:
         raise HTTPException(
             status_code=422,
-            detail="Backtest contains no trades — cannot run Monte Carlo simulation.",
+            detail=build_error_detail(
+                "BACKTEST_MONTE_CARLO_NO_TRADES",
+                "Backtest contains no trades — cannot run Monte Carlo simulation.",
+            ),
         )
 
     try:
@@ -399,7 +399,10 @@ async def monte_carlo_simulation(
         }
     except Exception as exc:
         logger.error("monte_carlo_failed", exc_info=True, extra={"backtest_id": body.backtest_id})
-        raise HTTPException(status_code=502, detail="Monte Carlo simulation failed") from exc
+        raise HTTPException(
+            status_code=502,
+            detail=build_error_detail("BACKTEST_MONTE_CARLO_FAILED", "Monte Carlo simulation failed"),
+        ) from exc
 
 
 @router.get("/analytics/weekly-reports")
@@ -410,7 +413,10 @@ async def list_weekly_reports(
 ):
     """List persisted weekly analytics reports history for the authenticated user."""
     if db is None:
-        raise HTTPException(status_code=503, detail="MongoDB is not connected")
+        raise HTTPException(
+            status_code=503,
+            detail=build_error_detail("BACKTEST_DB_UNAVAILABLE", "MongoDB is not connected"),
+        )
     svc = AnalyticsIntelligenceService(db)
     return await svc.list_weekly_reports(user_id=auth_user_id, limit=limit)
 

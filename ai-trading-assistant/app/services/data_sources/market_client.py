@@ -42,42 +42,70 @@ class MarketClient:
         symbol: str = "HBAR/USDT",
         timeframe: str = "1h",
         limit: int = 100,
+        _max_retries: int = 2,
     ) -> list[dict]:
         """
         Fetch OHLCV candles from the exchange.
         Returns a list of candle dicts ready for MongoDB insertion.
+
+        Raises on failure so the caller (DataCollectorService) can feed
+        the error into the circuit breaker.  Retries transient network
+        errors up to ``_max_retries`` times with exponential back-off.
         """
-        try:
-            logger.info(" Fetching %d %s candles for %s", limit, timeframe, symbol)
-            raw = await self.exchange.fetch_ohlcv(symbol, timeframe, limit=limit)
+        import asyncio as _asyncio
 
-            candles = []
-            for row in raw:
-                # ccxt returns [timestamp_ms, open, high, low, close, volume]
-                candles.append({
-                    "timestamp": datetime.fromtimestamp(row[0] / 1000, tz=timezone.utc),
-                    "symbol": symbol,
-                    "timeframe": timeframe,
-                    "open": float(row[1]),
-                    "high": float(row[2]),
-                    "low": float(row[3]),
-                    "close": float(row[4]),
-                    "volume": float(row[5]),
-                    "source": "binance",
-                })
+        last_exc: Exception | None = None
+        for attempt in range(_max_retries + 1):
+            try:
+                logger.info(
+                    "Fetching %d %s candles for %s (attempt %d/%d)",
+                    limit, timeframe, symbol, attempt + 1, _max_retries + 1,
+                )
+                raw = await self.exchange.fetch_ohlcv(symbol, timeframe, limit=limit)
 
-            logger.info("   Got %d candles for %s", len(candles), symbol)
-            return candles
+                candles = []
+                for row in raw:
+                    # ccxt returns [timestamp_ms, open, high, low, close, volume]
+                    candles.append({
+                        "timestamp": datetime.fromtimestamp(row[0] / 1000, tz=timezone.utc),
+                        "symbol": symbol,
+                        "timeframe": timeframe,
+                        "open": float(row[1]),
+                        "high": float(row[2]),
+                        "low": float(row[3]),
+                        "close": float(row[4]),
+                        "volume": float(row[5]),
+                        "source": "binance",
+                    })
 
-        except ccxt.NetworkError as exc:
-            logger.error("   Network error fetching %s: %s", symbol, exc)
-            return []
-        except ccxt.ExchangeError as exc:
-            logger.error("   Exchange error fetching %s: %s", symbol, exc)
-            return []
-        except Exception as exc:
-            logger.error("   Unexpected error fetching %s: %s", symbol, exc, exc_info=True)
-            return []
+                logger.info("Got %d candles for %s", len(candles), symbol)
+                return candles
+
+            except ccxt.NetworkError as exc:
+                last_exc = exc
+                logger.warning(
+                    "Network error fetching %s (attempt %d/%d): %s",
+                    symbol, attempt + 1, _max_retries + 1, exc,
+                )
+                if attempt < _max_retries:
+                    await _asyncio.sleep(2 ** attempt)  # 1s, 2s back-off
+                    continue
+            except ccxt.ExchangeError as exc:
+                # Exchange errors (e.g. bad symbol) are not retryable
+                logger.error("Exchange error fetching %s: %s", symbol, exc)
+                raise
+            except Exception as exc:
+                last_exc = exc
+                logger.error(
+                    "Unexpected error fetching %s (attempt %d/%d): %s",
+                    symbol, attempt + 1, _max_retries + 1, exc, exc_info=True,
+                )
+                if attempt < _max_retries:
+                    await _asyncio.sleep(2 ** attempt)
+                    continue
+
+        # All retries exhausted — raise so circuit breaker registers the failure
+        raise last_exc  # type: ignore[misc]
 
     async def close(self):
         """Close the exchange connection."""

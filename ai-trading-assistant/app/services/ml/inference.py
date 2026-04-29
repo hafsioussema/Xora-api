@@ -7,6 +7,10 @@ from collections import OrderedDict
 from pathlib import Path
 
 import joblib
+import asyncio
+import tempfile
+from bson import ObjectId
+from motor.motor_asyncio import AsyncIOMotorDatabase, AsyncIOMotorGridFSBucket
 
 from app.services.ml.training import LABEL_MAP
 from app.services.ml.feature_scaling import FeatureScaler
@@ -18,30 +22,62 @@ _MODEL_CACHE_MAX_SIZE = 10
 _model_cache: OrderedDict[str, object] = OrderedDict()
 
 
-def load_model(model_path: str, version_id: str) -> object:
+_loading_locks: dict[str, asyncio.Lock] = {}
+
+async def load_model(db: AsyncIOMotorDatabase, gridfs_id: str | None, version_id: str, model_path: str = "") -> object:
     """
-    Load a model from filesystem, with bounded LRU caching.
+    Load a model from GridFS or filesystem, with bounded LRU caching.
     Evicts the least-recently-used model when the cache exceeds _MODEL_CACHE_MAX_SIZE.
     """
     if version_id in _model_cache:
         _model_cache.move_to_end(version_id)
         return _model_cache[version_id]
 
-    path = Path(model_path)
-    if not path.exists():
-        raise FileNotFoundError(f"Model file not found: {model_path}")
+    if version_id not in _loading_locks:
+        _loading_locks[version_id] = asyncio.Lock()
 
-    model = joblib.load(path)
-    _model_cache[version_id] = model
-    _model_cache.move_to_end(version_id)
+    async with _loading_locks[version_id]:
+        # Double check after acquiring lock
+        if version_id in _model_cache:
+            _model_cache.move_to_end(version_id)
+            return _model_cache[version_id]
 
-    # Evict oldest entries if cache exceeds max size
-    while len(_model_cache) > _MODEL_CACHE_MAX_SIZE:
-        evicted_key, _ = _model_cache.popitem(last=False)
-        logger.info(" Evicted model %s from cache (LRU)", evicted_key)
+        if gridfs_id:
+            bucket = AsyncIOMotorGridFSBucket(db)
+            tmp_name = None
+            try:
+                # We use delete=False to avoid Windows PermissionError if joblib opens it again
+                with tempfile.NamedTemporaryFile(suffix='.joblib', delete=False) as tmp:
+                    tmp_name = tmp.name
+                    grid_stream = await bucket.open_download_stream(ObjectId(gridfs_id))
+                    bytes_data = await grid_stream.read()
+                    tmp.write(bytes_data)
+                    tmp.flush()
 
-    logger.info(" Loaded model %s from %s (cache size: %d)", version_id, model_path, len(_model_cache))
-    return model
+                # Load model
+                model = joblib.load(tmp_name)
+            finally:
+                # Always cleanup the temp file
+                if tmp_name:
+                    Path(tmp_name).unlink(missing_ok=True)
+        else:
+            # Fallback for legacy models stored locally
+            path = Path(model_path)
+            if not path.exists():
+                raise FileNotFoundError(f"Model file not found locally: {model_path}")
+            model = joblib.load(path)
+
+        _model_cache[version_id] = model
+        _model_cache.move_to_end(version_id)
+
+        # Evict oldest entries if cache exceeds max size
+        while len(_model_cache) > _MODEL_CACHE_MAX_SIZE:
+            evicted_key, _ = _model_cache.popitem(last=False)
+            logger.info(" Evicted model %s from cache (LRU)", evicted_key)
+            _loading_locks.pop(evicted_key, None)
+
+        logger.info(" Loaded model %s (cache size: %d)", version_id, len(_model_cache))
+        return model
 
 
 def _reconstruct_scaler(scaling_stats: dict | None) -> FeatureScaler | None:

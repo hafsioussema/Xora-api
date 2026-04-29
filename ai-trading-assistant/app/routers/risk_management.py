@@ -14,7 +14,7 @@ from app.models.risk_signals import RiskEvaluateRequest
 logger = structlog.get_logger(__name__)
 
 router = APIRouter(
-    prefix="/api/v1/risk",
+    prefix="/risk",
     tags=["Risk Management"],
     dependencies=[Depends(get_authenticated_user_id)],
 )

@@ -13,7 +13,7 @@ from app.services.portfolio_analytics import PortfolioAnalyticsService
 logger = structlog.get_logger(__name__)
 
 router = APIRouter(
-    prefix="/api/v1/portfolio",
+    prefix="/portfolio",
     tags=["portfolio"],
 )
 
@@ -32,7 +32,7 @@ async def get_portfolio_correlation(
     Get Pearson correlation matrix for a list of assets.
     """
     try:
-        if not db:
+        if db is None:
             return {'status': 'error', 'message': 'Database connection failed'}
             
         symbol_list = [s.strip() for s in symbols.split(",") if s.strip()]
@@ -76,7 +76,7 @@ async def get_portfolio_summary(db: AsyncIOMotorDatabase = Depends(get_database)
     }
     """
     try:
-        if not db:
+        if db is None:
             return {
                 'status': 'error',
                 'message': 'Database connection failed'
@@ -98,7 +98,7 @@ async def get_portfolio_summary(db: AsyncIOMotorDatabase = Depends(get_database)
 async def get_portfolio_value(db: AsyncIOMotorDatabase = Depends(get_database)):
     """Get current portfolio value in USD."""
     try:
-        if not db:
+        if db is None:
             return {'status': 'error', 'message': 'Database connection failed', 'value': 0}
         
         portfolio = PortfolioOrchestrator(db)
@@ -140,7 +140,7 @@ async def get_account_balance(db: AsyncIOMotorDatabase = Depends(get_database)):
     }
     """
     try:
-        if not db:
+        if db is None:
             return {
                 'status': 'error',
                 'message': 'Database connection failed'
@@ -178,7 +178,7 @@ async def get_held_positions(db: AsyncIOMotorDatabase = Depends(get_database)):
     }
     """
     try:
-        if not db:
+        if db is None:
             return {'status': 'error', 'message': 'Database connection failed'}
         
         portfolio = PortfolioOrchestrator(db)
@@ -215,7 +215,7 @@ async def get_position_allocation(
     }
     """
     try:
-        if not db:
+        if db is None:
             return {'status': 'error', 'message': 'Database connection failed'}
         
         portfolio = PortfolioOrchestrator(db)
@@ -261,7 +261,7 @@ async def get_closed_pnl(db: AsyncIOMotorDatabase = Depends(get_database)):
     }
     """
     try:
-        if not db:
+        if db is None:
             return {'status': 'error', 'message': 'Database connection failed'}
         
         portfolio = PortfolioOrchestrator(db)
@@ -298,7 +298,7 @@ async def record_position_entry(
     }
     """
     try:
-        if not db:
+        if db is None:
             return {'status': 'error', 'message': 'Database connection failed'}
         
         portfolio = PortfolioOrchestrator(db)
@@ -337,7 +337,7 @@ async def record_position_exit(
     }
     """
     try:
-        if not db:
+        if db is None:
             return {'status': 'error', 'message': 'Database connection failed'}
         
         portfolio = PortfolioOrchestrator(db)
@@ -386,7 +386,7 @@ async def get_trading_history(
     ]
     """
     try:
-        if not db:
+        if db is None:
             return {'status': 'error', 'message': 'Database connection failed'}
         
         portfolio = PortfolioOrchestrator(db)

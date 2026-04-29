@@ -28,6 +28,7 @@ class DataCollectorService:
         self.market_repo = MarketDataRepository(db)
         self.onchain_repo = OnchainMetricsRepository(db)
         self.sentiment_repo = SentimentDataRepository(db)
+        self.hedera_client = HederaClient()
 
     # ── Market Data (ccxt / Binance) ─────────────────────────
     async def collect_market_data(
@@ -64,10 +65,9 @@ class DataCollectorService:
     # ── On-Chain Metrics (Hedera Mirror Node) ────────────────
     async def collect_onchain_metrics(self, symbol: str = "HBAR") -> dict:
         """Fetch on-chain metrics from Hedera Mirror Node and upsert."""
-        hedera_client = HederaClient()
         try:
             global_circuit_breaker.check("hedera_mirror")
-            metrics = await hedera_client.fetch_all_metrics()
+            metrics = await self.hedera_client.fetch_all_metrics()
 
             inserted = 0
             for metric in metrics:
@@ -77,8 +77,6 @@ class DataCollectorService:
         except Exception as exc:
             global_circuit_breaker.record_failure("hedera_mirror")
             raise exc
-        finally:
-            await hedera_client.close()
 
         return {
             "status": "collected",
@@ -182,3 +180,10 @@ class DataCollectorService:
 
     async def get_sentiment_data(self, symbol: str, limit: int = 100) -> list[dict]:
         return await self.sentiment_repo.get_sentiment(symbol, limit=limit)
+
+    async def close(self) -> None:
+        """Close background clients."""
+        try:
+            await self.hedera_client.close()
+        except Exception as exc:
+            logger.warning("Failed to close hedera client: %s", exc)

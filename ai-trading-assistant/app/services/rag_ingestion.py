@@ -14,6 +14,10 @@ from app.services.vector_store import VectorStoreService
 
 logger = structlog.get_logger(__name__)
 
+# Circuit breaker: once Pinecone monthly write quota is exhausted, skip all
+# further upserts until the service restarts (avoids log spam every cycle).
+_pinecone_writes_exhausted = False
+
 
 class RAGIngestionService:
     def __init__(
@@ -52,9 +56,30 @@ class RAGIngestionService:
         return (datetime.now(timezone.utc) + timedelta(days=self.retention_days)).isoformat()
 
     async def _add_documents(self, collection_name: str, docs: list[dict[str, Any]]) -> int:
+        global _pinecone_writes_exhausted
         if not docs:
             return 0
-        await self.vector_store.add_documents(collection_name, docs)
+        if _pinecone_writes_exhausted:
+            logger.warning(
+                "rag_ingestion_skipped_quota_exhausted",
+                collection=collection_name,
+                doc_count=len(docs),
+            )
+            return 0
+        try:
+            await self.vector_store.add_documents(collection_name, docs)
+        except Exception as exc:
+            err_str = str(exc)
+            if "429" in err_str and "write unit limit" in err_str.lower():
+                _pinecone_writes_exhausted = True
+                logger.error(
+                    "pinecone_write_quota_exhausted",
+                    collection=collection_name,
+                    message="Monthly Pinecone write limit reached. "
+                            "RAG ingestion disabled until restart or plan upgrade.",
+                )
+                return 0
+            raise
         return len(docs)
 
     async def ingest_predictions(self, limit: int = 1000) -> int:

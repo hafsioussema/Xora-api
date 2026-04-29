@@ -41,12 +41,22 @@ def compute_shap_importance(
 
     importances: dict[str, float] = {}
 
+    # Unwrap CalibratedClassifierCV to get base tree estimator for SHAP
+    unwrapped_model = model
+    if hasattr(model, "calibrated_classifiers_") and model.calibrated_classifiers_:
+        cc = model.calibrated_classifiers_[0]
+        unwrapped_model = getattr(cc, "estimator", getattr(cc, "base_estimator", unwrapped_model))
+    elif hasattr(model, "estimator"):
+        unwrapped_model = model.estimator
+    elif hasattr(model, "base_estimator"):
+        unwrapped_model = model.base_estimator
+
     if _shap_available:
-        importances = _compute_shap(model, [row], feature_names, prediction_label)
+        importances = _compute_shap(unwrapped_model, [row], feature_names, prediction_label)
     
     if not importances:
         # Fallback: model-native feature importance
-        importances = _compute_native_importance(model, feature_names)
+        importances = _compute_native_importance(unwrapped_model, feature_names)
 
     # Build result list sorted by absolute importance
     result = []

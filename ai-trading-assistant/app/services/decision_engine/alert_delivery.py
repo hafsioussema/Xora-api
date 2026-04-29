@@ -36,6 +36,8 @@ class DecisionAlertDeliveryMixin:
             "delivery_channels": row.get("delivery_channels") or defaults["delivery_channels"],
             "email": row.get("email"),
             "webhook_url": row.get("webhook_url"),
+            "discord_webhook_url": row.get("discord_webhook_url"),
+            "telegram_chat_id": row.get("telegram_chat_id"),
         }
         return {
             "status": "ok",
@@ -190,6 +192,32 @@ class DecisionAlertDeliveryMixin:
                         webhook_response = await client.post(webhook_url, json=payload)
                         webhook_response.raise_for_status()
                         response_summary = f"http_{webhook_response.status_code}"
+                elif channel == "discord":
+                    discord_webhook_url = str(prefs.get("discord_webhook_url") or "").strip()
+                    if not discord_webhook_url:
+                        raise RuntimeError("missing_discord_webhook_url")
+                    payload = {"content": f"**Trading Alert: {symbol} {timeframe}**\n{message}"}
+                    async with httpx.AsyncClient(timeout=settings.decision_alert_webhook_timeout_seconds) as client:
+                        webhook_response = await client.post(discord_webhook_url, json=payload)
+                        webhook_response.raise_for_status()
+                        response_summary = f"http_{webhook_response.status_code}"
+                elif channel == "telegram":
+                    telegram_chat_id = str(prefs.get("telegram_chat_id") or "").strip()
+                    telegram_bot_token = str(settings.decision_alert_telegram_bot_token).strip()
+                    if not telegram_chat_id or not telegram_bot_token:
+                        raise RuntimeError("missing_telegram_config")
+                    payload = {
+                        "chat_id": telegram_chat_id,
+                        "text": f"🚨 *Trading Alert: {symbol} {timeframe}*\n{message}",
+                        "parse_mode": "Markdown"
+                    }
+                    async with httpx.AsyncClient(timeout=settings.decision_alert_webhook_timeout_seconds) as client:
+                        telegram_response = await client.post(
+                            f"https://api.telegram.org/bot{telegram_bot_token}/sendMessage",
+                            json=payload
+                        )
+                        telegram_response.raise_for_status()
+                        response_summary = f"http_{telegram_response.status_code}"
                 else:
                     raise RuntimeError("unsupported_channel")
 

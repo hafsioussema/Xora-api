@@ -15,7 +15,7 @@ from app.config import settings
 
 logger = structlog.get_logger(__name__)
 router = APIRouter(
-    prefix="/api/v1/data",
+    prefix="/data",
     tags=["Data Collector"],
     dependencies=[Depends(get_authenticated_user_id)],
 )

@@ -66,9 +66,17 @@ class NLStrategyParserService:
             parser_used = "llm"
 
         parsed = self._normalize_strategy(parsed, symbol=symbol, timeframe=timeframe)
+        parse_confidence, confidence_reasons = self._estimate_parse_confidence(parsed, parser_used=parser_used)
         if llm_error:
             parsed["llm_error"] = llm_error
         parsed["parser_used"] = parser_used
+        parsed["parse_confidence"] = parse_confidence
+        parsed["parse_confidence_reasons"] = confidence_reasons
+        parsed["rejected"] = parse_confidence < 0.6
+        if parsed["rejected"]:
+            parsed["status"] = "error"
+            parsed["message"] = "Parsed strategy confidence too low; please clarify entry/exit rules."
+            return parsed
         parsed["status"] = "ok"
         return parsed
 
@@ -274,3 +282,26 @@ class NLStrategyParserService:
         except Exception as _exc:
             logger.debug("Silenced exception", exc_info=True)
             return None
+
+    def _estimate_parse_confidence(self, parsed: dict[str, Any], *, parser_used: str) -> tuple[float, list[str]]:
+        strategy = (parsed or {}).get("strategy") or {}
+        conditions = strategy.get("entry_conditions") or []
+        reasons: list[str] = []
+        score = 0.35 if parser_used == "heuristic" else 0.55
+        if isinstance(conditions, list) and len(conditions) >= 2:
+            score += 0.2
+            reasons.append("multiple_conditions")
+        elif isinstance(conditions, list) and len(conditions) == 1:
+            score += 0.1
+            reasons.append("single_condition")
+        else:
+            reasons.append("no_conditions")
+        exit_cfg = strategy.get("exit") or {}
+        if isinstance(exit_cfg.get("stop_loss_pct"), (int, float)) and isinstance(exit_cfg.get("take_profit_pct"), (int, float)):
+            score += 0.15
+            reasons.append("exit_defined")
+        if str(strategy.get("symbol") or "").strip():
+            score += 0.05
+        if str(strategy.get("timeframe") or "").strip():
+            score += 0.05
+        return round(max(0.0, min(1.0, score)), 4), reasons

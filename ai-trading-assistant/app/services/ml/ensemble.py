@@ -4,13 +4,15 @@ Combines predictions from multiple models using soft voting.
 """
 import structlog
 
+from motor.motor_asyncio import AsyncIOMotorDatabase
 from app.services.ml.inference import load_model, predict_single
 from app.services.ml.training import LABEL_MAP
 
 logger = structlog.get_logger(__name__)
 
 
-def ensemble_predict(
+async def ensemble_predict(
+    db: AsyncIOMotorDatabase,
     model_versions: list[dict],
     features: dict[str, float | None],
 ) -> dict:
@@ -49,7 +51,7 @@ def ensemble_predict(
 
     for mv in model_versions:
         try:
-            model = load_model(mv["model_path"], mv["version_id"])
+            model = await load_model(db, mv.get("gridfs_id"), mv["version_id"], model_path=mv.get("model_path", ""))
             feature_names = mv.get("feature_names", [])
 
             result = predict_single(

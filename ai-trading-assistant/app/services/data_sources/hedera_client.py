@@ -17,7 +17,13 @@ class HederaClient:
 
     def __init__(self, base_url: str | None = None):
         self.base_url = (base_url or settings.hedera_mirror_node_url).rstrip("/")
-        self.client = httpx.AsyncClient(timeout=15.0)
+        # HIGH-02: Setup connection pool with tuned limits for Mirror Node requests
+        limits = httpx.Limits(
+            max_keepalive_connections=50, 
+            max_connections=100, 
+            keepalive_expiry=30.0
+        )
+        self.client = httpx.AsyncClient(timeout=15.0, limits=limits)
 
     async def fetch_network_supply(self) -> dict | None:
         """Fetch current HBAR supply stats."""

@@ -7,6 +7,7 @@ from app.services.decision_event_bus import get_decision_event_bus
 from app.repositories.market_data_repo import MarketDataRepository
 from app.repositories.decision_history_repo import DecisionHistoryRepository
 from app.services.orchestrators import PredictionOrchestrator, RiskOrchestrator
+from app.services.compliance_guard import ComplianceGuardService
 
 from .recalibration import DecisionRecalibrationMixin
 from .recommendation import DecisionRecommendationMixin
@@ -38,6 +39,7 @@ class DecisionEngineService(
         self.prediction_orchestrator = PredictionOrchestrator(db)
         self.risk_orchestrator = RiskOrchestrator(db)
         self.history_repo = DecisionHistoryRepository(db)
+        self.compliance_guard = ComplianceGuardService()
 
     async def _publish_realtime_event(self, user_id: str, event_type: str, payload: dict) -> None:
         try:

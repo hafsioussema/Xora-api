@@ -27,6 +27,7 @@ class ExplanationService:
         self.features_repo = FeaturesRepository(db)
         self.model_versions_repo = ModelVersionsRepository(db)
         self.explanations_repo = ExplanationsRepository(db)
+        self.db = db
 
     # ── Main Explanation Generator ───────────────────────────
 
@@ -142,7 +143,7 @@ class ExplanationService:
                     mt, symbol, timeframe,
                 )
                 if version:
-                    model = load_model(version["model_path"], version["version_id"])
+                    model = await load_model(self.db, version.get("gridfs_id"), version["version_id"], model_path=version.get("model_path", ""))
                     feature_names = version.get("feature_names", [])
                     return compute_shap_importance(
                         model, features, feature_names, top_k, prediction_label,

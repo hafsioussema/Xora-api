@@ -3,6 +3,7 @@ Decision history repository — stores recommendation/audit records.
 """
 import base64
 import json
+import hashlib
 from datetime import datetime, timezone
 
 from bson import ObjectId
@@ -16,6 +17,32 @@ class DecisionHistoryRepository(BaseRepository):
 
     async def create_entry(self, doc: dict) -> str:
         return await self.insert_one(doc)
+
+    async def append_immutable_audit_record(
+        self,
+        *,
+        signal_id: str,
+        user_id: str,
+        model_version: str,
+        inputs: dict,
+        output: dict,
+        explanation: dict,
+    ) -> str:
+        prev = await self.db["decision_audit_trail"].find_one({}, sort=[("timestamp", -1)])
+        prev_hash = (prev or {}).get("chain_hash")
+        payload = {
+            "signal_id": signal_id,
+            "user_id": user_id,
+            "model_version": model_version,
+            "inputs": inputs,
+            "output": output,
+            "explanation": explanation,
+            "timestamp": datetime.now(timezone.utc),
+            "previous_hash": prev_hash,
+        }
+        payload["chain_hash"] = hashlib.sha256(f"{prev_hash or ''}|{payload}".encode("utf-8")).hexdigest()
+        result = await self.db["decision_audit_trail"].insert_one(payload)
+        return str(result.inserted_id)
 
     async def get_latest_for_user(
         self,

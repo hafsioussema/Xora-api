@@ -6,7 +6,8 @@ import structlog
 from math import fabs
 from datetime import datetime, timezone
 
-from motor.motor_asyncio import AsyncIOMotorDatabase
+from motor.motor_asyncio import AsyncIOMotorDatabase, AsyncIOMotorGridFSBucket
+from pathlib import Path
 
 from app.repositories.features_repo import FeaturesRepository
 from app.repositories.predictions_repo import PredictionsRepository
@@ -15,6 +16,8 @@ from app.repositories.market_data_repo import MarketDataRepository
 from app.services.ml.training import run_training_pipeline
 from app.services.ml.inference import load_model, predict_single, clear_cache
 from app.services.ml.ensemble import ensemble_predict
+from app.services.ml_governance import MLGovernanceService
+from app.config import settings
 
 logger = structlog.get_logger(__name__)
 
@@ -28,6 +31,7 @@ class MLEngineService:
         self.predictions_repo = PredictionsRepository(db)
         self.model_versions_repo = ModelVersionsRepository(db)
         self.market_data_repo = MarketDataRepository(db)
+        self.ml_governance = MLGovernanceService(db)
 
     # ── Training ─────────────────────────────────────────────
 
@@ -71,6 +75,7 @@ class MLEngineService:
         )
 
         # Save model metadata to MongoDB
+        bucket = AsyncIOMotorGridFSBucket(self.db)
         saved_versions = []
         for result in results:
             # Deactivate previous versions of this model type
@@ -78,40 +83,77 @@ class MLEngineService:
                 result["model_type"], symbol, timeframe,
             )
 
-            version_doc = {
-                "version_id": result["version_id"],
-                "model_type": result["model_type"],
-                "symbol": symbol,
-                "timeframe": timeframe,
-                "accuracy": result["accuracy"],
-                "f1_score": result["f1_score"],
-                "precision": result["precision"],
-                "recall": result["recall"],
-                "training_samples": result["training_samples"],
-                "test_samples": result["test_samples"],
-                "feature_names": result["feature_names"],
-                "hyperparameters": result["hyperparameters"],
-                "cv_enabled": result.get("cv_enabled", False),
-                "cv_folds": result.get("cv_folds"),
-                "cv_accuracy_mean": result.get("cv_accuracy_mean"),
-                "cv_accuracy_std": result.get("cv_accuracy_std"),
-                "cv_f1_mean": result.get("cv_f1_mean"),
-                "cv_f1_std": result.get("cv_f1_std"),
-                "training_profile": result.get("training_profile", {}),
-                "model_path": result["model_path"],
-                "is_active": True,
-                "created_at": datetime.now(timezone.utc),
-            }
-            await self.model_versions_repo.save_version(version_doc)
-            saved_versions.append(version_doc)
+            local_path = Path(result["model_path"])
+            grid_id = None
+            
+            try:
+                with open(local_path, "rb") as f:
+                    file_data = f.read()
+                    
+                grid_id = await bucket.upload_from_stream(
+                    f"{result['version_id']}.joblib",
+                    file_data
+                )
 
-            # Clear cached model if it was previously loaded
-            clear_cache(result["version_id"])
+                version_doc = {
+                    "version_id": result["version_id"],
+                    "gridfs_id": str(grid_id),
+                    "model_type": result["model_type"],
+                    "symbol": symbol,
+                    "timeframe": timeframe,
+                    "accuracy": result["accuracy"],
+                    "f1_score": result["f1_score"],
+                    "precision": result["precision"],
+                    "recall": result["recall"],
+                    "training_samples": result["training_samples"],
+                    "test_samples": result["test_samples"],
+                    "feature_names": result["feature_names"],
+                    "hyperparameters": result["hyperparameters"],
+                    "cv_enabled": result.get("cv_enabled", False),
+                    "cv_folds": result.get("cv_folds"),
+                    "cv_accuracy_mean": result.get("cv_accuracy_mean"),
+                    "cv_accuracy_std": result.get("cv_accuracy_std"),
+                    "cv_f1_mean": result.get("cv_f1_mean"),
+                    "cv_f1_std": result.get("cv_f1_std"),
+                    "training_profile": result.get("training_profile", {}),
+                    "model_path": result["model_path"],
+                    "is_active": True,
+                    "is_pinned": False,
+                    "created_at": datetime.now(timezone.utc),
+                }
+                await self.model_versions_repo.save_version(version_doc)
+                saved_versions.append(version_doc)
+
+                # Delete local file only on complete success
+                local_path.unlink(missing_ok=True)
+                
+                # Clear cached model if it was previously loaded
+                clear_cache(result["version_id"])
+                
+            except Exception as exc:
+                logger.error("Failed to upload/save model %s: %s", result["version_id"], exc)
+                if grid_id is not None:
+                    try:
+                        await bucket.delete(grid_id)
+                    except Exception as cleanup_exc:
+                        logger.error("Failed to cleanup GridFS chunk %s: %s", grid_id, cleanup_exc)
+                raise exc
+
+        run_id = await self.ml_governance.persist_training_audit(
+            symbol=symbol,
+            timeframe=timeframe,
+            model_types=model_types,
+            lookback=lookback,
+            threshold=threshold,
+            feature_docs=feature_docs,
+            training_results=results,
+        )
 
         return {
             "status": "completed",
             "symbol": symbol,
             "timeframe": timeframe,
+            "run_id": run_id,
             "models_trained": len(saved_versions),
             "results": [
                 {
@@ -190,13 +232,20 @@ class MLEngineService:
         version = await self.model_versions_repo.get_active_version(
             model_type, symbol, timeframe
         )
+        if settings.ml_model_pinning_enforced and (not version or not version.get("is_pinned")):
+            if not settings.ml_allow_unpinned_fallback:
+                return {
+                    "status": "no_model",
+                    "message": f"No pinned {model_type} model is active for {symbol} {timeframe}.",
+                }
         if not version:
             return {
                 "status": "no_model",
                 "message": f"No active {model_type} model found. Train one first.",
             }
 
-        model = load_model(version["model_path"], version["version_id"])
+        # Pass db and gridfs_id to load_model
+        model = await load_model(self.db, version.get("gridfs_id"), version["version_id"])
         result = predict_single(
             model, features, version.get("feature_names", []),
             scaling_stats=version.get("scaling_stats"),
@@ -221,7 +270,7 @@ class MLEngineService:
                 "message": "No active models found. Train models first.",
             }
 
-        result = ensemble_predict(active_versions, features)
+        result = await ensemble_predict(self.db, active_versions, features)
         result["model_version"] = "ensemble"
         drift_checks = [self._compute_drift_alert(features, version) for version in active_versions]
         flagged = [d for d in drift_checks if d.get("drift_detected")]
@@ -297,6 +346,30 @@ class MLEngineService:
         self, symbol: str, timeframe: str = "1h",
     ) -> dict:
         return await self.predictions_repo.get_accuracy_stats(symbol, timeframe)
+
+    async def pin_model_version(self, *, version_id: str) -> dict:
+        version = await self.model_versions_repo.get_version_by_id(version_id)
+        if not version:
+            return {"status": "not_found", "version_id": version_id}
+        ok = await self.model_versions_repo.pin_version(
+            version_id=version_id,
+            model_type=str(version["model_type"]),
+            symbol=str(version["symbol"]),
+            timeframe=str(version["timeframe"]),
+        )
+        return {"status": "pinned" if ok else "not_modified", "version_id": version_id}
+
+    async def rollback_model_version(self, *, version_id: str) -> dict:
+        version = await self.model_versions_repo.get_version_by_id(version_id)
+        if not version:
+            return {"status": "not_found", "version_id": version_id}
+        ok = await self.model_versions_repo.rollback_to_version(
+            version_id=version_id,
+            model_type=str(version["model_type"]),
+            symbol=str(version["symbol"]),
+            timeframe=str(version["timeframe"]),
+        )
+        return {"status": "rolled_back" if ok else "not_modified", "version_id": version_id}
 
     async def evaluate_prediction_accuracy(self, horizon: int = 1, limit: int = 100) -> dict:
         """

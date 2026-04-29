@@ -207,7 +207,28 @@ class DecisionRecommendationMixin:
             user_id=user_id,
             recommendation=recommendation,
         )
-        await self.history_repo.create_entry(history_doc.model_dump(mode="python"))
+        history_payload = history_doc.model_dump(mode="python")
+        guard = getattr(self, "compliance_guard", None)
+        if guard is not None:
+            history_payload = guard.scrub_payload(history_payload)
+            history_payload["compliance"] = guard.classify_payload(history_payload)
+        await self.history_repo.create_entry(history_payload)
+        await self.history_repo.append_immutable_audit_record(
+            signal_id=recommendation.signal_id,
+            user_id=user_id,
+            model_version=str((prediction_result or {}).get("model_version") or "unknown"),
+            inputs={
+                "symbol": body.symbol,
+                "timeframe": body.timeframe,
+                "portfolio_value": body.portfolio_value,
+                "current_exposure_pct": body.current_exposure_pct,
+            },
+            output=recommendation.model_dump(mode="json"),
+            explanation={
+                "why_now": recommendation.reasons[:3],
+                "risk_gate": recommendation.risk_gate.model_dump(mode="json"),
+            },
+        )
 
         await self._publish_realtime_event(
             user_id=user_id,
@@ -259,6 +280,9 @@ class DecisionRecommendationMixin:
             0.0,
             min(1.0, (prediction_confidence * prediction_weight) + (risk_penalty * risk_weight)),
         )
+        if blended_confidence < float(settings.ml_confidence_min_trade_threshold):
+            # Governance floor: below this threshold we force conservative "wait".
+            prediction = "neutral"
 
         action = self._decide_action(
             prediction,
@@ -318,6 +342,9 @@ class DecisionRecommendationMixin:
             drawdown_breach=bool((risk_result.get("drawdown") or {}).get("breach", False)),
             position_size_pct=position_size_pct,
         )
+        if risk_score >= float(settings.ml_risk_score_block_threshold):
+            risk_gate.status = "blocked"
+            risk_gate.blocked_reasons.append("ML governance blocked execution due to elevated risk score")
 
         if risk_gate.status == "blocked":
             action = "wait"

@@ -5,7 +5,7 @@ Phase 3: Event-driven pipeline triggering with < 100ms updates.
 import structlog
 import asyncio
 from typing import Optional, Dict
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
 from app.services.websocket_manager import BinanceWebSocketManager, get_ws_manager
@@ -50,9 +50,23 @@ class RealTimeOrchestrator:
         self.pipeline_running = False
         self.last_pipeline_run: Optional[datetime] = None
         self.min_pipeline_interval = 30  # seconds (prevent hammering)
-        self.price_thresholds = {
-            'HBAR/USDT': 5.0,  # Alert on > 5% price move
+        from app.config import settings
+        
+        symbols = [s.strip() for s in settings.trading_supported_symbols.split(",") if s.strip()]
+        base_thresholds = {
+            'BTC/USDT': 2.0,
+            'ETH/USDT': 3.0,
+            'SOL/USDT': 4.0,
+            'DOGE/USDT': 5.0,
+            'HBAR/USDT': 5.0,
+            'ADA/USDT': 4.0,
+            'XRP/USDT': 4.0,
+            'BNB/USDT': 3.0,
         }
+        self.price_thresholds = {sym: base_thresholds.get(sym, 5.0) for sym in symbols}
+        if not self.price_thresholds:
+            self.price_thresholds = {'HBAR/USDT': 5.0}
+            
         self.enabled = True
 
     # ── Profile helpers ──────────────────────────────────────────────────────

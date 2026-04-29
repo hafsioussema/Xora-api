@@ -11,6 +11,7 @@ from fastapi import APIRouter, Depends, Query, HTTPException, Request
 from app.dependencies import get_authenticated_user_id, get_database, limiter
 from app.config import settings
 from app.services.ml_engine import MLEngineService
+from app.services.ml_governance import MLGovernanceService
 from app.services.orchestrators import PredictionOrchestrator
 from app.services.data_sources.market_client import MarketClient
 from app.services.indicators import compute_rsi, compute_macd, compute_bollinger
@@ -18,7 +19,7 @@ from app.models.predictions import TrainRequest, PredictRequest
 
 logger = structlog.get_logger(__name__)
 
-router = APIRouter(prefix="/api/v1/ml", tags=["ML Engine"])
+router = APIRouter(prefix="/ml", tags=["ML Engine"])
 
 ALLOWED_MODEL_TYPES = {"ensemble", "xgboost", "lightgbm", "lstm"}
 ALLOWED_TIMEFRAMES = {"5m", "15m", "1h", "4h", "1d"}
@@ -35,6 +36,10 @@ def _get_db(db=Depends(get_database)):
     if db is None:
         raise HTTPException(status_code=503, detail="MongoDB is not connected")
     return db
+
+
+def _ml_governance(db=Depends(_get_db)) -> MLGovernanceService:
+    return MLGovernanceService(db)
 
 
 def _normalize_symbol(raw_symbol: str) -> str:
@@ -409,3 +414,37 @@ async def list_models(
 ):
     """List all trained model versions."""
     return await svc.get_model_versions(model_type, symbol)
+
+
+@router.post("/models/{version_id}/pin")
+async def pin_model_version(
+    version_id: str,
+    svc: MLEngineService = Depends(_service),
+):
+    result = await svc.pin_model_version(version_id=version_id)
+    if result.get("status") == "not_found":
+        raise HTTPException(status_code=404, detail=f"Model version '{version_id}' not found")
+    return result
+
+
+@router.post("/models/{version_id}/rollback")
+async def rollback_model_version(
+    version_id: str,
+    svc: MLEngineService = Depends(_service),
+):
+    result = await svc.rollback_model_version(version_id=version_id)
+    if result.get("status") == "not_found":
+        raise HTTPException(status_code=404, detail=f"Model version '{version_id}' not found")
+    return result
+
+
+@router.get("/governance/offline-online")
+async def offline_online_validation(
+    symbol: str = Query(default="HBAR/USDT"),
+    timeframe: str = Query(default="1h"),
+    svc: MLGovernanceService = Depends(_ml_governance),
+):
+    return await svc.evaluate_offline_online_degradation(
+        symbol=_normalize_symbol(symbol),
+        timeframe=_validate_timeframe(timeframe),
+    )

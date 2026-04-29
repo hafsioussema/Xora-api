@@ -6,13 +6,14 @@ evaluates, and saves models to filesystem + metadata to MongoDB.
 import structlog
 import os
 import uuid
+import hashlib
 from datetime import datetime, timezone
 from pathlib import Path
 from statistics import mean, pstdev
 
 import joblib
 from sklearn.base import clone
-from sklearn.model_selection import train_test_split
+from sklearn.model_selection import StratifiedKFold, cross_val_score
 from sklearn.calibration import CalibratedClassifierCV
 from sklearn.metrics import accuracy_score, f1_score, precision_score, recall_score
 import numpy as np
@@ -81,9 +82,10 @@ def generate_labels(
 
     burn_in_period = 30
     for i, (doc, ret) in enumerate(pairs):
-        # Use expanding window for percentiles (or burn-in window for early samples)
-        window = valid_returns[:max(burn_in_period, i + 1)] if i < burn_in_period else valid_returns[:i]
+        if i < burn_in_period:
+            continue  # Drop burn-in period to completely eliminate look-ahead bias
             
+        window = valid_returns[:i]
         p33 = np.percentile(window, 33)
         p67 = np.percentile(window, 67)
 
@@ -318,7 +320,6 @@ def train_gradient_boosting_alt(
         "hyperparameters": {"type": "sklearn_gradient_boosting", "n_estimators": 100, "max_depth": 4},
         "split_strategy": "temporal_holdout",
         "evaluation_protocol": "purged_walk_forward",
-        "split_comparison": split_comparison,
         **metrics,
     }
 
@@ -365,8 +366,12 @@ def _compute_cv_metrics(model, X_train: list, y_train: list) -> dict:
         return {"cv_enabled": False, "cv_reason": "insufficient_class_samples"}
 
     splitter = StratifiedKFold(n_splits=n_splits, shuffle=True, random_state=_training_seed())
-    acc_scores = cross_val_score(model, X_train, y_train, cv=splitter, scoring="accuracy")
-    f1_scores = cross_val_score(model, X_train, y_train, cv=splitter, scoring="f1_weighted")
+    
+    # Instantiate the model if a factory function was passed
+    estimator = model() if callable(model) else model
+    
+    acc_scores = cross_val_score(estimator, X_train, y_train, cv=splitter, scoring="accuracy")
+    f1_scores = cross_val_score(estimator, X_train, y_train, cv=splitter, scoring="f1_weighted")
     return {
         "cv_enabled": True,
         "cv_folds": int(n_splits),
@@ -454,6 +459,9 @@ def run_training_pipeline(
 
     # Generate labels
     labeled_docs, labels = generate_labels(feature_docs)
+    dataset_fingerprint = hashlib.sha256(
+        "|".join(str((doc.get("timestamp"), doc.get("symbol"), doc.get("timeframe"))) for doc in labeled_docs).encode("utf-8")
+    ).hexdigest()
 
     # Extract features
     X, feature_names = _extract_feature_matrix(labeled_docs)
@@ -500,19 +508,6 @@ def run_training_pipeline(
             X_train_scaled, y_train, X_test_scaled, feature_names, min_importance
         )
 
-    # Legacy split for comparison only (not used for production model selection)
-    legacy_split: tuple[list, list, list, list] | None = None
-    try:
-        legacy_split = train_test_split(
-            X,
-            labels,
-            test_size=test_size,
-            random_state=_training_seed(),
-            stratify=labels,
-        )
-    except Exception:
-        legacy_split = None
-
     logger.info(
         "   Dataset: %d train / %d test | Labels: %s | split=temporal_holdout",
         len(X_train), len(X_test),
@@ -529,11 +524,13 @@ def run_training_pipeline(
 
         try:
             result = trainer(
-                X_train, y_train, X_test, y_test,
+                X_train_scaled, y_train, X_test_scaled, y_test,
                 symbol, timeframe, feature_names,
             )
             result["test_samples"] = len(X_test)
             result["training_profile"] = training_profile
+            result["dataset_fingerprint"] = dataset_fingerprint
+            result["dataset_rows"] = len(labeled_docs)
             results.append(result)
             logger.info(
                 "   %s trained — accuracy=%.3f, f1=%.3f",

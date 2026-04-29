@@ -20,7 +20,7 @@ from app.dependencies import get_database
 from app.services.wallet_analyzer import WalletAnalyzer
 
 logger = structlog.get_logger(__name__)
-router = APIRouter(prefix="/api/v1/internal/wallet", tags=["Wallet Analysis"])
+router = APIRouter(prefix="/internal/wallet", tags=["Wallet Analysis"])
 
 _background_tasks: set[asyncio.Task[Any]] = set()
 

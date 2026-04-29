@@ -73,11 +73,41 @@ class DecisionExplainabilityMixin:
             why_risk=why_risk,
             why_not_alternative=why_not_alternative,
         )
+        completeness = self._explainability_completeness_check(standard.model_dump(mode="json"))
+        if completeness.get("status") != "ok":
+            await self.db["ml_quality_alerts"].insert_one(
+                {
+                    "alert_type": "explainability_incomplete",
+                    "timestamp": standard.generated_at,
+                    "decision_id": standard.decision_id,
+                    "symbol": standard.symbol,
+                    "timeframe": standard.timeframe,
+                    "details": completeness,
+                }
+            )
 
         return {
             "status": "ok",
             "explainability": standard.model_dump(mode="json"),
+            "completeness": completeness,
         }
+
+    @staticmethod
+    def _explainability_completeness_check(payload: dict) -> dict:
+        missing: list[str] = []
+        if not payload.get("why_now"):
+            missing.append("why_now")
+        if not payload.get("why_size"):
+            missing.append("why_size")
+        if not payload.get("why_risk"):
+            missing.append("why_risk")
+        why_size = payload.get("why_size") or {}
+        why_risk = payload.get("why_risk") or {}
+        if isinstance(why_size, dict) and not why_size.get("rationale"):
+            missing.append("why_size.rationale")
+        if isinstance(why_risk, dict) and "risk_gate_status" not in why_risk:
+            missing.append("why_risk.risk_gate_status")
+        return {"status": "ok" if not missing else "incomplete", "missing_fields": missing}
 
     @staticmethod
     def _infer_prediction_direction(reasons: list[str]) -> str:

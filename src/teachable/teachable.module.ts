@@ -2,6 +2,8 @@ import { Module } from '@nestjs/common';
 import { MongooseModule } from '@nestjs/mongoose';
 import { TeachableController } from './teachable.controller';
 import { TeachableService } from './teachable.service';
+import { TeachableGateway } from './teachable.gateway';
+import { FederatedService } from './federated.service';
 import { TeachableProject, TeachableProjectSchema } from './schemas/teachable-project.schema';
 import { DatasetListing, DatasetListingSchema } from './schemas/dataset-marketplace.schema';
 import { UsersModule } from '../users/users.module';
@@ -15,7 +17,7 @@ import { UsersModule } from '../users/users.module';
         ]),
     ],
     controllers: [TeachableController],
-    providers: [TeachableService],
-    exports: [TeachableService],
+    providers: [TeachableService, TeachableGateway, FederatedService],
+    exports: [TeachableService, FederatedService],
 })
 export class TeachableModule {}

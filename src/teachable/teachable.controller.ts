@@ -4,6 +4,7 @@ import {
     BadRequestException, UsePipes, ValidationPipe,
 } from '@nestjs/common';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
+import { RateLimitGuard, BatchRateLimitGuard } from '../common/guards/rate-limit.guard';
 import { TeachableService } from './teachable.service';
 import {
     CreateProjectDto,
@@ -116,12 +117,48 @@ export class TeachableController {
     // ── Public Prediction Endpoint ──
 
     @Post('api/predict')
+    @UseGuards(RateLimitGuard)
     @UsePipes(new ValidationPipe({ whitelist: true }))
     async predict(
         @Headers('x-api-key') apiKey: string,
         @Body() body: PredictInputDto,
     ) {
         return this.teachableService.predictWithApiKey(apiKey, body.input);
+    }
+
+    // ── Batch Prediction Endpoint ──
+
+    @Post('api/predict/batch')
+    @UseGuards(BatchRateLimitGuard)
+    @UsePipes(new ValidationPipe({ whitelist: true }))
+    async predictBatch(
+        @Headers('x-api-key') apiKey: string,
+        @Body() body: { inputs: number[][] },
+    ) {
+        // Validate batch size
+        if (!body.inputs || !Array.isArray(body.inputs)) {
+            throw new BadRequestException('inputs must be an array of feature arrays');
+        }
+        if (body.inputs.length > 100) {
+            throw new BadRequestException('Maximum batch size is 100');
+        }
+        if (body.inputs.length === 0) {
+            throw new BadRequestException('Batch cannot be empty');
+        }
+
+        // Process batch
+        const results = await Promise.all(
+            body.inputs.map(input => 
+                this.teachableService.predictWithApiKey(apiKey, input)
+                    .catch(err => ({ error: err.message, input }))
+            )
+        );
+
+        return {
+            batchSize: body.inputs.length,
+            results,
+            timestamp: new Date().toISOString(),
+        };
     }
 
     @Get('api/info')

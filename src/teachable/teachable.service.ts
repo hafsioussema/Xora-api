@@ -180,9 +180,48 @@ export class TeachableService {
             let predictions: Record<string, number> = {};
 
             if (project.deployedModelTopology && project.deployedModelTopology.includes('"type":"knn"')) {
-                // KNN models are harder to dynamically run off-client without custom algorithms
-                // For this true API upgrade, we return a fallback response asking for sequential models
-                throw new BadRequestException('API Inference is currently only supported for Advanced Training (Transfer Learning) models, not Quick KNN models.');
+                // ═══ Server-Side KNN Inference ═══
+                const knnData = JSON.parse(project.deployedModelTopology);
+                const { dataset, shape, k = 3 } = knnData;
+                
+                // Calculate Euclidean distances to all training samples
+                const distances: Array<{ className: string; distance: number }> = [];
+                
+                for (const [className, samples] of Object.entries(dataset)) {
+                    for (const sample of samples as number[][]) {
+                        // Euclidean distance
+                        let dist = 0;
+                        for (let i = 0; i < inputData.length; i++) {
+                            dist += Math.pow(inputData[i] - sample[i], 2);
+                        }
+                        distances.push({ className, distance: Math.sqrt(dist) });
+                    }
+                }
+                
+                // Sort by distance and get top k
+                distances.sort((a, b) => a.distance - b.distance);
+                const kNearest = distances.slice(0, k);
+                
+                // Count votes (weighted by inverse distance)
+                const votes: Record<string, number> = {};
+                kNearest.forEach(({ className, distance }) => {
+                    const weight = 1 / (distance + 0.001); // Add small value to avoid division by zero
+                    votes[className] = (votes[className] || 0) + weight;
+                });
+                
+                // Normalize to probabilities
+                const totalWeight = Object.values(votes).reduce((a, b) => a + b, 0);
+                for (const className of Object.keys(votes)) {
+                    predictions[className] = votes[className] / totalWeight;
+                }
+                
+                // Add classes with 0 probability if missing
+                const classesWithData = project.deployedClassLabels || [];
+                classesWithData.forEach((lbl) => {
+                    if (!(lbl.name in predictions)) {
+                        predictions[lbl.name] = 0;
+                    }
+                });
             } else if (project.deployedModelTopology && project.deployedModelWeightData) {
                 // Transfer Learning Sequential Model
                 // Check cache first to avoid expensive model reloading

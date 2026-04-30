@@ -19,6 +19,7 @@ export enum AiProvider {
     GEMINI = 'gemini',
     OPENAI = 'openai',
     ANTHROPIC = 'anthropic',
+    GITHUB = 'github',
 }
 
 /**
@@ -69,7 +70,7 @@ export class GenerateWorkflowDto {
     model?: string;
 
     /** BYOK API key (required when billingMode=byok) */
-    @ValidateIf((o) => (o.billingMode || AiBillingMode.PCT) === AiBillingMode.BYOK)
+    @ValidateIf((o) => (o.billingMode || AiBillingMode.PCT) === AiBillingMode.BYOK && o.provider !== AiProvider.GITHUB)
     @IsString()
     @IsNotEmpty()
     apiKey?: string;

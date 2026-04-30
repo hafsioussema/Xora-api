@@ -7,8 +7,8 @@ on:
 
 env:
   REGISTRY: ghcr.io
-  API_IMAGE_NAME: ${{ github.repository_owner }}/promptchain-api
-  AI_IMAGE_NAME: ${{ github.repository_owner }}/promptchain-ai-trading-assistant
+  API_IMAGE_NAME: ${{ github.repository_owner }}/xora-api
+  AI_IMAGE_NAME: ${{ github.repository_owner }}/xora-ai-trading-assistant
 
 jobs:
   build-and-push-api:
@@ -26,7 +26,7 @@ jobs:
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
+          password: ${{ github.token }}
 
       - name: Extract metadata for API image
         id: meta_api
@@ -61,7 +61,7 @@ jobs:
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
+          password: ${{ github.token }}
 
       - name: Extract metadata for AI image
         id: meta_ai

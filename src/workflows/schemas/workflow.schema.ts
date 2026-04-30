@@ -10,13 +10,13 @@ export class WorkflowAssistantMessage {
   @Prop({ required: true })
   id: string;
 
-  @Prop({ required: true, enum: ['user', 'assistant'] })
+  @Prop({ type: String, required: true, enum: ['user', 'assistant'] })
   role: 'user' | 'assistant';
 
   @Prop({ required: true })
   content: string;
 
-  @Prop({ required: true, default: 'message', enum: ['message', 'clarification', 'proposal', 'status'] })
+  @Prop({ type: String, required: true, default: 'message', enum: ['message', 'clarification', 'proposal', 'status'] })
   type: 'message' | 'clarification' | 'proposal' | 'status';
 
   @Prop({ default: Date.now })

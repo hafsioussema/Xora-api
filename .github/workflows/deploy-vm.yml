@@ -37,6 +37,14 @@ jobs:
 
             cd /opt/xora/Xora-api
 
+            # Keep VM working copy aligned with production branch so compose/env changes are applied.
+            CURRENT_BRANCH="$(git rev-parse --abbrev-ref HEAD)"
+            if [ "$CURRENT_BRANCH" != "production" ]; then
+              git checkout production
+            fi
+            git fetch --all --prune
+            git pull --ff-only origin production
+
             echo "${{ secrets.GHCR_PAT }}" | docker login ghcr.io -u "${{ secrets.GHCR_USERNAME }}" --password-stdin
 
             export XORA_API_IMAGE="${API_IMAGE}"

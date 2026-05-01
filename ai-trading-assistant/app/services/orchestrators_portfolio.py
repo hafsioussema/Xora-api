@@ -2,14 +2,14 @@
 Portfolio Orchestrator - Updates portfolio state and integrates with risk management.
 Responsible for fetching real balances, tracking positions, and calculating P&L.
 """
-import logging
+import structlog
 from datetime import datetime, timezone
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
 from app.services.wallet import WalletService
 from app.repositories.portfolio_repo import PortfolioRepository
 
-logger = logging.getLogger(__name__)
+logger = structlog.get_logger(__name__)
 
 
 class PortfolioOrchestrator:
@@ -41,16 +41,16 @@ class PortfolioOrchestrator:
         }
         """
         try:
-            logger.info("💰 PortfolioOrchestrator: updating portfolio state...")
+            logger.info(" PortfolioOrchestrator: updating portfolio state...")
 
             # Fetch account balance from Binance
             balance = await self.wallet_svc.get_account_balance()
             if balance.get('status') != 'success':
-                logger.warning(f"  ⚠️  Failed to fetch balance: {balance.get('message', 'unknown')}")
+                logger.warning(f"    Failed to fetch balance: {balance.get('message', 'unknown')}")
                 # Return cached balance if available
                 cached = await self.portfolio_repo.get_latest_balance()
                 if cached:
-                    logger.info("  📦 Using cached portfolio state")
+                    logger.info("   Using cached portfolio state")
                     return {
                         'status': 'cached',
                         'portfolio_value': cached.get('total_usd_value'),
@@ -75,7 +75,7 @@ class PortfolioOrchestrator:
             pnl = await self.portfolio_repo.get_portfolio_p_and_l()
 
             logger.info(
-                "  ✅ Portfolio updated: Total=$%.2f, Available=$%.2f, Locked=$%.2f, Positions=%d",
+                "   Portfolio updated: Total=$%.2f, Available=$%.2f, Locked=$%.2f, Positions=%d",
                 balance['total_usd_value'],
                 balance['available_usd_value'],
                 balance['locked_usd_value'],
@@ -86,6 +86,7 @@ class PortfolioOrchestrator:
                 'status': 'updated',
                 'timestamp': datetime.now(timezone.utc).isoformat() + 'Z',
                 'portfolio_value': balance['total_usd_value'],
+                'peak_portfolio_value': balance.get('peak_portfolio_value', balance['total_usd_value']),
                 'available_balance': balance['available_usd_value'],
                 'locked_balance': balance['locked_usd_value'],
                 'positions': positions,
@@ -98,7 +99,7 @@ class PortfolioOrchestrator:
             return result
 
         except Exception as exc:
-            logger.error("  ❌ PortfolioOrchestrator failed: %s", exc, exc_info=True)
+            logger.error("   PortfolioOrchestrator failed: %s", exc, exc_info=True)
             return {
                 'status': 'error',
                 'message': str(exc)
@@ -121,7 +122,7 @@ class PortfolioOrchestrator:
             
             return 0
         except Exception as exc:
-            logger.error("❌ Failed to get portfolio value: %s", exc)
+            logger.error(" Failed to get portfolio value: %s", exc)
             return 0
 
     async def get_position_allocation(self, symbol: str) -> dict:
@@ -160,7 +161,7 @@ class PortfolioOrchestrator:
                     'pct_of_portfolio': 0
                 }
         except Exception as exc:
-            logger.error(f"❌ Failed to get position allocation: {exc}")
+            logger.error(f" Failed to get position allocation: {exc}")
             return {}
 
     async def record_entry(self, symbol: str, entry_price: float, amount: float) -> str:
@@ -173,10 +174,10 @@ class PortfolioOrchestrator:
             entry_id = await self.portfolio_repo.add_position_entry(
                 symbol, entry_price, amount, entry_time
             )
-            logger.info(f"✅ Position entry recorded: {symbol} @ ${entry_price:.4f} x {amount}")
+            logger.info(f" Position entry recorded: {symbol} @ ${entry_price:.4f} x {amount}")
             return entry_id
         except Exception as exc:
-            logger.error(f"❌ Failed to record entry: {exc}")
+            logger.error(f" Failed to record entry: {exc}")
             raise
 
     async def record_exit(self, entry_id: str, exit_price: float) -> dict:
@@ -189,10 +190,10 @@ class PortfolioOrchestrator:
             exit_doc = await self.portfolio_repo.add_position_exit(
                 entry_id, exit_price, exit_time
             )
-            logger.info(f"✅ Position exit recorded: P&L ${exit_doc['pnl']} ({exit_doc['pnl_pct']}%)")
+            logger.info(f" Position exit recorded: P&L ${exit_doc['pnl']} ({exit_doc['pnl_pct']}%)")
             return exit_doc
         except Exception as exc:
-            logger.error(f"❌ Failed to record exit: {exc}")
+            logger.error(f" Failed to record exit: {exc}")
             raise
 
     async def get_portfolio_summary(self) -> dict:
@@ -230,5 +231,5 @@ class PortfolioOrchestrator:
                 'timestamp': datetime.now(timezone.utc).isoformat() + 'Z'
             }
         except Exception as exc:
-            logger.error(f"❌ Failed to get portfolio summary: {exc}")
+            logger.error(f" Failed to get portfolio summary: {exc}")
             return {'status': 'error', 'message': str(exc)}

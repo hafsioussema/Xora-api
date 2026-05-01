@@ -26,6 +26,7 @@ ENV/
 
 # Logs
 *.log
+*.txt
 logs/
 /tmp/
 nohup.out

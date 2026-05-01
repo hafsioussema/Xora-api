@@ -134,6 +134,8 @@ volumes:
   n8n_data:
   redis_data:
   promptchain_api_node_modules:
+  trading_models:
+  trading_hf_cache:
 
 networks:
   n8n_network:

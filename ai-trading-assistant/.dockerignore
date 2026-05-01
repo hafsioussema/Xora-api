@@ -1,27 +1,43 @@
-# Python
+# Python bytecode & virtual envs
 __pycache__/
 *.pyc
 *.pyo
 venv/
 .venv/
+lib/
+bin/
+include/
+share/
 *.egg-info/
 
 # Environment / secrets
 .env
+.env.*
 
-# Large log files
-debug_output.txt
-server_log*.txt
-
-# Local data
+# Persistent data (mounted via Docker volumes)
 chroma_data/
 models/
 .pytest_cache/
 
-# Git
+# Tests, scripts, docs — not needed at runtime
+tests/
+scripts/
+docs/
+*.md
+*.ps1
+*.bat
+
+# Benchmarks / debug
+chat_benchmark*.json
+CHAT_BENCHMARK*.md
+debug_output.txt
+server_log*.txt
+test-*.py
+seed_mock_data.py
+dummy_model_v1.joblib
+
+# Git / IDE
 .git/
 .gitignore
-
-# IDE
 .vscode/
 .idea/

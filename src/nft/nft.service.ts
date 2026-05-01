@@ -28,13 +28,13 @@ import { GoogleGenerativeAI } from '@google/generative-ai';
 
 @Injectable()
 export class NFTService {
-  // ── PCT Pricing Constants ──
-  // Assumes 1 PCT ≈ $0.01 USD at parity
-  private static readonly PCT_COST_GENERATION = 15;           // per premium NFT ($0.15, covers ~$0.05-0.08 API cost)
-  private static readonly PCT_COST_MINT_HEDERA = 2;           // ~$0.02 (actual: ~$0.001-0.01)
-  private static readonly PCT_COST_MINT_SOLANA = 1;           // ~$0.01 (actual: ~$0.0001-0.001)
-  private static readonly PCT_COST_MINT_EVM_BASE = 50;        // $0.50 base + gas (covers L2s like Sepolia/Base)
-  private static readonly PCT_COST_MINT_ETHEREUM_MIN = 500;   // $5.00 minimum for mainnet (gas can be $20-100+)
+  // ── PCTT On-Chain Pricing Constants (Hedera Testnet) ──
+  // Assumes 1 PCTT ≈ $0.01 USD at parity
+  private static readonly PCTT_COST_GENERATION = 15;           // per premium NFT ($0.15, covers ~$0.05-0.08 API cost)
+  private static readonly PCTT_COST_MINT_HEDERA = 2;           // ~$0.02 (actual: ~$0.001-0.01)
+  private static readonly PCTT_COST_MINT_SOLANA = 1;           // ~$0.01 (actual: ~$0.0001-0.001)
+  private static readonly PCTT_COST_MINT_EVM_BASE = 50;        // $0.50 base + gas (covers L2s like Sepolia/Base)
+  private static readonly PCTT_COST_MINT_ETHEREUM_MIN = 500;   // $5.00 minimum for mainnet (gas can be $20-100+)
 
   // ── Production Safety Constants ──
   private static readonly MAX_PROMPT_LENGTH = 1000;           // Prevent abuse / reduce API costs
@@ -175,20 +175,19 @@ export class NFTService {
         throw new BadRequestException('Supply must be at least 1');
       }
 
-      // ── Backend PCT deduction (only for premium models) ──
+      // ── Backend PCTT on-chain deduction (only for premium models) ──
       const isFreeModel = provider === 'free';
-      if (!isFreeModel && !apiKey?.trim()) {
-        throw new BadRequestException('A personal API key is required for premium NFT models');
-      }
-      const cost = isFreeModel ? 0 : NFTService.PCT_COST_GENERATION * count;
-      let pctBalance = user.pctBalance || 0;
+      const cost = isFreeModel ? 0 : NFTService.PCTT_COST_GENERATION * count;
+      let pcttBalance = 0;
 
       if (cost > 0) {
-        const deductResult = await this.usersService.deductPctBalanceById(userId, cost);
+        const deductResult = await this.usersService.deductPcttBalanceById(userId, cost);
         if (!deductResult.success) {
-          throw new BadRequestException(deductResult.error || `Insufficient PCT balance: ${cost} PCT required`);
+          throw new BadRequestException(deductResult.error || `Insufficient PCTT balance: ${cost} PCTT required`);
         }
-        pctBalance = deductResult.newBalance;
+        pcttBalance = deductResult.newBalance;
+      } else {
+        pcttBalance = await this.usersService.getPcttBalanceById(userId);
       }
 
       const jobIds = [];
@@ -205,8 +204,7 @@ export class NFTService {
         message: 'NFT batch validation queued perfectly.',
         jobIds,
         creditsUsed: cost,
-        remainingCredits: pctBalance,
-        pctBalance,
+        pcttBalance,
       };
     } catch (error: any) {
       if (error instanceof BadRequestException) throw error;
@@ -264,59 +262,59 @@ export class NFTService {
       // 2) Upload to IPFS (image + metadata)
       const { ipfsImageUrl, tokenURI } = await this.uploadToIPFS(imageUrl, prompt, modelId, styles, i);
 
-    // 3) Create Rich Metadata
-    let name = `${prompt.split(' ').slice(0, 4).join(' ')} #${i + 1}`;
-    let description = `AI-generated NFT using ${modelId}. Prompt: "${prompt}"`;
+      // 3) Create Rich Metadata
+      let name = `${prompt.split(' ').slice(0, 4).join(' ')} #${i + 1}`;
+      let description = `AI-generated NFT using ${modelId}. Prompt: "${prompt}"`;
 
-    try {
-      if (this.genAI) {
-        const model = this.genAI.getGenerativeModel({ model: "gemini-2.5-flash" });
-        const result = await model.generateContent(`You are an expert art curator writing metadata for a newly minted NFT art piece based on the prompt: "${prompt}".\nRespond with EXACTLY two lines.\nLine 1: A short, creative, and catchy 2-5 word Title for the artwork. Do not wrap in quotes.\nLine 2: A highly descriptive, exciting, and professional 1-2 sentence description of the artwork. Do not wrap in quotes.\nDo not include any other text or labels like "Title:" or "Description:".`);
-        const responseText = result.response.text().trim().split('\n');
-        const cleanLines = responseText.map(l => l.trim()).filter(l => l.length > 0);
-        if (cleanLines.length >= 2) {
-          name = `${cleanLines[0].substring(0, 40)} #${i + 1}`;
-          description = cleanLines.slice(1).join(' ').substring(0, 500);
+      try {
+        if (this.genAI) {
+          const model = this.genAI.getGenerativeModel({ model: "gemini-2.5-flash" });
+          const result = await model.generateContent(`You are an expert art curator writing metadata for a newly minted NFT art piece based on the prompt: "${prompt}".\nRespond with EXACTLY two lines.\nLine 1: A short, creative, and catchy 2-5 word Title for the artwork. Do not wrap in quotes.\nLine 2: A highly descriptive, exciting, and professional 1-2 sentence description of the artwork. Do not wrap in quotes.\nDo not include any other text or labels like "Title:" or "Description:".`);
+          const responseText = result.response.text().trim().split('\n');
+          const cleanLines = responseText.map(l => l.trim()).filter(l => l.length > 0);
+          if (cleanLines.length >= 2) {
+            name = `${cleanLines[0].substring(0, 40)} #${i + 1}`;
+            description = cleanLines.slice(1).join(' ').substring(0, 500);
+          }
         }
+      } catch (err: any) {
+        // Quiet fallback - only log status code if available, not full stack trace
+        const statusInfo = err.status ? `[${err.status}] ` : '';
+        console.log(`[NFTService] Gemini metadata ${statusInfo}unavailable, using simple fallback`);
       }
-    } catch (err: any) {
-      // Quiet fallback - only log status code if available, not full stack trace
-      const statusInfo = err.status ? `[${err.status}] ` : '';
-      console.log(`[NFTService] Gemini metadata ${statusInfo}unavailable, using simple fallback`);
-    }
 
-    // 4) Save to DB (as draft - not in My NFTs yet)
-    const nft = new this.nftModel({
-      prompt,
-      modelId,
-      supply,
-      styles,
-      imageUrl,
-      ipfsImageUrl,
-      tokenURI,
-      userId,
-      creditsUsed,
-      generatorDraft: true,
-      metadata: {
-        name,
-        description,
-        attributes: [
-          { trait_type: 'Model', value: modelId },
-          { trait_type: 'Generation', value: steps === 1 ? 'Single Step' : 'Multi Step' },
-          ...(styles.length > 0 ? [{ trait_type: 'Style', value: styles.join(', ') }] : []),
-        ],
-      },
-    });
-    const saved = await nft.save();
-    return this.formatNFTResponse(saved);
+      // 4) Save to DB (as draft - not in My NFTs yet)
+      const nft = new this.nftModel({
+        prompt,
+        modelId,
+        supply,
+        styles,
+        imageUrl,
+        ipfsImageUrl,
+        tokenURI,
+        userId,
+        creditsUsed,
+        generatorDraft: true,
+        metadata: {
+          name,
+          description,
+          attributes: [
+            { trait_type: 'Model', value: modelId },
+            { trait_type: 'Generation', value: steps === 1 ? 'Single Step' : 'Multi Step' },
+            ...(styles.length > 0 ? [{ trait_type: 'Style', value: styles.join(', ') }] : []),
+          ],
+        },
+      });
+      const saved = await nft.save();
+      return this.formatNFTResponse(saved);
     } catch (e: any) {
-      // Refund PCT if image generation failed
+      // Refund PCTT if image generation failed
       if (shouldRefund && creditsUsed > 0) {
-        console.warn(`[NFTService] Generation failed, refunding ${creditsUsed} PCT to user ${userId}`);
+        console.warn(`[NFTService] Generation failed, refunding ${creditsUsed} PCTT to user ${userId}`);
         try {
-          await this.usersService.creditPctBalanceById(userId, creditsUsed);
+          await this.usersService.refundPcttBalanceById(userId, creditsUsed);
         } catch (refundErr: any) {
-          console.error(`[NFTService] Failed to refund PCT: ${refundErr.message}`);
+          console.error(`[NFTService] Failed to refund PCTT: ${refundErr.message}`);
         }
       }
       throw e; // Re-throw to mark job as failed
@@ -464,7 +462,7 @@ export class NFTService {
     } else {
       // Extract CID from ipfs:// URL or HTTP gateway URL
       let cid = referenceImageUrl;
-      
+
       if (cid.startsWith('ipfs://')) {
         cid = cid.slice(7);
       } else if (cid.includes('/ipfs/')) {
@@ -481,7 +479,7 @@ export class NFTService {
       const pinataJwt = this.configService.get<string>('PINATA_JWT');
       const pinataGateway = this.configService.get<string>('PINATA_GATEWAY') || 'gateway.pinata.cloud';
       const ipfsGateways: { url: string; headers?: Record<string, string> }[] = [
-        { 
+        {
           url: `https://${pinataGateway}/ipfs/${cid}`,
           ...(pinataJwt ? { headers: { Authorization: `Bearer ${pinataJwt}` } } : {}),
         },
@@ -490,9 +488,9 @@ export class NFTService {
         { url: `https://nftstorage.link/ipfs/${cid}` },
         { url: `https://ipfs.io/ipfs/${cid}` },
       ];
-      
+
       console.log(`[NFTService] Fetching reference image CID: ${cid.substring(0, 20)}...`);
-      
+
       let lastError: any;
       for (const gw of ipfsGateways) {
         for (let attempt = 1; attempt <= 2; attempt++) {
@@ -517,12 +515,12 @@ export class NFTService {
 
             imageMime = contentType.split(';')[0].trim();
             const buffer = Buffer.from(imgRes.data);
-            
+
             // Validate minimum image size (a real image should be at least 1KB)
             if (buffer.length < 1000) {
               throw new Error(`Image too small (${buffer.length} bytes)`);
             }
-            
+
             imageBase64 = buffer.toString('base64');
             console.log(`[NFTService] ✓ Reference image fetched (${(buffer.length / 1024).toFixed(0)} KB) from ${new URL(gw.url).hostname}`);
             break;
@@ -535,7 +533,7 @@ export class NFTService {
         }
         if (imageBase64) break;
       }
-      
+
       if (!imageBase64) {
         throw new BadRequestException(`Failed to fetch reference image after all retries: ${lastError?.message}`);
       }
@@ -661,17 +659,17 @@ export class NFTService {
         if (resolvedRefUrl.startsWith('ipfs://')) {
           resolvedRefUrl = 'https://nftstorage.link/ipfs/' + resolvedRefUrl.slice(7);
         }
-        
+
         input.image_url = resolvedRefUrl;
         input.strength = 0.85; // Image-to-image default strength
-        
+
         // Auto-route to image-to-image endpoint for known models
         if (!modelId || modelId === 'fal-ai/flux/schnell' || modelId === 'fal-ai/flux/dev') {
-            modelId = 'fal-ai/flux/dev/image-to-image';
+          modelId = 'fal-ai/flux/dev/image-to-image';
         } else if (modelId.includes('flux-pro') && !modelId.includes('image-to-image')) {
-            modelId = 'fal-ai/flux-pro/v1.1-image-to-image';
+          modelId = 'fal-ai/flux-pro/v1.1-image-to-image';
         }
-        
+
         console.log(`[NFTService] Passing reference image to Fal.ai, auto-routed to: ${modelId}`);
       }
 
@@ -849,16 +847,16 @@ export class NFTService {
           break; // Success - exit retry loop
         } catch (err: any) {
           lastError = err;
-          const isRetryable = err.code === 'ECONNRESET' || 
-                             err.code === 'ETIMEDOUT' || 
-                             err.code === 'ECONNREFUSED' ||
-                             (err.response?.status >= 500 && err.response?.status < 600) ||
-                             err.response?.status === 429;
-          
+          const isRetryable = err.code === 'ECONNRESET' ||
+            err.code === 'ETIMEDOUT' ||
+            err.code === 'ECONNREFUSED' ||
+            (err.response?.status >= 500 && err.response?.status < 600) ||
+            err.response?.status === 429;
+
           if (!isRetryable || attempt === 3) {
             throw err;
           }
-          
+
           const delay = Math.pow(2, attempt) * 1000; // Exponential backoff: 2s, 4s, 8s
           console.warn(`[NFTService] Pinata upload attempt ${attempt} failed (${err.code || err.response?.status}), retrying in ${delay}ms...`);
           await new Promise(r => setTimeout(r, delay));
@@ -918,11 +916,11 @@ export class NFTService {
     if (nft.isDeployed) throw new BadRequestException('NFT already minted');
     if (!nft.tokenURI) throw new BadRequestException('NFT has no IPFS metadata — generate with Pinata configured first');
 
-    // ── Backend PCT deduction (Hedera: 2 PCT) ──
-    const mintCost = NFTService.PCT_COST_MINT_HEDERA;
-    const deductResult = await this.usersService.deductPctBalanceById(userId, mintCost);
+    // ── Backend PCTT on-chain deduction (Hedera: 2 PCTT) ──
+    const mintCost = NFTService.PCTT_COST_MINT_HEDERA;
+    const deductResult = await this.usersService.deductPcttBalanceById(userId, mintCost);
     if (!deductResult.success) {
-      throw new BadRequestException(deductResult.error || `Insufficient PCT balance: ${mintCost} PCT required for Hedera minting`);
+      throw new BadRequestException(deductResult.error || `Insufficient PCTT balance: ${mintCost} PCTT required for Hedera minting`);
     }
 
     try {
@@ -992,11 +990,11 @@ export class NFTService {
         serialNumber,
         hashscanUrl,
         transferredTo: accountId || null,
-        pctBalance: deductResult.newBalance,
+        pcttBalance: deductResult.newBalance,
       };
     } catch (e: any) {
-      // Refund PCT on mint failure
-      try { await this.usersService.creditPctBalanceById(userId, NFTService.PCT_COST_MINT_HEDERA); } catch (_) {}
+      // Refund PCTT on mint failure
+      try { await this.usersService.refundPcttBalanceById(userId, NFTService.PCTT_COST_MINT_HEDERA); } catch (_) { }
       console.error('[NFTService] Hedera mint error:', e.message);
       throw new InternalServerErrorException(`Hedera mint failed: ${e.message}`);
     }
@@ -1046,11 +1044,11 @@ export class NFTService {
     if (!nft) throw new BadRequestException('NFT not found');
     if (nft.web3Minted) throw new BadRequestException('NFT already minted on EVM');
 
-    // ── Backend PCT deduction (EVM: 50 PCT base + dynamic gas) ──
-    const mintCost = NFTService.PCT_COST_MINT_EVM_BASE;
-    const deductResult = await this.usersService.deductPctBalanceById(userId, mintCost);
+    // ── Backend PCTT on-chain deduction (EVM: 50 PCTT base + dynamic gas) ──
+    const mintCost = NFTService.PCTT_COST_MINT_EVM_BASE;
+    const deductResult = await this.usersService.deductPcttBalanceById(userId, mintCost);
     if (!deductResult.success) {
-      throw new BadRequestException(deductResult.error || `Insufficient PCT balance: ${mintCost} PCT required for EVM minting`);
+      throw new BadRequestException(deductResult.error || `Insufficient PCTT balance: ${mintCost} PCTT required for EVM minting`);
     }
 
     try {
@@ -1097,11 +1095,11 @@ export class NFTService {
         success: true,
         txHash,
         explorerUrl: `${explorerBase}/tx/${txHash}`,
-        pctBalance: deductResult.newBalance,
+        pcttBalance: deductResult.newBalance,
       };
     } catch (e: any) {
-      // Refund PCT on mint failure
-      try { await this.usersService.creditPctBalanceById(userId, NFTService.PCT_COST_MINT_EVM_BASE); } catch (_) {}
+      // Refund PCTT on mint failure
+      try { await this.usersService.refundPcttBalanceById(userId, NFTService.PCTT_COST_MINT_EVM_BASE); } catch (_) { }
       console.error('[NFTService] EVM mint error:', e.message);
       throw new InternalServerErrorException(`EVM mint failed: ${e.message}`);
     }
@@ -1139,11 +1137,11 @@ export class NFTService {
     if (!nft) throw new BadRequestException('NFT not found');
     if (nft.solanaMinted) throw new BadRequestException('NFT already minted on Solana');
 
-    // ── Backend PCT deduction (Solana: 1 PCT) ──
-    const mintCost = NFTService.PCT_COST_MINT_SOLANA;
-    const deductResult = await this.usersService.deductPctBalanceById(userId, mintCost);
+    // ── Backend PCTT on-chain deduction (Solana: 1 PCTT) ──
+    const mintCost = NFTService.PCTT_COST_MINT_SOLANA;
+    const deductResult = await this.usersService.deductPcttBalanceById(userId, mintCost);
     if (!deductResult.success) {
-      throw new BadRequestException(deductResult.error || `Insufficient PCT balance: ${mintCost} PCT required for Solana minting`);
+      throw new BadRequestException(deductResult.error || `Insufficient PCTT balance: ${mintCost} PCTT required for Solana minting`);
     }
 
     try {
@@ -1207,11 +1205,11 @@ export class NFTService {
         success: true,
         txHash: txSignature,
         explorerUrl: `https://explorer.solana.com/tx/${txSignature}?cluster=${cluster}`,
-        pctBalance: deductResult.newBalance,
+        pcttBalance: deductResult.newBalance,
       };
     } catch (e: any) {
-      // Refund PCT on mint failure
-      try { await this.usersService.creditPctBalanceById(userId, NFTService.PCT_COST_MINT_SOLANA); } catch (_) {}
+      // Refund PCTT on mint failure
+      try { await this.usersService.refundPcttBalanceById(userId, NFTService.PCTT_COST_MINT_SOLANA); } catch (_) { }
       console.error('[NFTService] Solana mint error:', e.message);
       throw new InternalServerErrorException(`Solana mint failed: ${e.message}`);
     }

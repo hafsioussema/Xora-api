@@ -3,7 +3,7 @@ Explanation Layer Service
 Generates SHAP-based feature importance, rule-based factor analysis,
 and optional LLM narrative for ML predictions.
 """
-import logging
+import structlog
 from datetime import datetime, timezone
 
 from motor.motor_asyncio import AsyncIOMotorDatabase
@@ -16,7 +16,7 @@ from app.services.shap_explainer import compute_shap_importance
 from app.services.llm_summarizer import generate_llm_summary
 from app.services.ml.inference import load_model
 
-logger = logging.getLogger(__name__)
+logger = structlog.get_logger(__name__)
 
 
 class ExplanationService:
@@ -27,6 +27,7 @@ class ExplanationService:
         self.features_repo = FeaturesRepository(db)
         self.model_versions_repo = ModelVersionsRepository(db)
         self.explanations_repo = ExplanationsRepository(db)
+        self.db = db
 
     # ── Main Explanation Generator ───────────────────────────
 
@@ -142,7 +143,7 @@ class ExplanationService:
                     mt, symbol, timeframe,
                 )
                 if version:
-                    model = load_model(version["model_path"], version["version_id"])
+                    model = await load_model(self.db, version.get("gridfs_id"), version["version_id"], model_path=version.get("model_path", ""))
                     feature_names = version.get("feature_names", [])
                     return compute_shap_importance(
                         model, features, feature_names, top_k, prediction_label,

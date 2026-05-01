@@ -4,7 +4,7 @@ Reads raw market / on-chain / sentiment data and computes a full
 feature vector using technical indicators, sentiment, and time features.
 Stores results in the features collection with incremental logic.
 """
-import logging
+import structlog
 from datetime import datetime, timezone
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
@@ -23,7 +23,7 @@ from app.services.indicators import (
     compute_atr,
 )
 
-logger = logging.getLogger(__name__)
+logger = structlog.get_logger(__name__)
 
 # Minimum candles needed for the slowest indicator (MACD 26+9)
 MIN_CANDLES = 40
@@ -60,7 +60,7 @@ class FeatureEngineeringService:
         For each candle timestamp, we compute a full feature vector using
         a rolling window of closes/volumes up to that point.
         """
-        logger.info("🔧 Computing features for %s (%s) [lookback=%d]", symbol, timeframe, lookback)
+        logger.info(" Computing features for %s (%s) [lookback=%d]", symbol, timeframe, lookback)
 
         # ── 1. Fetch raw candle data (sorted descending → reverse) ───
         candles = await self.market_repo.get_candles(symbol, timeframe, limit=lookback)
@@ -132,7 +132,7 @@ class FeatureEngineeringService:
             computed += 1
 
         logger.info(
-            "  ✅ Features computed: %d new, %d skipped (already existed)",
+            "   Features computed: %d new, %d skipped (already existed)",
             computed, skipped,
         )
 

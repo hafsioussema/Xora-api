@@ -19,7 +19,8 @@ class HybridRAGService:
         try:
             parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
             return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
-        except Exception:
+        except Exception as _exc:
+            logger.debug("Silenced exception", exc_info=True)
             return None
 
     @classmethod
@@ -58,7 +59,8 @@ class HybridRAGService:
                 {"score": {"$meta": "textScore"}},
             ).sort([("score", {"$meta": "textScore"})]).limit(k)
             results = await cursor.to_list(k)
-        except Exception:
+        except Exception as _exc:
+            logger.debug("Silenced exception", exc_info=True)
             return []
 
         output: list[dict[str, Any]] = []

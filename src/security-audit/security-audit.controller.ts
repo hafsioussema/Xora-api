@@ -48,31 +48,45 @@ export class SecurityAuditController {
     const lines = dto.code.split('\n').filter(l => l.trim()).length;
     const cost = Math.max(10, Math.ceil(lines * 0.10));
 
-    // Check balance first
-    const user = await this.usersService.findById(userId);
-    if (!user || user.pctBalance < cost) {
-      this.logger.warn(`❌ Audit rejected: User ${userId} has insufficient PCT (needed ${cost}, has ${user?.pctBalance})`);
+    // Check live on-chain PCTT balance from Hedera testnet mirror node
+    const pcttBalance = await this.usersService.getPcttBalanceById(userId);
+    if (pcttBalance < cost) {
+      this.logger.warn(`❌ Audit rejected: User ${userId} has insufficient PCTT (needed ${cost}, has ${pcttBalance})`);
       throw new HttpException({
-        message: 'Insufficient PCT balance for security audit',
+        message: 'Insufficient PCTT balance for security audit',
         required: cost,
-        balance: user?.pctBalance || 0
+        pcttBalance,
       }, HttpStatus.PAYMENT_REQUIRED);
     }
 
-    this.logger.log(`🔒 Audit request — Cost: ${cost} PCT, lines: ${lines}`);
-    const result = await this.securityAuditService.auditContract(
-      dto.code,
-      dto.contractName,
-      dto.forceRefresh ?? false,
-      dto.fixedVulnerabilities,
-    );
+    this.logger.log(`🔒 Audit request — Cost: ${cost} PCTT, lines: ${lines}`);
 
-    // Deduct
-    const deduction = await this.usersService.deductPctBalanceById(userId, cost);
-    result.pctCost = cost;
-    result.pctNewBalance = deduction.newBalance;
-    
-    return result;
+    const deduction = await this.usersService.deductPcttBalanceById(userId, cost);
+    if (!deduction.success) {
+      throw new HttpException(
+        {
+          message: deduction.error || 'PCTT payment failed',
+          required: cost,
+          pcttBalance: deduction.newBalance,
+        },
+        HttpStatus.PAYMENT_REQUIRED,
+      );
+    }
+
+    try {
+      const result = await this.securityAuditService.auditContract(
+        dto.code,
+        dto.contractName,
+        dto.forceRefresh ?? false,
+        dto.fixedVulnerabilities,
+      );
+      result.pcttCost = cost;
+      result.pcttNewBalance = await this.usersService.getPcttBalanceById(userId);
+      return result;
+    } catch (err) {
+      await this.usersService.refundPcttBalanceById(userId, cost);
+      throw err;
+    }
   }
 
   @Post('audit/:contractId')
@@ -93,31 +107,44 @@ export class SecurityAuditController {
     const lines = contract.solidityCode.split('\n').filter(l => l.trim()).length;
     const cost = Math.max(10, Math.ceil(lines * 0.10));
 
-    // Check balance
-    const user = await this.usersService.findById(userId);
-    if (!user || user.pctBalance < cost) {
+    // Check live on-chain PCTT balance from Hedera testnet mirror node
+    const pcttBalance = await this.usersService.getPcttBalanceById(userId);
+    if (pcttBalance < cost) {
       throw new HttpException({
-        message: 'Insufficient PCT balance for security audit',
+        message: 'Insufficient PCTT balance for security audit',
         required: cost,
-        balance: user?.pctBalance || 0
+        pcttBalance,
       }, HttpStatus.PAYMENT_REQUIRED);
     }
 
-    const result = await this.securityAuditService.auditContract(
-      contract.solidityCode,
-      contract.contractName,
-    );
+    const deduction = await this.usersService.deductPcttBalanceById(userId, cost);
+    if (!deduction.success) {
+      throw new HttpException(
+        {
+          message: deduction.error || 'PCTT payment failed',
+          required: cost,
+          pcttBalance: deduction.newBalance,
+        },
+        HttpStatus.PAYMENT_REQUIRED,
+      );
+    }
 
-    // Persist result on the contract document
-    await this.contractStorageService.saveAuditResult(contractId, result as any);
-    this.logger.log(`✅ Audit saved for ${contract.contractName} — Score: ${result.overallScore}/100`);
+    try {
+      const result = await this.securityAuditService.auditContract(
+        contract.solidityCode,
+        contract.contractName,
+      );
 
-    // Deduct
-    const deduction = await this.usersService.deductPctBalanceById(userId, cost);
-    result.pctCost = cost;
-    result.pctNewBalance = deduction.newBalance;
+      await this.contractStorageService.saveAuditResult(contractId, result as any);
+      this.logger.log(`✅ Audit saved for ${contract.contractName} — Score: ${result.overallScore}/100`);
 
-    return result;
+      result.pcttCost = cost;
+      result.pcttNewBalance = await this.usersService.getPcttBalanceById(userId);
+      return result;
+    } catch (err) {
+      await this.usersService.refundPcttBalanceById(userId, cost);
+      throw err;
+    }
   }
 
   @Get('history')

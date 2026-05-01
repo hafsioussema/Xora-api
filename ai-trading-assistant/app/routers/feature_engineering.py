@@ -8,7 +8,7 @@ from app.dependencies import get_database
 from app.services.feature_engineering import FeatureEngineeringService
 from app.models.features import ComputeRequest
 
-router = APIRouter(prefix="/api/v1/features", tags=["Feature Engineering"])
+router = APIRouter(prefix="/features", tags=["Feature Engineering"])
 
 
 def _service(db: AsyncIOMotorDatabase = Depends(get_database)) -> FeatureEngineeringService:

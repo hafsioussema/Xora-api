@@ -15,9 +15,9 @@ const DATASETS_DIR = path.join(process.cwd(), 'uploads', 'datasets');
 
 @Injectable()
 export class TeachableService {
-    // ── PCT Pricing Constants ──
-    private static readonly PCT_COST_ADVANCED_TRAINING = 50;
-    private static readonly PCT_COST_API_DEPLOYMENT = 100;
+    // ── PCTT On-Chain Pricing Constants (Hedera Testnet) ──
+    private static readonly PCTT_COST_ADVANCED_TRAINING = 50;
+    private static readonly PCTT_COST_API_DEPLOYMENT = 100;
     private static readonly PLATFORM_COMMISSION_RATE = 0.10; // 10% platform fee
 
     // ── Model Cache for API Inference ──
@@ -101,14 +101,14 @@ export class TeachableService {
         return project;
     }
 
-    // ── Advanced Training PCT Deduction ──
+    // ── Advanced Training PCTT On-Chain Deduction ──
 
-    async deductForAdvancedTraining(userId: string): Promise<{ success: boolean; pctBalance: number; error?: string }> {
-        const result = await this.usersService.deductPctBalanceById(userId, TeachableService.PCT_COST_ADVANCED_TRAINING);
+    async deductForAdvancedTraining(userId: string): Promise<{ success: boolean; pcttBalance: number; error?: string }> {
+        const result = await this.usersService.deductPcttBalanceById(userId, TeachableService.PCTT_COST_ADVANCED_TRAINING);
         if (!result.success) {
-            return { success: false, pctBalance: result.newBalance, error: result.error || `Insufficient PCT balance: ${TeachableService.PCT_COST_ADVANCED_TRAINING} PCT required` };
+            return { success: false, pcttBalance: result.newBalance, error: result.error || `Insufficient PCTT balance: ${TeachableService.PCTT_COST_ADVANCED_TRAINING} PCTT required` };
         }
-        return { success: true, pctBalance: result.newBalance };
+        return { success: true, pcttBalance: result.newBalance };
     }
 
     // ── API Deployment ──
@@ -124,10 +124,10 @@ export class TeachableService {
         hyperparameters?: any;
         modelWeights?: string;
     }) {
-        // ── Backend PCT deduction ──
-        const deductResult = await this.usersService.deductPctBalanceById(userId, TeachableService.PCT_COST_API_DEPLOYMENT);
+        // ── Backend PCTT on-chain deduction ──
+        const deductResult = await this.usersService.deductPcttBalanceById(userId, TeachableService.PCTT_COST_API_DEPLOYMENT);
         if (!deductResult.success) {
-            throw new BadRequestException(deductResult.error || `Insufficient PCT balance: ${TeachableService.PCT_COST_API_DEPLOYMENT} PCT required for deployment`);
+            throw new BadRequestException(deductResult.error || `Insufficient PCTT balance: ${TeachableService.PCTT_COST_API_DEPLOYMENT} PCTT required for deployment`);
         }
 
         try {
@@ -159,11 +159,11 @@ export class TeachableService {
                 projectId: project._id.toString(),
                 endpoint: `/teachable/api/predict`,
                 classLabels: data.classLabels,
-                pctBalance: deductResult.newBalance,
+                pcttBalance: deductResult.newBalance,
             };
         } catch (error: any) {
-            // Refund PCT on deployment failure
-            try { await this.usersService.creditPctBalanceById(userId, TeachableService.PCT_COST_API_DEPLOYMENT); } catch (_) {}
+            // Refund PCTT on deployment failure
+            try { await this.usersService.refundPcttBalanceById(userId, TeachableService.PCTT_COST_API_DEPLOYMENT); } catch (_) {}
             throw new InternalServerErrorException(`Deployment failed: ${error.message}`);
         }
     }
@@ -456,7 +456,7 @@ export class TeachableService {
                 id => id.toString() === userId,
             );
             if (!alreadyPurchased) {
-                // Return payment required — frontend handles PCT deduction
+                // Return payment required — frontend handles PCTT deduction
                 return {
                     requiresPayment: true,
                     price: dataset.price,
@@ -507,16 +507,16 @@ export class TeachableService {
             throw new BadRequestException('Already purchased.');
         }
 
-        // ── Backend PCT deduction ──
-        const deductResult = await this.usersService.deductPctBalanceById(userId, dataset.price);
+        // ── Backend PCTT on-chain deduction ──
+        const deductResult = await this.usersService.deductPcttBalanceById(userId, dataset.price);
         if (!deductResult.success) {
-            throw new BadRequestException(deductResult.error || `Insufficient PCT balance: ${dataset.price} PCT required`);
+            throw new BadRequestException(deductResult.error || `Insufficient PCTT balance: ${dataset.price} PCTT required`);
         }
 
-        // ── Credit the publisher (creator earnings) ──
+        // ── Credit the publisher (creator earnings via treasury send) ──
         const creatorEarnings = Math.round(dataset.price * (1 - this.PLATFORM_COMMISSION_RATE));
         try {
-            await this.usersService.creditPctBalanceById(dataset.publisherId.toString(), creatorEarnings);
+            await this.usersService.refundPcttBalanceById(dataset.publisherId.toString(), creatorEarnings);
         } catch (creditErr: any) {
             console.error(`[TeachableService] Failed to credit publisher ${dataset.publisherId}: ${creditErr.message}`);
             // Don't fail the purchase if crediting fails - log for manual reconciliation
@@ -542,7 +542,7 @@ export class TeachableService {
             classes: sampleData,
             commission: Math.round(dataset.price * this.PLATFORM_COMMISSION_RATE),
             creatorEarnings: Math.round(dataset.price * (1 - this.PLATFORM_COMMISSION_RATE)),
-            pctBalance: deductResult.newBalance,
+            pcttBalance: deductResult.newBalance,
         };
     }
 

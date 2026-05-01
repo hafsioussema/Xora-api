@@ -84,7 +84,7 @@ export class VisualEditorController {
 
   /**
    * POST /api/codegen/editor/ai-edit
-   * AI-assisted code editing
+   * AI-assisted code editing — charges PCTT on-chain via Hedera allowance
    */
   @Post('ai-edit')
   async aiEdit(@Req() req: any, @Body() dto: AiEditDto): Promise<EditResult> {
@@ -94,31 +94,46 @@ export class VisualEditorController {
     const lines = dto.code.split('\n').filter(l => l.trim()).length;
     const cost = Math.max(5, Math.ceil(lines * 0.05));
 
-    const user = await this.usersService.findById(userId);
-    if (!user || user.pctBalance < cost) {
+    // Check live on-chain PCTT balance from Hedera testnet mirror node
+    const pcttBalance = await this.usersService.getPcttBalanceById(userId);
+    if (pcttBalance < cost) {
       throw new HttpException({
-        message: 'Insufficient PCT balance for AI edit',
+        message: 'Insufficient PCTT balance for AI edit',
         required: cost,
-        balance: user?.pctBalance || 0
+        pcttBalance,
       }, HttpStatus.PAYMENT_REQUIRED);
     }
 
-    const result = await this.visualEditorService.aiEdit({
-      instruction: dto.instruction,
-      code: dto.code,
-      selection: dto.selection,
-    });
+    const deduction = await this.usersService.deductPcttBalanceById(userId, cost);
+    if (!deduction.success) {
+      throw new HttpException(
+        {
+          message: deduction.error || 'PCTT payment failed',
+          required: cost,
+          pcttBalance: deduction.newBalance,
+        },
+        HttpStatus.PAYMENT_REQUIRED,
+      );
+    }
 
-    const deduction = await this.usersService.deductPctBalanceById(userId, cost);
-    result.pctCost = cost;
-    result.pctNewBalance = deduction.newBalance;
-
-    return result;
+    try {
+      const result = await this.visualEditorService.aiEdit({
+        instruction: dto.instruction,
+        code: dto.code,
+        selection: dto.selection,
+      });
+      result.pcttCost = cost;
+      result.pcttNewBalance = await this.usersService.getPcttBalanceById(userId);
+      return result;
+    } catch (err) {
+      await this.usersService.refundPcttBalanceById(userId, cost);
+      throw err;
+    }
   }
 
   /**
    * POST /api/codegen/editor/batch-fix
-   * Fix ALL vulnerabilities in a single AI call + single compile
+   * Fix ALL vulnerabilities in a single AI call + single compile — charges PCTT on-chain
    */
   @Post('batch-fix')
   async batchFix(@Req() req: any, @Body() dto: BatchFixDto): Promise<EditResult> {
@@ -128,22 +143,37 @@ export class VisualEditorController {
     const lines = dto.code.split('\n').filter(l => l.trim()).length;
     const cost = Math.max(5, Math.ceil(lines * 0.05));
 
-    const user = await this.usersService.findById(userId);
-    if (!user || user.pctBalance < cost) {
+    // Check live on-chain PCTT balance from Hedera testnet mirror node
+    const pcttBalance = await this.usersService.getPcttBalanceById(userId);
+    if (pcttBalance < cost) {
       throw new HttpException({
-        message: 'Insufficient PCT balance for Auto-Fix',
+        message: 'Insufficient PCTT balance for Auto-Fix',
         required: cost,
-        balance: user?.pctBalance || 0
+        pcttBalance,
       }, HttpStatus.PAYMENT_REQUIRED);
     }
 
-    const result = await this.visualEditorService.aiBatchFix(dto.code, dto.vulnerabilities);
+    const deduction = await this.usersService.deductPcttBalanceById(userId, cost);
+    if (!deduction.success) {
+      throw new HttpException(
+        {
+          message: deduction.error || 'PCTT payment failed',
+          required: cost,
+          pcttBalance: deduction.newBalance,
+        },
+        HttpStatus.PAYMENT_REQUIRED,
+      );
+    }
 
-    const deduction = await this.usersService.deductPctBalanceById(userId, cost);
-    result.pctCost = cost;
-    result.pctNewBalance = deduction.newBalance;
-
-    return result;
+    try {
+      const result = await this.visualEditorService.aiBatchFix(dto.code, dto.vulnerabilities);
+      result.pcttCost = cost;
+      result.pcttNewBalance = await this.usersService.getPcttBalanceById(userId);
+      return result;
+    } catch (err) {
+      await this.usersService.refundPcttBalanceById(userId, cost);
+      throw err;
+    }
   }
 
   /**

@@ -2,12 +2,12 @@
 Optional LLM summarizer using Claude API.
 Generates natural-language explanations from structured prediction data.
 """
-import logging
+import structlog
 import httpx
 
 from app.config import settings
 
-logger = logging.getLogger(__name__)
+logger = structlog.get_logger(__name__)
 
 
 async def generate_llm_summary(

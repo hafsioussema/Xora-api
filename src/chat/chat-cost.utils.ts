@@ -1,5 +1,5 @@
 /**
- * PCT pricing aligned with standalone flows (security-audit.controller, smart-contract UI).
+ * PCTT pricing aligned with standalone flows (security-audit.controller, smart-contract UI).
  */
 
 export function computeAuditToolPct(code: string): number {

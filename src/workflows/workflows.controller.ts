@@ -15,6 +15,7 @@ import {
     HttpException,
     HttpStatus,
 } from '@nestjs/common';
+import { createHash } from 'crypto';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { ApiTags, ApiOperation, ApiResponse, ApiBearerAuth, ApiParam, ApiQuery, ApiConsumes } from '@nestjs/swagger';
 import { WorkflowsService } from './workflows.service';
@@ -43,6 +44,13 @@ export class WorkflowsController {
     // ════════════════════════════════════════════════════
     //  CRUD
     // ════════════════════════════════════════════════════
+
+    private resolveIdempotencyKey(req: any, userId: string, payload: any): string {
+        const key = req?.headers?.['x-idempotency-key'];
+        if (key && typeof key === 'string') return key;
+        const hash = createHash('sha256').update(userId + JSON.stringify(payload || {})).digest('hex');
+        return `auto-${hash}`;
+    }
 
     @Post()
     @ApiBearerAuth('JWT')
@@ -319,7 +327,7 @@ export class WorkflowsController {
 
     @Post(':id/assistant/apply')
     @ApiBearerAuth('JWT')
-    @ApiOperation({ summary: 'Apply workflow assistant changes (PCT charged only on apply after 3+ messages/day)' })
+    @ApiOperation({ summary: 'Apply workflow assistant changes (PCTT charged only on apply after 3+ messages/day)' })
     @ApiParam({ name: 'id', description: 'MongoDB Workflow ID' })
     async applyAssistantChanges(
         @Param('id') id: string,
@@ -347,8 +355,8 @@ export class WorkflowsController {
                 throw new HttpException(
                     {
                         statusCode: HttpStatus.PAYMENT_REQUIRED,
-                        message: 'Insufficient PCT balance',
-                        detail: `At least ${estimate.minimumPct} PCT required. Current balance: ${affordability.balance} PCT.`,
+                        message: 'Insufficient PCTT balance',
+                        detail: `At least ${estimate.minimumPct} PCTT required. Current balance: ${affordability.balance} PCTT.`,
                         billing: {
                             feature: estimate.feature,
                             complexity: estimate.complexity,
@@ -429,8 +437,8 @@ export class WorkflowsController {
             throw new HttpException(
                 {
                     statusCode: HttpStatus.PAYMENT_REQUIRED,
-                    message: 'Insufficient PCT balance',
-                    detail: `At least ${estimate.minimumPct} PCT required. Current balance: ${affordability.balance} PCT.`,
+                    message: 'Insufficient PCTT balance',
+                    detail: `At least ${estimate.minimumPct} PCTT required. Current balance: ${affordability.balance} PCTT.`,
                     billing: {
                         feature: estimate.feature,
                         complexity: estimate.complexity,
@@ -450,7 +458,8 @@ export class WorkflowsController {
             !!body.forceApply,
         );
 
-        const settlement = await this.pctBillingService.settleCharge(userId, estimate);
+        const idempotencyKey = this.resolveIdempotencyKey(req, userId, { workflowId: id, instruction: body.instruction });
+        const settlement = await this.pctBillingService.settleCharge(userId, estimate, idempotencyKey);
         if (!settlement) {
             throw new HttpException(
                 {
@@ -478,7 +487,7 @@ export class WorkflowsController {
 
     @Get(':id/ai-edit/estimate')
     @ApiBearerAuth('JWT')
-    @ApiOperation({ summary: 'Estimate PCT cost for workflow AI edit' })
+    @ApiOperation({ summary: 'Estimate PCTT cost for workflow AI edit' })
     @ApiResponse({ status: 200, description: 'Estimated AI edit cost and affordability' })
     @ApiParam({ name: 'id', description: 'MongoDB Workflow ID' })
     async estimateWorkflowAiEditCost(
@@ -583,8 +592,8 @@ export class WorkflowsController {
                 throw new HttpException(
                     {
                         statusCode: HttpStatus.PAYMENT_REQUIRED,
-                        message: 'Insufficient PCT balance',
-                        detail: `At least ${estimate.minimumPct} PCT required. Current balance: ${affordability.balance} PCT.`,
+                        message: 'Insufficient PCTT balance',
+                        detail: `At least ${estimate.minimumPct} PCTT required. Current balance: ${affordability.balance} PCTT.`,
                     },
                     HttpStatus.PAYMENT_REQUIRED,
                 );
@@ -607,7 +616,8 @@ export class WorkflowsController {
                 userId,
             );
 
-            const settlement = await this.pctBillingService.settleCharge(userId, estimate);
+            const idempotencyKey = this.resolveIdempotencyKey(req, userId, { workflowId });
+            const settlement = await this.pctBillingService.settleCharge(userId, estimate, idempotencyKey);
             if (!settlement) {
                 throw new HttpException(
                     {
@@ -642,7 +652,7 @@ export class WorkflowsController {
 
     @Get(':id/analyze/estimate')
     @ApiBearerAuth('JWT')
-    @ApiOperation({ summary: 'Estimate PCT cost for workflow analysis' })
+    @ApiOperation({ summary: 'Estimate PCTT cost for workflow analysis' })
     @ApiResponse({ status: 200, description: 'Estimated analysis cost and affordability' })
     @ApiParam({ name: 'id', description: 'MongoDB Workflow ID' })
     async estimateWorkflowAnalysisCost(

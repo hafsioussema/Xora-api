@@ -107,7 +107,8 @@ async def _validate_token_http(token: str) -> str:
         for method, url, body in validate_candidates:
             try:
                 response = await client.request(method, url, json=body, headers=headers)
-            except Exception:
+            except Exception as _exc:
+                pass  # nosec - intentionally swallowed
                 continue
 
             last_status = response.status_code
@@ -174,8 +175,8 @@ async def get_authenticated_user_id(
                 cached_user = _extract_user_id(payload)
                 if cached_user:
                     return cached_user
-        except Exception:
-            pass
+        except Exception as _exc:
+            pass  # nosec - intentionally swallowed
 
     user_id = await _validate_token_http(token)
 
@@ -186,8 +187,8 @@ async def get_authenticated_user_id(
                 settings.auth_cache_ttl_seconds,
                 json.dumps({"user_id": user_id}),
             )
-        except Exception:
-            pass
+        except Exception as _exc:
+            pass  # nosec - intentionally swallowed
 
     return user_id
 

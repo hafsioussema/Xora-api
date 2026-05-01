@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-import logging
+import structlog
 import uuid
 from collections import defaultdict
 from typing import Awaitable, Callable
@@ -12,7 +12,7 @@ from redis.asyncio import Redis
 
 from app.config import settings
 
-logger = logging.getLogger(__name__)
+logger = structlog.get_logger(__name__)
 
 DecisionEventCallback = Callable[[dict], Awaitable[None]]
 

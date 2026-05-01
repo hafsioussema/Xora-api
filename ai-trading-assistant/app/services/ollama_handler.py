@@ -65,8 +65,8 @@ class OllamaHandler:
     async def close(self) -> None:
         try:
             await self._client.aclose()
-        except Exception:
-            pass
+        except Exception as _exc:
+            logger.debug("Silenced exception", exc_info=True)
 
     async def call(
         self,

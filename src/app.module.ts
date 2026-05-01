@@ -1,3 +1,4 @@
+import 'dotenv/config';
 import { Module, DynamicModule } from '@nestjs/common';
 import { MongooseModule } from '@nestjs/mongoose';
 import { ConfigModule, ConfigService } from '@nestjs/config';
@@ -8,6 +9,7 @@ import { AuthModule } from './auth/auth.module';
 import { UsersModule } from './users/users.module';
 import { NFTModule } from './nft/nft.module';
 import { AnalysisModule } from './analysis/analysis.module';
+import { BillingModule } from './billing/billing.module';
 import { TemplateModule } from './templates/template.module';
 import { CodegenModule } from './codegen/codegen.module';
 import { IntegrationModule } from './integration/integration.module';
@@ -29,6 +31,11 @@ import { ChatModule } from './chat/chat.module';
 import { BudgetGuardModule } from './budget-guard/budget-guard.module';
 import { NewsModule } from './news/news.module';
 import { TeachableModule } from './teachable/teachable.module';
+import { ExchangeModule } from './exchange/exchange.module';
+
+const isRedisEnabled = ['true', '1', 'yes', 'on'].includes(
+  (process.env.REDIS_ENABLED ?? 'true').toLowerCase(),
+);
 
 @Module({
   imports: [
@@ -51,6 +58,7 @@ import { TeachableModule } from './teachable/teachable.module';
     }), NFTModule, WorkflowsModule, TeachableModule] : []),
     AuthModule,
     UsersModule,
+    BillingModule,
     AnalysisModule,
     TemplateModule,
     CodegenModule,
@@ -67,6 +75,7 @@ import { TeachableModule } from './teachable/teachable.module';
     ChatModule,
     BudgetGuardModule,
     NewsModule,
+    ExchangeModule,
   ],
   controllers: [AppController],
   providers: [AppService],

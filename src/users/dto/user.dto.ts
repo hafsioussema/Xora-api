@@ -1,5 +1,7 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
-import { IsString, IsEmail, IsNotEmpty, IsOptional, MinLength } from 'class-validator';
+import { IsString, IsEmail, IsNotEmpty, IsOptional, MinLength, IsArray, IsBoolean, IsNumber, IsObject, IsIn } from 'class-validator';
+
+const ALLOWED_NOTIFICATION_CHANNELS = ['in_app', 'email', 'sms', 'push', 'telegram', 'webhook'] as const;
 
 /**
  * DTO pour la création d'utilisateur
@@ -86,8 +88,113 @@ export class UpdateUserDto {
   @IsOptional()
   profilePicture?: string;
 
+  // ── Trader Profile (BF-02) ────────────────────────────────
+
+  @ApiPropertyOptional({
+    description: 'Trader experience level',
+    enum: ['beginner', 'intermediate', 'expert'],
+    example: 'intermediate',
+  })
+  @IsString()
+  @IsOptional()
+  traderLevel?: string;
+
+  @ApiPropertyOptional({
+    description: 'Preferred markets to trade',
+    example: ['crypto', 'forex'],
+    type: [String],
+  })
+  @IsArray()
+  @IsOptional()
+  preferredMarkets?: string[];
+
+  @ApiPropertyOptional({
+    description: 'Risk tolerance preference',
+    enum: ['conservative', 'medium', 'aggressive'],
+    example: 'medium',
+  })
+  @IsString()
+  @IsOptional()
+  riskTolerance?: string;
+
+  @ApiPropertyOptional({
+    description: 'Whether the user has completed onboarding',
+    example: true,
+  })
+  @IsBoolean()
+  @IsOptional()
+  onboardingComplete?: boolean;
+
+  @ApiPropertyOptional({
+    description: 'Preferred fiat display currency',
+    enum: ['USD', 'EUR', 'GBP', 'JPY', 'CAD', 'CHF'],
+    example: 'USD',
+  })
+  @IsString()
+  @IsIn(['USD', 'EUR', 'GBP', 'JPY', 'CAD', 'CHF'])
+  @IsOptional()
+  currency?: string;
+
+  @ApiPropertyOptional({
+    description: 'User timezone (IANA format)',
+    example: 'Europe/Paris',
+  })
+  @IsString()
+  @IsOptional()
+  timezone?: string;
+
+  @ApiPropertyOptional({
+    description: 'User locale (BCP 47 format)',
+    example: 'fr-FR',
+  })
+  @IsString()
+  @IsOptional()
+  locale?: string;
+
+  @ApiPropertyOptional({
+    description: 'Enabled notification channels',
+    type: [String],
+    example: ['in_app', 'email', 'webhook'],
+  })
+  @IsArray()
+  @IsIn(ALLOWED_NOTIFICATION_CHANNELS, { each: true })
+  @IsOptional()
+  notificationChannels?: string[];
+
+  @ApiPropertyOptional({
+    description: 'Per-channel notification preferences',
+    type: Object,
+    example: {
+      in_app: { enabled: true, granularity: 'important' },
+      email: { enabled: true, digestFrequency: 'daily' },
+      telegram: { enabled: false, handle: '@my_trader_bot' },
+      webhook: { enabled: true, url: 'https://example.com/hooks/trading', secret: 'optional-shared-secret' },
+    },
+  })
+  @IsObject()
+  @IsOptional()
+  notificationSettings?: Record<string, any>;
+
   // ⚠️ Wallet linking MUST go through /auth/wallet/verify flow
   // ⚠️ walletAddress removed from profile update (security: prevent unauthorized wallet takeover)
+}
+
+export class LinkHederaWalletDto {
+  @ApiProperty({
+    description: 'Hedera account id (HashPack) to link to the authenticated user',
+    example: '0.0.123456',
+  })
+  @IsString()
+  @IsNotEmpty()
+  accountId: string;
+
+  @ApiPropertyOptional({
+    description: 'Hedera network for the account id',
+    example: 'testnet',
+  })
+  @IsString()
+  @IsOptional()
+  network?: 'mainnet' | 'testnet' | 'previewnet';
 }
 
 /**
@@ -206,4 +313,117 @@ export class Web3VerifyDto {
   @IsString()
   @IsOptional()
   publicKey?: string;
+}
+
+/**
+ * DTO interne: détails d'analyse wallet pushés par le service Python.
+ */
+export class WalletAnalysisDetailsDto {
+  @ApiProperty({ example: '2026-04-10T10:15:30.000Z' })
+  @IsString()
+  analyzedAt: string;
+
+  @ApiProperty({ example: 245 })
+  @IsNumber()
+  txCount: number;
+
+  @ApiProperty({ type: [String], example: ['defi', 'stablecoins'] })
+  @IsArray()
+  defiProtocols: string[];
+
+  @ApiProperty({ example: 12 })
+  @IsNumber()
+  tokenDiversity: number;
+
+  @ApiProperty({ example: 23540.35 })
+  @IsNumber()
+  totalVolumeUsd: number;
+
+  @ApiProperty({ example: 34 })
+  @IsNumber()
+  walletAgeMonths: number;
+
+  @ApiProperty({ example: 'hedera_mirror_node' })
+  @IsString()
+  source: string;
+
+  @ApiPropertyOptional({
+    description: 'Confidence score from analyzer (0 to 1)',
+    example: 0.82,
+  })
+  @IsNumber()
+  @IsOptional()
+  confidence?: number;
+}
+
+/**
+ * DTO interne: synchronisation profil trader depuis l'analyse wallet Python.
+ */
+export class InternalWalletProfileSyncDto {
+  @ApiProperty({ example: '0x742d35cc6634c0532925a3b844bc9e7595f0beb' })
+  @IsString()
+  @IsNotEmpty()
+  walletAddress: string;
+
+  @ApiProperty({ enum: ['beginner', 'intermediate', 'expert'], example: 'intermediate' })
+  @IsString()
+  traderLevel: string;
+
+  @ApiProperty({ type: [String], example: ['crypto', 'defi'] })
+  @IsArray()
+  preferredMarkets: string[];
+
+  @ApiProperty({ enum: ['conservative', 'medium', 'aggressive'], example: 'medium' })
+  @IsString()
+  riskTolerance: string;
+
+  @ApiProperty({ type: WalletAnalysisDetailsDto })
+  @IsObject()
+  walletAnalysis: WalletAnalysisDetailsDto;
+}
+
+/**
+ * DTO interne: recalibrage profil trader depuis comportement sandbox.
+ */
+export class InternalBehaviorProfileSyncDto {
+  @ApiProperty({ example: '67f6a6c4f3c2d7a7f5f86d9a' })
+  @IsString()
+  @IsNotEmpty()
+  userId: string;
+
+  @ApiProperty({ example: 10 })
+  @IsNumber()
+  sandboxTradeCount: number;
+
+  @ApiProperty({ enum: ['beginner', 'intermediate', 'expert'], example: 'intermediate' })
+  @IsString()
+  traderLevel: string;
+
+  @ApiProperty({ type: [String], example: ['crypto', 'defi'] })
+  @IsArray()
+  preferredMarkets: string[];
+
+  @ApiProperty({ enum: ['conservative', 'medium', 'aggressive'], example: 'medium' })
+  @IsString()
+  riskTolerance: string;
+
+  @ApiProperty({
+    example: {
+      analyzedAt: '2026-04-10T12:30:00.000Z',
+      source: 'sandbox_behavior_enricher',
+      symbolDiversity: 3,
+      winRate: 0.56,
+      avgPositionPct: 9.4,
+      sellTrades: 6,
+    },
+  })
+  @IsObject()
+  behaviorProfile: {
+    analyzedAt: string;
+    source: string;
+    symbolDiversity: number;
+    winRate: number;
+    avgPositionPct: number;
+    sellTrades: number;
+  };
 }

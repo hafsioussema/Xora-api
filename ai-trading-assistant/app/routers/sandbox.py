@@ -14,7 +14,7 @@ from app.dependencies import (
 )
 from app.services.sandbox import SandboxService
 
-router = APIRouter(prefix="/api/v1/sandbox", tags=["Sandbox"])
+router = APIRouter(prefix="/sandbox", tags=["Sandbox"])
 
 
 def _service(db: AsyncIOMotorDatabase = Depends(get_database)) -> SandboxService:

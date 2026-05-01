@@ -8,13 +8,13 @@ Handles:
 - Outlier winsorization
 - Scaling metadata for reproducibility
 """
-import logging
+import structlog
 import math
 from typing import Optional
 
 import numpy as np
 
-logger = logging.getLogger(__name__)
+logger = structlog.get_logger(__name__)
 
 
 class FeatureScaler:
@@ -104,7 +104,7 @@ class FeatureScaler:
             self.statistics[feature_name] = stats
 
         self.is_fitted = True
-        logger.info("✅ Scaler fitted for %d features using %s method", n_features, self.method)
+        logger.info(" Scaler fitted for %d features using %s method", n_features, self.method)
 
     def transform(
         self,

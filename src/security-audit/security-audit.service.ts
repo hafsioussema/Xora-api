@@ -43,8 +43,8 @@ export interface SecurityAuditResult {
   auditedAt: string;
   contractName?: string;
   linesOfCode: number;
-  pctCost?: number;
-  pctNewBalance?: number;
+  pcttCost?: number;
+  pcttNewBalance?: number;
 }
 
 @Injectable()

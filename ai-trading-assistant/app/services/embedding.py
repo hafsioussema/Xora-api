@@ -20,7 +20,7 @@ class EmbeddingService:
 
     @staticmethod
     def _as_list(vectors: Any) -> list[list[float]]:
-        # sentence-transformers returns numpy arrays; convert for JSON/Chroma compatibility.
+        # sentence-transformers returns numpy arrays; convert for JSON serialization.
         return vectors.tolist() if hasattr(vectors, "tolist") else vectors
 
     async def embed_text(self, text: str) -> list[float]:

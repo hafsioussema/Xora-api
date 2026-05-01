@@ -37,6 +37,8 @@ interface BillingDecision {
   mode: 'trial' | 'paid';
   balanceBefore: number;
   trialUsedBefore: number;
+  /** True when PCTT was already pulled before streaming (paid mode). */
+  prechargedPctt?: boolean;
 }
 
 const MODIFICATION_KEYWORDS = [
@@ -110,7 +112,7 @@ export class WebMakerGateway implements OnGatewayInit, OnGatewayConnection, OnGa
     private readonly configService: ConfigService,
     private readonly usersService: UsersService,
   ) {
-    this.webMakerCost = Number(this.configService.get<string>('WEBMAKER_PCT_COST', '15'));
+    this.webMakerCost = Number(this.configService.get<string>('WEBMAKER_PCTT_COST', '15'));
     this.freeTrialLimit = Number(this.configService.get<string>('WEBMAKER_FREE_TRIAL_LIMIT', '3'));
   }
 
@@ -228,27 +230,54 @@ export class WebMakerGateway implements OnGatewayInit, OnGatewayConnection, OnGa
     billingDecision: BillingDecision,
     codegenModelId?: string,
   ): Promise<void> {
+    let billingState: BillingDecision = { ...billingDecision };
+    if (billingDecision.mode === 'paid') {
+      const d = await this.usersService.deductPcttBalanceById(userId, this.webMakerCost);
+      if (!d.success) {
+        throw new Error(d.error || 'PCTT payment failed before generation');
+      }
+      billingState = { ...billingDecision, prechargedPctt: true };
+    }
+
     await this.geminiService.generateCodeStream(
       prompt, context, currentCode,
       (chunk) => client.emit('generation-chunk', chunk),
       async (completeCode) => {
-        let description = 'Component generated successfully.';
-        const prior = typeof currentCode === 'string' ? currentCode.trim() : '';
         try {
-          description = await this.geminiService.generateDescription(prompt, completeCode, {
-            priorCode: prior.length >= 80 ? prior : undefined,
-            codegenModelId,
-          });
-        } catch { /* fallback */ }
+          let description = 'Component generated successfully.';
+          const prior = typeof currentCode === 'string' ? currentCode.trim() : '';
+          try {
+            description = await this.geminiService.generateDescription(prompt, completeCode, {
+              priorCode: prior.length >= 80 ? prior : undefined,
+              codegenModelId,
+            });
+          } catch { /* fallback */ }
 
-        const billingSummary = await this.settleGenerationBilling(userId, billingDecision);
-        client.emit('generation-complete', {
-          code: completeCode,
-          description: `${description}\n\n${billingSummary}`,
-        });
-        this.logger.log('Code generation completed');
+          const billingSummary = await this.settleGenerationBilling(userId, billingState);
+          client.emit('generation-complete', {
+            code: completeCode,
+            description: `${description}\n\n${billingSummary}`,
+          });
+          this.logger.log('Code generation completed');
+        } catch (e: any) {
+          if (billingState.prechargedPctt) {
+            const refund = await this.usersService.refundPcttBalanceById(userId, this.webMakerCost);
+            if (!refund.success) {
+              this.logger.error(`[Billing][web-maker] refund after completion error failed: ${refund.error}`);
+            }
+          }
+          client.emit('generation-error', e?.message || 'Generation completion failed');
+          this.logger.error('Code generation completion error:', e);
+        }
       },
       (error) => {
+        if (billingState.prechargedPctt) {
+          void this.usersService.refundPcttBalanceById(userId, this.webMakerCost).then((refund) => {
+            if (!refund.success) {
+              this.logger.error(`[Billing][web-maker] refund after stream error failed: ${refund.error}`);
+            }
+          });
+        }
         client.emit('generation-error', error.message);
         this.logger.error('Code generation error:', error);
       },
@@ -279,21 +308,23 @@ export class WebMakerGateway implements OnGatewayInit, OnGatewayConnection, OnGa
     const trialUsed = user.webMakerTrialUsed ?? 0;
     if (trialUsed < this.freeTrialLimit) {
       this.logger.log(
-        `[Billing][web-maker] user=${userId} eligible mode=trial trialUsed=${trialUsed}/${this.freeTrialLimit} balance=${user.pctBalance ?? 0}`,
+        `[Billing][web-maker] user=${userId} eligible mode=trial trialUsed=${trialUsed}/${this.freeTrialLimit}`,
       );
-      return { mode: 'trial', balanceBefore: user.pctBalance ?? 0, trialUsedBefore: trialUsed };
+      return { mode: 'trial', balanceBefore: 0, trialUsedBefore: trialUsed };
     }
 
-    if ((user.pctBalance ?? 0) < this.webMakerCost) {
+    // Fetch live on-chain PCTT balance from Hedera testnet mirror node
+    const pcttBalance = await this.usersService.getPcttBalanceById(userId);
+    if (pcttBalance < this.webMakerCost) {
       throw new Error(
-        `Insufficient PCT balance. Required: ${this.webMakerCost} PCT, current: ${user.pctBalance ?? 0} PCT.`,
+        `Insufficient PCTT balance. Required: ${this.webMakerCost} PCTT, current: ${pcttBalance} PCTT.`,
       );
     }
 
     this.logger.log(
-      `[Billing][web-maker] user=${userId} eligible mode=paid trialUsed=${trialUsed}/${this.freeTrialLimit} balance=${user.pctBalance ?? 0} nextCharge=${this.webMakerCost}`,
+      `[Billing][web-maker] user=${userId} eligible mode=paid trialUsed=${trialUsed}/${this.freeTrialLimit} pcttBalance=${pcttBalance} nextCharge=${this.webMakerCost}`,
     );
-    return { mode: 'paid', balanceBefore: user.pctBalance ?? 0, trialUsedBefore: trialUsed };
+    return { mode: 'paid', balanceBefore: pcttBalance, trialUsedBefore: trialUsed };
   }
 
   private async settleGenerationBilling(userId: string, billingDecision: BillingDecision): Promise<string> {
@@ -311,15 +342,23 @@ export class WebMakerGateway implements OnGatewayInit, OnGatewayConnection, OnGa
       );
     }
 
-    const deduction = await this.usersService.deductPctBalanceById(userId, this.webMakerCost);
+    if (billingDecision.prechargedPctt) {
+      const newBal = await this.usersService.getPcttBalanceById(userId);
+      this.logger.log(
+        `[Billing][web-maker] user=${userId} mode=paid precharged=true balanceAfter=${newBal}`,
+      );
+      return `${this.webMakerCost} PCTT charged. New balance: ${newBal} PCTT.`;
+    }
+
+    const deduction = await this.usersService.deductPcttBalanceById(userId, this.webMakerCost);
     if (!deduction.success) {
       throw new Error(deduction.error || 'Billing failed after generation');
     }
 
     this.logger.log(
-      `[Billing][web-maker] user=${userId} mode=paid chargedPct=${this.webMakerCost} balanceBefore=${billingDecision.balanceBefore} balanceAfter=${deduction.newBalance}`,
+      `[Billing][web-maker] user=${userId} mode=paid chargedPctt=${this.webMakerCost} balanceBefore=${billingDecision.balanceBefore} balanceAfter=${deduction.newBalance}`,
     );
 
-    return `${this.webMakerCost} PCT charged. New balance: ${deduction.newBalance} PCT.`;
+    return `${this.webMakerCost} PCTT charged. New balance: ${deduction.newBalance} PCTT.`;
   }
 }

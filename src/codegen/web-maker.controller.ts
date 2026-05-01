@@ -92,13 +92,13 @@ export class WebMakerController {
   @UseGuards(JwtAuthGuard)
   @ApiBearerAuth('JWT')
   async getBillingStatus(@Req() req: any): Promise<{
-    pctCost: number;
+    pcttCost: number;
     freeTrialLimit: number;
     freeTrialUsed: number;
     freeTrialRemaining: number;
-    pctBalance: number;
+    pcttBalance: number;
     canGenerate: boolean;
-    nextChargeType: 'trial' | 'pct';
+    nextChargeType: 'trial' | 'pctt';
   }> {
     const userId = req.user.sub || req.user.userId;
     const user = await this.usersService.findById(userId);
@@ -108,15 +108,20 @@ export class WebMakerController {
 
     const freeTrialUsed = user.webMakerTrialUsed ?? 0;
     const freeTrialRemaining = Math.max(0, this.freeTrialLimit - freeTrialUsed);
-    const nextChargeType: 'trial' | 'pct' = freeTrialRemaining > 0 ? 'trial' : 'pct';
-    const canGenerate = nextChargeType === 'trial' || (user.pctBalance ?? 0) >= this.webMakerCost;
+    const nextChargeType: 'trial' | 'pctt' = freeTrialRemaining > 0 ? 'trial' : 'pctt';
+
+    // Fetch live on-chain PCTT balance from Hedera testnet mirror node
+    const pcttBalance = nextChargeType === 'pctt'
+      ? await this.usersService.getPcttBalanceById(userId)
+      : 0;
+    const canGenerate = nextChargeType === 'trial' || pcttBalance >= this.webMakerCost;
 
     return {
-      pctCost: this.webMakerCost,
+      pcttCost: this.webMakerCost,
       freeTrialLimit: this.freeTrialLimit,
       freeTrialUsed,
       freeTrialRemaining,
-      pctBalance: user.pctBalance ?? 0,
+      pcttBalance,
       canGenerate,
       nextChargeType,
     };
@@ -125,29 +130,46 @@ export class WebMakerController {
   @Post('generate')
   @UseGuards(JwtAuthGuard)
   @ApiBearerAuth('JWT')
-  async generateReactUI(@Req() req: any, @Body() dto: WebGenDto): Promise<{ code: string; pctCost: number; newBalance: number }> {
+  async generateReactUI(@Req() req: any, @Body() dto: WebGenDto): Promise<{ code: string; pcttCost: number; newBalance: number }> {
     this.logger.log(`WebMaker Request: "${dto.prompt.substring(0, 50)}..."`);
 
     const userId = req.user.sub || req.user.userId;
     const cost = 15;
 
-    const user = await this.usersService.findById(userId);
-    if (!user || user.pctBalance < cost) {
+    // Check live on-chain PCTT balance from Hedera testnet mirror node
+    const pcttBalance = await this.usersService.getPcttBalanceById(userId);
+    if (pcttBalance < cost) {
       throw new HttpException({
-        message: 'Insufficient PCT balance to generate Web UI',
+        message: 'Insufficient PCTT balance to generate Web UI',
         required: cost,
-        balance: user?.pctBalance || 0
+        pcttBalance,
       }, HttpStatus.PAYMENT_REQUIRED);
     }
 
-    const reactCode = await this.webMakerService.generateReactComponent(dto.prompt, dto.context);
-    const deduction = await this.usersService.deductPctBalanceById(userId, cost);
+    const deduction = await this.usersService.deductPcttBalanceById(userId, cost);
+    if (!deduction.success) {
+      throw new HttpException(
+        {
+          message: deduction.error || 'PCTT payment failed',
+          required: cost,
+          pcttBalance: deduction.newBalance,
+        },
+        HttpStatus.PAYMENT_REQUIRED,
+      );
+    }
 
-    return {
-      code: reactCode,
-      pctCost: cost,
-      newBalance: deduction.newBalance,
-    };
+    try {
+      const reactCode = await this.webMakerService.generateReactComponent(dto.prompt, dto.context);
+      const newBalance = await this.usersService.getPcttBalanceById(userId);
+      return {
+        code: reactCode,
+        pcttCost: cost,
+        newBalance,
+      };
+    } catch (err) {
+      await this.usersService.refundPcttBalanceById(userId, cost);
+      throw err;
+    }
   }
 
   @Post('export-zip')

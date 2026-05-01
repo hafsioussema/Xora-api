@@ -1,6 +1,6 @@
 // ═══════════════════════════════════════════════════════════════════════════════
 // PromptChain — Migration Cost Service
-// Estimates PCT coin cost for cross-chain migration based on code size & type
+// Estimates PCTT coin cost for cross-chain migration based on code size & type
 // ═══════════════════════════════════════════════════════════════════════════════
 
 import { Injectable, Logger } from '@nestjs/common';
@@ -46,7 +46,7 @@ export class MigrationCostService {
   private readonly logger = new Logger(MigrationCostService.name);
 
   /**
-   * Estimate the PCT cost for a migration.
+   * Estimate the PCTT cost for a migration.
    * @param sourceCode      The source contract code
    * @param sourceChain     Source blockchain ecosystem
    * @param targetChain     Target blockchain ecosystem
@@ -77,24 +77,24 @@ export class MigrationCostService {
     if (options?.optimizeForTarget) {
       const surcharge = Math.round(baseCost * 0.20);
       optionsSurcharge += surcharge;
-      optionBreakdown.push(`Optimize for target: +${surcharge} PCT (20%)`);
+      optionBreakdown.push(`Optimize for target: +${surcharge} PCTT (20%)`);
     }
     if (options?.includeTests) {
       const surcharge = Math.round(baseCost * 0.30);
       optionsSurcharge += surcharge;
-      optionBreakdown.push(`Generate tests: +${surcharge} PCT (30%)`);
+      optionBreakdown.push(`Generate tests: +${surcharge} PCTT (30%)`);
     }
     if (options?.customInstructions && options.customInstructions.trim()) {
       const surcharge = Math.round(baseCost * 0.10);
       optionsSurcharge += surcharge;
-      optionBreakdown.push(`Custom instructions: +${surcharge} PCT (10%)`);
+      optionBreakdown.push(`Custom instructions: +${surcharge} PCTT (10%)`);
     }
 
     const estimatedCost = baseCost + optionsSurcharge;
 
     this.logger.log(
-      `📊 Migration cost: ${linesOfCode} lines × ${pricing.costPerLine} PCT/line ` +
-      `(${pricing.label}) = ${baseCost} + ${optionsSurcharge} options = ${estimatedCost} PCT`,
+      `📊 Migration cost: ${linesOfCode} lines × ${pricing.costPerLine} PCTT/line ` +
+      `(${pricing.label}) = ${baseCost} + ${optionsSurcharge} options = ${estimatedCost} PCTT`,
     );
 
     return {
@@ -107,7 +107,7 @@ export class MigrationCostService {
       baseCost,
       optionsSurcharge,
       breakdown: {
-        base: `${linesOfCode} lines × ${pricing.costPerLine} PCT/line = ${rawBase} PCT (min ${pricing.minimum})`,
+        base: `${linesOfCode} lines × ${pricing.costPerLine} PCTT/line = ${rawBase} PCTT (min ${pricing.minimum})`,
         options: optionBreakdown,
       },
     };

@@ -2,21 +2,33 @@
 Data Collector Router
 Endpoints for triggering data collection and querying raw data.
 """
-import logging
+import structlog
 from fastapi import APIRouter, Depends, Query, HTTPException
-from motor.motor_asyncio import AsyncIOMotorDatabase
 
-from app.dependencies import get_database
+from app.dependencies import get_authenticated_user_id, get_database, get_redis
+from redis.asyncio import Redis
+import orjson
 from app.services.data_collector import DataCollectorService
+from app.services.data_sources.market_client import MarketClient
+from app.services.pattern_detection import PatternDetectionService
+from app.config import settings
 
-logger = logging.getLogger(__name__)
-router = APIRouter(prefix="/api/v1/data", tags=["Data Collector"])
+logger = structlog.get_logger(__name__)
+router = APIRouter(
+    prefix="/data",
+    tags=["Data Collector"],
+    dependencies=[Depends(get_authenticated_user_id)],
+)
 
 
-def _service(db: AsyncIOMotorDatabase = Depends(get_database)) -> DataCollectorService:
+def _service(db=Depends(get_database)) -> DataCollectorService:
     if db is None:
         raise HTTPException(status_code=503, detail="MongoDB is not connected")
     return DataCollectorService(db)
+
+
+def _pattern_service() -> PatternDetectionService:
+    return PatternDetectionService()
 
 
 # ── Collection triggers ─────────────────────────────────────
@@ -99,10 +111,81 @@ async def get_market_data(
     symbol: str,
     timeframe: str = Query(default="1h"),
     limit: int = Query(default=100, le=1000),
-    svc: DataCollectorService = Depends(_service),
+    db=Depends(get_database),
+    redis_client: Redis | None = Depends(get_redis),
 ):
-    """Query stored market OHLCV data."""
-    return await svc.get_market_data(symbol, timeframe, limit)
+    """Query stored market OHLCV data with 30s caching."""
+    cache_key = None
+    if redis_client:
+        cache_key = f"market_data:{symbol}:{timeframe}:{limit}"
+        try:
+            cached = await redis_client.get(cache_key)
+            if cached:
+                return orjson.loads(cached)
+        except Exception as exc:
+            logger.warning(f"Redis get failed for {cache_key}: {exc}")
+
+    result = None
+    if db is not None:
+        svc = DataCollectorService(db)
+        result = await svc.get_market_data(symbol, timeframe, limit)
+    else:
+        # Degraded mode fallback: fetch candles directly from exchange.
+        market_client = MarketClient(
+            api_key=settings.binance_api_key,
+            api_secret=settings.binance_api_secret,
+        )
+        try:
+            result = await market_client.fetch_ohlcv(symbol=symbol, timeframe=timeframe, limit=limit)
+        finally:
+            await market_client.close()
+
+    if redis_client and result is not None and cache_key:
+        try:
+            await redis_client.setex(cache_key, 30, orjson.dumps(result))
+        except Exception as exc:
+            logger.warning(f"Redis set failed for {cache_key}: {exc}")
+
+    return result
+
+
+@router.get("/patterns/{symbol:path}")
+async def get_pattern_detection(
+    symbol: str,
+    timeframe: str = Query(default="1h"),
+    limit: int = Query(default=220, ge=50, le=1000),
+    lookback: int = Query(default=180, ge=30, le=600),
+    db=Depends(get_database),
+    pattern_svc: PatternDetectionService = Depends(_pattern_service),
+):
+    """Detect chart patterns from stored OHLCV candles for frontend chart overlays."""
+    if db is not None:
+        svc = DataCollectorService(db)
+        candles = await svc.get_market_data(symbol, timeframe, limit)
+    else:
+        market_client = MarketClient(
+            api_key=settings.binance_api_key,
+            api_secret=settings.binance_api_secret,
+        )
+        try:
+            candles = await market_client.fetch_ohlcv(symbol=symbol, timeframe=timeframe, limit=limit)
+        finally:
+            await market_client.close()
+
+    if not candles:
+        return {
+            "status": "ok",
+            "symbol": symbol,
+            "timeframe": timeframe,
+            "candles_analyzed": 0,
+            "patterns": [],
+            "message": "No candle data available for this symbol/timeframe",
+        }
+
+    detection = pattern_svc.detect_patterns(candles=candles, lookback=lookback)
+    detection["symbol"] = symbol
+    detection["timeframe"] = timeframe
+    return detection
 
 
 @router.get("/onchain/{symbol:path}")

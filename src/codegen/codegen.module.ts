@@ -15,9 +15,10 @@ import { ProjectExporterService } from './services/project-exporter.service';
 import { GeminiService } from './services/gemini.service';
 import { GithubPublisherService } from './services/github-publisher.service';
 import { WebMakerGateway } from './web-maker.gateway';
+import { BillingModule } from '../billing/billing.module';
 
 @Module({
-    imports: [ConfigModule, UsersModule, AuthModule],
+    imports: [ConfigModule, UsersModule, AuthModule, BillingModule],
     controllers: [CodegenController, VisualEditorController, WebMakerController],
     providers: [
         AICodeGenerationOrchestratorService,

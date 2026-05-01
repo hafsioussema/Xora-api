@@ -10,7 +10,7 @@ import { GithubAuthController } from './controllers/github-auth.controller';
 import { ScrapedWorkflow, ScrapedWorkflowSchema } from '../scraping/schemas/scraped-workflow.schema';
 import { WorkflowsModule } from '../workflows/workflows.module';
 import { UsersModule } from '../users/users.module';
-import { PctBillingService } from '../billing/pct-billing.service';
+import { BillingModule } from '../billing/billing.module';
 import { User, UserSchema } from '../users/schemas/user.schema';
 import { CommonModule } from '../common/common.module';
 import { GithubOAuthService } from './services/github-oauth.service';
@@ -19,6 +19,7 @@ import { GithubOAuthService } from './services/github-oauth.service';
     imports: [
         ConfigModule,
         UsersModule,
+        BillingModule,
         CommonModule,
         ScrapingModule,
         forwardRef(() => WorkflowsModule),
@@ -33,7 +34,6 @@ import { GithubOAuthService } from './services/github-oauth.service';
         RAGWorkflowGeneratorService,
         AIScreenshotOrchestratorService,
         GithubOAuthService,
-        PctBillingService,
     ],
     exports: [AIWorkflowOrchestratorService, RAGWorkflowGeneratorService, AIScreenshotOrchestratorService, GithubOAuthService],
 })

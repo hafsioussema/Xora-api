@@ -3,13 +3,13 @@ Hedera Mirror Node client.
 Fetches on-chain metrics: transaction count, HBAR supply,
 network info from the public Hedera Mirror Node REST API.
 """
-import logging
+import structlog
 from datetime import datetime, timezone
 import httpx
 
 from app.config import settings
 
-logger = logging.getLogger(__name__)
+logger = structlog.get_logger(__name__)
 
 
 class HederaClient:
@@ -17,13 +17,19 @@ class HederaClient:
 
     def __init__(self, base_url: str | None = None):
         self.base_url = (base_url or settings.hedera_mirror_node_url).rstrip("/")
-        self.client = httpx.AsyncClient(timeout=15.0)
+        # HIGH-02: Setup connection pool with tuned limits for Mirror Node requests
+        limits = httpx.Limits(
+            max_keepalive_connections=50, 
+            max_connections=100, 
+            keepalive_expiry=30.0
+        )
+        self.client = httpx.AsyncClient(timeout=15.0, limits=limits)
 
     async def fetch_network_supply(self) -> dict | None:
         """Fetch current HBAR supply stats."""
         try:
             url = f"{self.base_url}/api/v1/network/supply"
-            logger.info("🔗 Fetching Hedera network supply from %s", url)
+            logger.info(" Fetching Hedera network supply from %s", url)
             resp = await self.client.get(url)
             resp.raise_for_status()
             data = resp.json()
@@ -44,7 +50,7 @@ class HederaClient:
                 },
             }
         except Exception as exc:
-            logger.error("  ❌ Network supply fetch failed: %s", exc)
+            logger.error("   Network supply fetch failed: %s", exc)
             return None
 
     async def fetch_transaction_count(self, window_seconds: int = 3600) -> dict | None:
@@ -62,7 +68,7 @@ class HederaClient:
                 "limit": 1,
                 "order": "desc",
             }
-            logger.info("🔗 Fetching Hedera transaction count (last %ds)", window_seconds)
+            logger.info(" Fetching Hedera transaction count (last %ds)", window_seconds)
             resp = await self.client.get(url, params=params)
             resp.raise_for_status()
             data = resp.json()
@@ -82,7 +88,7 @@ class HederaClient:
                 "source": "mirror_node",
             }
         except Exception as exc:
-            logger.error("  ❌ Transaction count fetch failed: %s", exc)
+            logger.error("   Transaction count fetch failed: %s", exc)
             return None
 
     async def fetch_all_metrics(self) -> list[dict]:
@@ -97,7 +103,7 @@ class HederaClient:
         if tx:
             metrics.append(tx)
 
-        logger.info("  ✅ Collected %d on-chain metrics", len(metrics))
+        logger.info("   Collected %d on-chain metrics", len(metrics))
         return metrics
 
     async def close(self):

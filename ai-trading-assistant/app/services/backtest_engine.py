@@ -196,6 +196,9 @@ def simulate_trades_event_driven(
     slippage_bps: float = 0.0,
     fee_bps: float = 10.0,
     intrabar_sequence: str = "auto",
+    latency_ms: int = 0,
+    position_sizing: str = "full",
+    position_fraction: float = 0.1,
 ) -> list[dict]:
     """
     Event-driven trade simulation with intrabar OHLC tick evaluation.
@@ -234,6 +237,31 @@ def simulate_trades_event_driven(
 
     trades: list[dict] = []
     position: Position | None = None
+
+    running_wins = 0
+    running_losses = 0
+
+    def _apply_allocation(raw_pnl: float) -> float:
+        nonlocal running_wins, running_losses
+        allocation = 1.0
+        if position_sizing == "fixed_fraction":
+            allocation = max(0.01, min(1.0, position_fraction))
+        elif position_sizing == "kelly":
+            total_trades = running_wins + running_losses
+            if total_trades >= 5 and running_losses > 0:
+                win_rate = running_wins / total_trades
+                reward_risk = take_profit_pct / stop_loss_pct if stop_loss_pct > 0 else 1.0
+                kelly_pct = win_rate - ((1.0 - win_rate) / reward_risk)
+                allocation = max(0.01, min(1.0, kelly_pct / 2.0))
+            else:
+                allocation = max(0.01, min(1.0, position_fraction))
+                
+        if raw_pnl > 0:
+            running_wins += 1
+        elif raw_pnl < 0:
+            running_losses += 1
+            
+        return raw_pnl * allocation
 
     # ── Build signal map: bar_idx → prediction ───────────────
     # Each prediction maps to the candle at-or-before its timestamp.
@@ -312,6 +340,7 @@ def simulate_trades_event_driven(
                         pnl_pct = ((actual_exit - position.entry_price) / position.entry_price) * 100
                     else:
                         pnl_pct = ((position.entry_price - actual_exit) / position.entry_price) * 100
+                    pnl_pct = _apply_allocation(pnl_pct)
 
                     trades.append({
                         "entry_time": position.entry_time,
@@ -350,6 +379,7 @@ def simulate_trades_event_driven(
                                 pnl_pct = ((actual_exit - position.entry_price) / position.entry_price) * 100
                             else:
                                 pnl_pct = ((position.entry_price - actual_exit) / position.entry_price) * 100
+                            pnl_pct = _apply_allocation(pnl_pct)
 
                             trades.append({
                                 "entry_time": position.entry_time,
@@ -385,6 +415,16 @@ def simulate_trades_event_driven(
                 continue
 
             direction: Literal["long", "short"] = "long" if signal == "bullish" else "short"
+
+            # Latency simulation (F-04)
+            if latency_ms > 0:
+                import random
+                high_price = float(bar.get("high", open_price) or open_price)
+                low_price = float(bar.get("low", open_price) or open_price)
+                volatility = high_price - low_price
+                drift = volatility * (latency_ms / 1000.0) * random.uniform(0.0, 0.05)
+                open_price = open_price + drift if direction == "long" else open_price - drift
+
             entry_side = OrderSide.BUY if direction == "long" else OrderSide.SELL
             actual_entry = _fill_price(open_price, entry_side, slippage_rate, fee_rate)
 
@@ -447,6 +487,7 @@ def simulate_trades_event_driven(
                         pnl_pct = ((actual_exit - position.entry_price) / position.entry_price) * 100
                     else:
                         pnl_pct = ((position.entry_price - actual_exit) / position.entry_price) * 100
+                    pnl_pct = _apply_allocation(pnl_pct)
 
                     trades.append({
                         "entry_time": position.entry_time,
@@ -476,6 +517,7 @@ def simulate_trades_event_driven(
                 pnl = ((actual_exit - position.entry_price) / position.entry_price) * 100
             else:
                 pnl = ((position.entry_price - actual_exit) / position.entry_price) * 100
+            pnl = _apply_allocation(pnl)
 
             trades.append({
                 "entry_time": position.entry_time,

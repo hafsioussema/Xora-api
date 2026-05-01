@@ -16,6 +16,7 @@ class UserPreferences(BaseModel):
     preferred_language: str = "en"
     use_strict_mode: bool = False
     reasoning_depth: str = "balanced"  # concise | balanced | deep
+    explanation_level: str = "pro"  # beginner | pro
 
 
 class ChatSessionModel(BaseModel):

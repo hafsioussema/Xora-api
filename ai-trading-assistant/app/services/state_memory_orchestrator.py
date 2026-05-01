@@ -1,4 +1,4 @@
-import logging
+import structlog
 import json
 import re
 from typing import Any, Dict, List, Tuple
@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 from app.models.user_memory import SessionSummary, UserPreferences
 from app.services.intent_classifier import UserIntent
 
-logger = logging.getLogger(__name__)
+logger = structlog.get_logger(__name__)
 
 
 class StateMemoryOrchestrator:

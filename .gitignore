@@ -34,6 +34,13 @@ ai-trading-assistant/scripts/benchmark_chat_authenticated.py
 uploads/
 venv_disabled/ 
 venv/
+ai-trading-assistant/include/
+*.exe
+__pycache__/
+*.pyc
+# ML models
+ai-trading-assistant/models/
+*.joblib
 package-lock.json
 ai-trading-assistant/debug_output.txt
 ai-trading-assistant/test_binance_direct.py
@@ -43,3 +50,4 @@ ai-trading-assistant/tests/
 !OVH_DOMAIN_PURCHASE_GUIDE.md
 !OVH_VPS1_COMPLETE_DEPLOYMENT_GUIDE.md
 START_LOCAL.sh
+.treasury-account.json

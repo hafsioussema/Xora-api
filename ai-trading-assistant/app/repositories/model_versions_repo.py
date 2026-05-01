@@ -1,6 +1,7 @@
 """
 Model versions repository — tracks trained model metadata.
 """
+from datetime import datetime
 from pymongo import DESCENDING
 from app.repositories.base import BaseRepository
 
@@ -58,3 +59,26 @@ class ModelVersionsRepository(BaseRepository):
 
     async def get_version_by_id(self, version_id: str) -> dict | None:
         return await self.find_one({"version_id": version_id})
+
+    async def pin_version(self, *, version_id: str, model_type: str, symbol: str, timeframe: str) -> bool:
+        await self.collection.update_many(
+            {
+                "model_type": model_type,
+                "symbol": symbol,
+                "timeframe": timeframe,
+            },
+            {"$set": {"is_pinned": False, "pinned_at": None}},
+        )
+        result = await self.collection.update_one(
+            {"version_id": version_id},
+            {"$set": {"is_active": True, "is_pinned": True, "pinned_at": datetime.utcnow()}},
+        )
+        return result.modified_count > 0
+
+    async def rollback_to_version(self, *, version_id: str, model_type: str, symbol: str, timeframe: str) -> bool:
+        await self.deactivate_previous(model_type=model_type, symbol=symbol, timeframe=timeframe)
+        result = await self.collection.update_one(
+            {"version_id": version_id, "model_type": model_type, "symbol": symbol, "timeframe": timeframe},
+            {"$set": {"is_active": True, "rolled_back_at": datetime.utcnow()}},
+        )
+        return result.modified_count > 0

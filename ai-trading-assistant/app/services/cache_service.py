@@ -25,14 +25,14 @@ Usage:
 
 import hashlib
 import json
-import logging
+import structlog
 from typing import Any, Callable, Optional
 import redis.asyncio as redis
 from redis.asyncio.client import PubSub
 
 from app.config import settings
 
-logger = logging.getLogger(__name__)
+logger = structlog.get_logger(__name__)
 
 
 class RedisCacheService:

@@ -54,7 +54,7 @@ export class DatasetListing {
     tags: string[];
 
     @Prop({ required: true, default: 0, min: 0 })
-    price: number; // 0 = free, > 0 = PCT coin cost
+    price: number; // 0 = free, > 0 = PCTT coin cost
 
     @Prop({
         type: [DatasetClassPreview],

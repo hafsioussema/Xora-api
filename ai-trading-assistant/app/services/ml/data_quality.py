@@ -8,13 +8,13 @@ Performs checks on feature data to ensure:
 - Proper distribution of labels
 - Feature consistency
 """
-import logging
+import structlog
 from typing import Optional
 from datetime import datetime
 
 import numpy as np
 
-logger = logging.getLogger(__name__)
+logger = structlog.get_logger(__name__)
 
 
 class DataQualityReport:
@@ -149,7 +149,7 @@ class DataQualityValidator:
             "all_nan_features": all_nan_features,
         }
 
-        logger.info("✅ Data quality validation: %s", self.report.summary_dict())
+        logger.info(" Data quality validation: %s", self.report.summary_dict())
         return self.report
 
     def validate_labels(
@@ -202,7 +202,7 @@ class DataQualityValidator:
 
         self.report.statistics["class_distribution"] = class_counts
 
-        logger.info("📊 Label validation: %s", self.report.summary_dict())
+        logger.info(" Label validation: %s", self.report.summary_dict())
         return self.report
 
     def validate_train_test_split(
@@ -300,5 +300,5 @@ class DataQualityValidator:
             "test_classes": {int(cls): y_test.count(cls) for cls in y_test_unique},
         }
 
-        logger.info("🔍 Train/test validation: %s", self.report.summary_dict())
+        logger.info(" Train/test validation: %s", self.report.summary_dict())
         return self.report

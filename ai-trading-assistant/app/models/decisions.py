@@ -12,7 +12,7 @@ RiskGateStatus = Literal["pass", "adjusted", "blocked"]
 DecisionOutcome = Literal["pending", "profit", "loss", "neutral"]
 DecisionUserAction = Literal["accepted", "rejected", "modified", "expired"]
 ConfidenceComparator = Literal["gte", "lte"]
-AlertDeliveryChannel = Literal["in_app", "email", "webhook"]
+AlertDeliveryChannel = Literal["in_app", "email", "webhook", "discord", "telegram"]
 
 
 def utc_now() -> datetime:
@@ -157,6 +157,8 @@ class ConfidenceAlertPreferences(BaseModel):
     delivery_channels: list[AlertDeliveryChannel] = Field(default_factory=lambda: ["in_app"])
     email: str | None = None
     webhook_url: str | None = None
+    discord_webhook_url: str | None = None
+    telegram_chat_id: str | None = None
 
 
 class ConfidenceAlertItem(BaseModel):

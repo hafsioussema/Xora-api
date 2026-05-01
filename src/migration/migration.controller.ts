@@ -165,7 +165,7 @@ export class MigrationController {
     });
   }
 
-  // ── POST /migration/migrate — Full migration pipeline (JWT required, PCT deduction) ──
+  // ── POST /migration/migrate — Full migration pipeline (JWT required, PCTT deduction) ──
   @Post('migrate')
   @UseGuards(JwtAuthGuard)
   async migrateContract(@Body() dto: MigrateContractDto, @Req() req: any) {
@@ -193,11 +193,11 @@ export class MigrationController {
 
     // ── Step 2: Check user balance ──
     if (userId) {
-      const balance = await this.usersService.getPctBalanceById(userId);
+      const balance = await this.usersService.getPcttBalanceById(userId);
       if (balance < pctCost) {
         throw new HttpException(
           {
-            message: `Solde insuffisant : ${balance} PCT disponibles, ${pctCost} PCT requis`,
+            message: `Solde insuffisant : ${balance} PCTT disponibles, ${pctCost} PCTT requis`,
             error: 'INSUFFICIENT_BALANCE',
             required: pctCost,
             available: balance,
@@ -207,8 +207,22 @@ export class MigrationController {
       }
     }
 
+    if (userId && pctCost > 0) {
+      const deductResult = await this.usersService.deductPcttBalanceById(userId, pctCost);
+      if (!deductResult.success) {
+        throw new HttpException(
+          {
+            message: deductResult.error || 'PCTT payment failed',
+            error: 'PAYMENT_FAILED',
+            required: pctCost,
+            available: deductResult.newBalance,
+          },
+          HttpStatus.PAYMENT_REQUIRED,
+        );
+      }
+    }
+
     try {
-      // ── Step 3: Execute migration ──
       const result = await this.migrationService.migrateContract({
         sourceCode: dto.sourceCode,
         sourceChain: dto.sourceChain,
@@ -219,26 +233,22 @@ export class MigrationController {
         customInstructions: dto.customInstructions,
       });
 
-      // ── Step 4: Deduct PCT coins after successful migration ──
-      let newBalance: number | undefined;
+      const newBalance = userId ? await this.usersService.getPcttBalanceById(userId) : undefined;
       if (userId && pctCost > 0) {
-        const deductResult = await this.usersService.deductPctBalanceById(userId, pctCost);
-        if (deductResult.success) {
-          newBalance = deductResult.newBalance;
-          this.logger.log(`💰 Deducted ${pctCost} PCT from user ${userId} — new balance: ${newBalance}`);
-        } else {
-          this.logger.warn(`⚠️ PCT deduction failed for user ${userId}: ${deductResult.error}`);
-        }
+        this.logger.log(`💰 Deducted ${pctCost} PCTT from user ${userId} — new balance: ${newBalance}`);
       }
 
       return {
         ...result,
-        pctCost,
-        pctNewBalance: newBalance,
+        pcttCost: pctCost,
+        pcttNewBalance: newBalance,
         costBreakdown: costEstimation.breakdown,
       };
     } catch (error) {
       this.logger.error(`❌ Migration failed: ${error.message}`);
+      if (userId && pctCost > 0) {
+        await this.usersService.refundPcttBalanceById(userId, pctCost);
+      }
       throw new HttpException(
         { message: `Migration failed: ${error.message}`, error: 'MIGRATION_ERROR' },
         HttpStatus.INTERNAL_SERVER_ERROR,

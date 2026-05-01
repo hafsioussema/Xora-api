@@ -72,3 +72,37 @@ def purged_walk_forward_indices(
         splits.append(IndexSplit(train_idx=train_idx, test_idx=test_idx))
 
     return splits
+
+
+class PurgedTimeSeriesCV:
+    """
+    sklearn-compatible cross-validator using purged walk-forward splits.
+
+    Drop-in replacement for cv=3 inside GridSearchCV to prevent
+    random-shuffle temporal leakage (audit fix F-02).
+
+    Usage:
+        cv = PurgedTimeSeriesCV(n_splits=3, purge_gap=1)
+        GridSearchCV(estimator, param_grid, cv=cv, ...)
+    """
+
+    def __init__(self, n_splits: int = 3, purge_gap: int = 1, min_train_size: int = 20):
+        self.n_splits = max(2, int(n_splits))
+        self.purge_gap = max(0, int(purge_gap))
+        self.min_train_size = max(1, int(min_train_size))
+
+    def split(self, X, y=None, groups=None):
+        """Yield (train_indices, test_indices) for each fold."""
+        n_samples = len(X) if hasattr(X, "__len__") else X.shape[0]
+        splits = purged_walk_forward_indices(
+            n_samples=n_samples,
+            n_splits=self.n_splits,
+            purge_gap=self.purge_gap,
+            min_train_size=self.min_train_size,
+        )
+        for s in splits:
+            yield s.train_idx, s.test_idx
+
+    def get_n_splits(self, X=None, y=None, groups=None) -> int:
+        return self.n_splits
+

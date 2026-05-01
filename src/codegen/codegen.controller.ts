@@ -1,8 +1,10 @@
-import { Controller, Post, Get, Body, Param, Logger, UseGuards } from '@nestjs/common';
+import { Controller, Post, Get, Body, Param, Logger, UseGuards, Req, HttpException, HttpStatus } from '@nestjs/common';
+import { createHash } from 'crypto';
 import { CodeGenerationRequest, CodeGenerationResponse } from './interfaces/blueprint.interface';
 import { AICodeGenerationOrchestratorService } from './services/ai-codegen-orchestrator.service';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { ApiBearerAuth } from '@nestjs/swagger';
+import { BillingEstimate, PctBillingService } from '../billing/pct-billing.service';
 
 @Controller('codegen')
 @UseGuards(JwtAuthGuard)
@@ -12,7 +14,54 @@ export class CodegenController {
 
   constructor(
     private codegenOrchestrator: AICodeGenerationOrchestratorService,
+    private readonly pctBillingService: PctBillingService,
   ) { }
+
+  private async requirePcttBudget(userId: string, signal: string): Promise<BillingEstimate> {
+    const estimate = this.pctBillingService.estimate('contract-generation', signal || '');
+    const affordability = await this.pctBillingService.ensureCanAfford(userId, estimate.minimumPct);
+
+    if (!affordability.canAfford) {
+      throw new HttpException(
+        {
+          statusCode: HttpStatus.PAYMENT_REQUIRED,
+          message: 'Insufficient PCTT balance',
+          detail: `At least ${estimate.minimumPct} PCTT required. Current balance: ${affordability.balance} PCTT.`,
+          billing: {
+            feature: estimate.feature,
+            complexity: estimate.complexity,
+            estimatedPct: estimate.estimatedPct,
+            minPct: estimate.minimumPct,
+            maxPct: estimate.maximumPct,
+          },
+        },
+        HttpStatus.PAYMENT_REQUIRED,
+      );
+    }
+
+    return estimate;
+  }
+
+  private resolveIdempotencyKey(req: any, userId: string, payload: any): string {
+    const key = req?.headers?.['x-idempotency-key'];
+    if (key && typeof key === 'string') return key;
+    const hash = createHash('sha256').update(userId + JSON.stringify(payload || {})).digest('hex');
+    return `auto-${hash}`;
+  }
+
+  private async settlePcttCharge(userId: string, estimate: BillingEstimate, idempotencyKey: string): Promise<void> {
+    const settlement = await this.pctBillingService.settleCharge(userId, estimate, idempotencyKey);
+    if (!settlement) {
+      throw new HttpException(
+        {
+          statusCode: HttpStatus.CONFLICT,
+          message: 'Contract generated but PCTT payment settlement failed',
+          code: 'PARTIAL_SUCCESS_PAYMENT_FAILED',
+        },
+        HttpStatus.CONFLICT,
+      );
+    }
+  }
 
   /**
    * POST /api/codegen/generate
@@ -27,11 +76,23 @@ export class CodegenController {
   @Post('generate')
   async generateSmartContract(
     @Body() request: CodeGenerationRequest,
+    @Req() req?: any,
   ): Promise<CodeGenerationResponse> {
     this.logger.log(`🚀 Received code generation request`);
 
     try {
+      const userId = req?.user?.sub || req?.user?.userId;
+      if (!userId) {
+        throw new HttpException('User not authenticated', HttpStatus.UNAUTHORIZED);
+      }
+
+      const estimate = await this.requirePcttBudget(userId, request.prompt || '');
       const response = await this.codegenOrchestrator.generateSmartContract(request);
+
+      if (response.success) {
+        const idempotencyKey = this.resolveIdempotencyKey(req, userId, request);
+        await this.settlePcttCharge(userId, estimate, idempotencyKey);
+      }
 
       if (response.success) {
         this.logger.log(`✅ Generated successfully in ${response.totalIterations} iterations`);
@@ -59,6 +120,7 @@ export class CodegenController {
   @Post('generate-from-blueprint')
   async generateFromBlueprint(
     @Body() request: any,
+    @Req() req?: any,
   ): Promise<CodeGenerationResponse> {
     this.logger.log(`🔨 Generating from blueprint`);
 
@@ -72,7 +134,20 @@ export class CodegenController {
       maxIterations: request.maxIterations || 2,
     };
 
-    return this.codegenOrchestrator.generateSmartContract(codeGenRequest);
+    const userId = req?.user?.sub || req?.user?.userId;
+    if (!userId) {
+      throw new HttpException('User not authenticated', HttpStatus.UNAUTHORIZED);
+    }
+
+    const estimate = await this.requirePcttBudget(userId, codeGenRequest.prompt || '');
+    const response = await this.codegenOrchestrator.generateSmartContract(codeGenRequest);
+
+    if (response.success) {
+      const idempotencyKey = this.resolveIdempotencyKey(req, userId, request);
+      await this.settlePcttCharge(userId, estimate, idempotencyKey);
+    }
+
+    return response;
   }
 
   /**
@@ -86,7 +161,7 @@ export class CodegenController {
     const demoRequest: CodeGenerationRequest = {
       prompt: `Create a simple ERC20 token contract called "PromptToken" with the following requirements:
         - Initial supply of 1,000,000 tokens with 18 decimals
-        - Symbol: PCT
+        - Symbol: PCTT
         - Standard transfer and approval functions
         - Owner-based mint and burn functions
         - Proper events for all state changes`,

@@ -1,7 +1,4 @@
-"""
-RAG ingestion service.
-Moves selected MongoDB documents into ChromaDB with embeddings.
-"""
+"""RAG ingestion service for Pinecone-backed vector storage."""
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
@@ -16,6 +13,10 @@ from app.services.embedding import EmbeddingService
 from app.services.vector_store import VectorStoreService
 
 logger = structlog.get_logger(__name__)
+
+# Circuit breaker: once Pinecone monthly write quota is exhausted, skip all
+# further upserts until the service restarts (avoids log spam every cycle).
+_pinecone_writes_exhausted = False
 
 
 class RAGIngestionService:
@@ -54,8 +55,35 @@ class RAGIngestionService:
     def _build_expiry_iso(self) -> str:
         return (datetime.now(timezone.utc) + timedelta(days=self.retention_days)).isoformat()
 
+    async def _add_documents(self, collection_name: str, docs: list[dict[str, Any]]) -> int:
+        global _pinecone_writes_exhausted
+        if not docs:
+            return 0
+        if _pinecone_writes_exhausted:
+            logger.warning(
+                "rag_ingestion_skipped_quota_exhausted",
+                collection=collection_name,
+                doc_count=len(docs),
+            )
+            return 0
+        try:
+            await self.vector_store.add_documents(collection_name, docs)
+        except Exception as exc:
+            err_str = str(exc)
+            if "429" in err_str and "write unit limit" in err_str.lower():
+                _pinecone_writes_exhausted = True
+                logger.error(
+                    "pinecone_write_quota_exhausted",
+                    collection=collection_name,
+                    message="Monthly Pinecone write limit reached. "
+                            "RAG ingestion disabled until restart or plan upgrade.",
+                )
+                return 0
+            raise
+        return len(docs)
+
     async def ingest_predictions(self, limit: int = 1000) -> int:
-        """Fetch predictions from MongoDB, embed, store in ChromaDB."""
+        """Fetch predictions from MongoDB, embed, and store in vector DB."""
         cursor = self.db.predictions.find().sort("timestamp", -1).limit(limit)
         predictions = await cursor.to_list(length=limit)
 
@@ -89,9 +117,9 @@ class RAGIngestionService:
                     }
                 )
 
-        await self.vector_store.add_documents("predictions", docs)
-        logger.info("rag_ingestion", collection="predictions", ingested=len(docs), limit=limit)
-        return len(docs)
+        count = await self._add_documents("predictions", docs)
+        logger.info("rag_ingestion", collection="predictions", ingested=count, limit=limit)
+        return count
 
     async def ingest_explanations(self, limit: int = 1000) -> int:
         cursor = self.db.explanations.find().sort("timestamp", -1).limit(limit)
@@ -125,9 +153,9 @@ class RAGIngestionService:
                     }
                 )
 
-        await self.vector_store.add_documents("explanations", docs)
-        logger.info("rag_ingestion", collection="explanations", ingested=len(docs), limit=limit)
-        return len(docs)
+        count = await self._add_documents("explanations", docs)
+        logger.info("rag_ingestion", collection="explanations", ingested=count, limit=limit)
+        return count
 
     async def ingest_alerts(self, limit: int = 1000) -> int:
         cursor = self.db.alerts.find().sort("created_at", -1).limit(limit)
@@ -163,13 +191,13 @@ class RAGIngestionService:
                     }
                 )
 
-        await self.vector_store.add_documents("alerts", docs)
-        logger.info("rag_ingestion", collection="alerts", ingested=len(docs), limit=limit)
-        return len(docs)
+        count = await self._add_documents("alerts", docs)
+        logger.info("rag_ingestion", collection="alerts", ingested=count, limit=limit)
+        return count
 
 
     async def ingest_historical_patterns(self, limit: int = 1000) -> int:
-        """Ingest risk signals as historical patterns into ChromaDB."""
+        """Ingest risk signals as historical patterns into vector DB."""
         cursor = self.db.risk_signals.find().sort("timestamp", -1).limit(limit)
         records = await cursor.to_list(length=limit)
 
@@ -205,16 +233,69 @@ class RAGIngestionService:
                     }
                 )
 
-        await self.vector_store.add_documents("historical_patterns", docs)
-        logger.info("rag_ingestion", collection="historical_patterns", ingested=len(docs), limit=limit)
-        return len(docs)
+        count = await self._add_documents("historical_patterns", docs)
+        logger.info("rag_ingestion", collection="historical_patterns", ingested=count, limit=limit)
+        return count
+
+    async def ingest_market_data(self, limit: int = 1000) -> int:
+        """Ingest recent OHLCV bars into vector store for market-context retrieval."""
+        cursor = self.db.market_data.find().sort("timestamp", -1).limit(limit)
+        candles = await cursor.to_list(length=limit)
+
+        docs = []
+        expires_at = self._build_expiry_iso()
+        for candle in candles:
+            symbol = candle.get("symbol", "UNKNOWN")
+            timeframe = candle.get("timeframe", "1h")
+            o = float(candle.get("open", 0) or 0)
+            h = float(candle.get("high", 0) or 0)
+            l = float(candle.get("low", 0) or 0)
+            c = float(candle.get("close", 0) or 0)
+            v = float(candle.get("volume", 0) or 0)
+            if c <= 0:
+                continue
+            range_pct = ((h - l) / c * 100.0) if h > 0 and l > 0 else 0.0
+            text = (
+                f"Market bar {symbol} {timeframe}: "
+                f"open={o:.8f} high={h:.8f} low={l:.8f} close={c:.8f} volume={v:.4f} "
+                f"intrabar_range_pct={range_pct:.3f}"
+            )
+            chunks = self._chunk_text(text, size=self.chunk_size, overlap=self.chunk_overlap)
+            for idx, chunk in enumerate(chunks):
+                embedding = await self.embedding_service.embed_text(chunk)
+                docs.append(
+                    {
+                        "id": f"{candle.get('_id')}_c{idx}",
+                        "document": chunk,
+                        "embedding": embedding,
+                        "metadata": {
+                            "symbol": symbol,
+                            "timeframe": timeframe,
+                            "source": "market_data",
+                            "type": "market_bar",
+                            "timestamp": self._to_iso(candle.get("timestamp", "")),
+                            "open": o,
+                            "high": h,
+                            "low": l,
+                            "close": c,
+                            "volume": v,
+                            "chunk_index": idx,
+                            "chunk_total": len(chunks),
+                            "expires_at": expires_at,
+                        },
+                    }
+                )
+
+        count = await self._add_documents("market_data", docs)
+        logger.info("rag_ingestion", collection="market_data", ingested=count, limit=limit)
+        return count
 
     async def ingest_all(
         self,
         limit_per_collection: int = 1000,
         reset_collections: bool = False,
     ) -> dict[str, int]:
-        """Ingest all document types into ChromaDB."""
+        """Ingest all document types into vector DB."""
         if reset_collections:
             await self.vector_store.reset_collection("predictions")
             await self.vector_store.reset_collection("explanations")

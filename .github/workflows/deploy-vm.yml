@@ -35,7 +35,7 @@ jobs:
             API_IMAGE="ghcr.io/${{ github.repository_owner }}/xora-api:${TAG}"
             AI_IMAGE="ghcr.io/${{ github.repository_owner }}/xora-ai-trading-assistant:${TAG}"
 
-            cd /opt/xora/xora-api
+            cd /opt/xora/Xora-api
 
             echo "${{ secrets.GHCR_PAT }}" | docker login ghcr.io -u "${{ secrets.GHCR_USERNAME }}" --password-stdin
 

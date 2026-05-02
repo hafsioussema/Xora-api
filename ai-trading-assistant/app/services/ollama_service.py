@@ -17,7 +17,7 @@ Usage:
     )
 """
 
-import logging
+import structlog
 import time
 from typing import Any, Optional
 import httpx
@@ -26,7 +26,7 @@ from app.config import settings
 from app.services.cache_service import cache_service
 from app.services.ollama_handler import OllamaHandler
 
-logger = logging.getLogger(__name__)
+logger = structlog.get_logger(__name__)
 
 
 # Timeout configuration (in seconds)

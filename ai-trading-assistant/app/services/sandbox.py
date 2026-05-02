@@ -1,4 +1,5 @@
-import logging
+import structlog
+import asyncio
 from datetime import datetime, timezone
 from typing import Dict, Any, List
 from motor.motor_asyncio import AsyncIOMotorDatabase
@@ -6,7 +7,7 @@ from bson import ObjectId
 
 from app.repositories.market_data_repo import MarketDataRepository
 
-logger = logging.getLogger(__name__)
+logger = structlog.get_logger(__name__)
 
 INITIAL_BALANCE = 10000.0  # $10k USDT
 
@@ -32,7 +33,7 @@ class SandboxService:
                     "updated_at": datetime.now(timezone.utc)
                 }
                 await self.collection.insert_one(portfolio)
-                logger.info(f"🆕 Created sandbox portfolio for {user_id} with ${INITIAL_BALANCE}")
+                logger.info(f" Created sandbox portfolio for {user_id} with ${INITIAL_BALANCE}")
 
             # Calculate current value
             total_value = portfolio["usdt_balance"]
@@ -196,7 +197,15 @@ class SandboxService:
         else:
             return {"status": "error", "message": "Invalid action. Use 'buy' or 'sell'"}
 
-        await self.collection.update_one({"user_id": user_id}, update)
+        async with await self.db.client.start_session() as session:
+            async with session.start_transaction():
+                await self.collection.update_one({"user_id": user_id}, update, session=session)
+                if signal_id and trade_id:
+                    await self.db["strategy_signals"].update_one(
+                        {"signal_id": signal_id, "user_id": user_id},
+                        {"$set": {"trade_id": trade_id}},
+                        session=session,
+                    )
         
         return {
             "status": "success",

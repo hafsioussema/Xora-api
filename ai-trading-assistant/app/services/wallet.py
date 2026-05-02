@@ -2,7 +2,7 @@
 Wallet & Portfolio State Management Service.
 Fetches real account balances, holdings, and positions from Binance/Hedera.
 """
-import logging
+import structlog
 from typing import Dict, List, Optional, Any
 from datetime import datetime
 import ccxt
@@ -12,7 +12,7 @@ from motor.motor_asyncio import AsyncIOMotorDatabase
 from app.config import settings
 from app.repositories.portfolio_repo import PortfolioRepository
 
-logger = logging.getLogger(__name__)
+logger = structlog.get_logger(__name__)
 
 
 class WalletService:
@@ -62,7 +62,7 @@ class WalletService:
         """
         try:
             if not settings.binance_api_key:
-                logger.warning("⚠️  No Binance API key — returning empty balance")
+                logger.warning("  No Binance API key — returning empty balance")
                 return {
                     'timestamp': datetime.utcnow().isoformat() + 'Z',
                     'total_usd_value': 0,
@@ -74,13 +74,13 @@ class WalletService:
                     'status': 'no_api_key'
                 }
 
-            logger.info("📥 WalletService: fetching account balance from Binance...")
+            logger.info(" WalletService: fetching account balance from Binance...")
             
             # Fetch account balance from Binance
             balance = self.exchange.fetch_balance()
             
             if not balance:
-                logger.warning("⚠️  Empty balance returned from Binance")
+                logger.warning("  Empty balance returned from Binance")
                 return {'status': 'no_balance', 'message': 'Empty balance from exchange'}
 
             # Parse balances
@@ -116,7 +116,7 @@ class WalletService:
                         if used > 0:
                             locked_usd += await self._convert_to_usd(currency, used)
 
-            logger.info("  ✅ Account balance fetched: $%.2f total ($%.2f available, $%.2f locked)",
+            logger.info("   Account balance fetched: $%.2f total ($%.2f available, $%.2f locked)",
                        total_usd, available_usd, locked_usd)
 
             result = {
@@ -137,10 +137,10 @@ class WalletService:
             return result
 
         except BadResponse as exc:
-            logger.error("  ❌ Binance API error: %s", exc)
+            logger.error("   Binance API error: %s", exc)
             return {'status': 'error', 'message': f'Binance API error: {str(exc)}'}
         except Exception as exc:
-            logger.error("  ❌ WalletService failed: %s", exc, exc_info=True)
+            logger.error("   WalletService failed: %s", exc, exc_info=True)
             return {'status': 'error', 'message': str(exc)}
 
     async def _convert_to_usd(self, currency: str, amount: float) -> float:
@@ -155,7 +155,7 @@ class WalletService:
             price = ticker['last']
             return float(amount * price)
         except Exception as exc:
-            logger.warning("  ⚠️  Could not convert %s to USD: %s", currency, exc)
+            logger.warning("    Could not convert %s to USD: %s", currency, exc)
             return 0.0  # Conservative: assume 0 if can't convert
 
     async def get_positions(self) -> Dict[str, Any]:
@@ -182,7 +182,7 @@ class WalletService:
         """
         try:
             if not settings.binance_api_key:
-                logger.warning("⚠️  No Binance API key — returning empty positions")
+                logger.warning("  No Binance API key — returning empty positions")
                 return {
                     'timestamp': datetime.utcnow().isoformat() + 'Z',
                     'open_orders': [],
@@ -190,13 +190,13 @@ class WalletService:
                     'status': 'no_api_key'
                 }
 
-            logger.info("📋 WalletService: fetching open orders from Binance...")
+            logger.info(" WalletService: fetching open orders from Binance...")
             
             # Fetch all open orders
             orders = self.exchange.fetch_open_orders()
             
             if not orders:
-                logger.info("  ℹ️  No open orders")
+                logger.info("    No open orders")
                 return {
                     'timestamp': datetime.utcnow().isoformat() + 'Z',
                     'open_orders': [],
@@ -221,7 +221,7 @@ class WalletService:
                     'timestamp': order.get('timestamp')
                 })
 
-            logger.info("  ✅ Fetched %d open orders", len(formatted_orders))
+            logger.info("   Fetched %d open orders", len(formatted_orders))
 
             result = {
                 'timestamp': datetime.utcnow().isoformat() + 'Z',
@@ -237,7 +237,7 @@ class WalletService:
             return result
 
         except Exception as exc:
-            logger.error("  ❌ WalletService.get_positions failed: %s", exc, exc_info=True)
+            logger.error("   WalletService.get_positions failed: %s", exc, exc_info=True)
             return {'status': 'error', 'message': str(exc)}
 
     async def get_held_positions(self) -> Dict[str, List[Dict]]:
@@ -279,5 +279,5 @@ class WalletService:
             return positions
 
         except Exception as exc:
-            logger.error("  ❌ WalletService.get_held_positions failed: %s", exc, exc_info=True)
+            logger.error("   WalletService.get_held_positions failed: %s", exc, exc_info=True)
             return {}

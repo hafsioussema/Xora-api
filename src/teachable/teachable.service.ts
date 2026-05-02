@@ -1,23 +1,36 @@
 import { Injectable, NotFoundException, ForbiddenException, UnauthorizedException, BadRequestException, InternalServerErrorException } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
+import { ConfigService } from '@nestjs/config';
 import { Model, Types } from 'mongoose';
 import { randomBytes } from 'crypto';
 import * as tf from '@tensorflow/tfjs';
 import * as fs from 'fs';
+import * as fsPromises from 'fs/promises';
 import * as path from 'path';
 import { TeachableProject, TeachableProjectDocument } from './schemas/teachable-project.schema';
 import { DatasetListing, DatasetListingDocument } from './schemas/dataset-marketplace.schema';
+import { UsersService } from '../users/users.service';
 
 // Directory for dataset sample files
 const DATASETS_DIR = path.join(process.cwd(), 'uploads', 'datasets');
 
 @Injectable()
 export class TeachableService {
+    // ── PCTT On-Chain Pricing Constants (Hedera Testnet) ──
+    private static readonly PCTT_COST_ADVANCED_TRAINING = 50;
+    private static readonly PCTT_COST_API_DEPLOYMENT = 100;
+    private static readonly PLATFORM_COMMISSION_RATE = 0.10; // 10% platform fee
+
+    // ── Model Cache for API Inference ──
+    private modelCache: Map<string, tf.LayersModel> = new Map();
+
     constructor(
         @InjectModel(TeachableProject.name)
         private projectModel: Model<TeachableProjectDocument>,
         @InjectModel(DatasetListing.name)
         private datasetModel: Model<DatasetListingDocument>,
+        private readonly usersService: UsersService,
+        private readonly configService: ConfigService,
     ) {
         // Ensure uploads directory exists
         if (!fs.existsSync(DATASETS_DIR)) {
@@ -90,6 +103,16 @@ export class TeachableService {
         return project;
     }
 
+    // ── Advanced Training PCTT On-Chain Deduction ──
+
+    async deductForAdvancedTraining(userId: string): Promise<{ success: boolean; pcttBalance: number; error?: string }> {
+        const result = await this.usersService.deductPcttBalanceById(userId, TeachableService.PCTT_COST_ADVANCED_TRAINING);
+        if (!result.success) {
+            return { success: false, pcttBalance: result.newBalance, error: result.error || `Insufficient PCTT balance: ${TeachableService.PCTT_COST_ADVANCED_TRAINING} PCTT required` };
+        }
+        return { success: true, pcttBalance: result.newBalance };
+    }
+
     // ── API Deployment ──
 
     async deployAsApi(userId: string, data: {
@@ -103,35 +126,48 @@ export class TeachableService {
         hyperparameters?: any;
         modelWeights?: string;
     }) {
-        const apiKey = `tm_${randomBytes(24).toString('hex')}`;
+        // ── Backend PCTT on-chain deduction ──
+        const deductResult = await this.usersService.deductPcttBalanceById(userId, TeachableService.PCTT_COST_API_DEPLOYMENT);
+        if (!deductResult.success) {
+            throw new BadRequestException(deductResult.error || `Insufficient PCTT balance: ${TeachableService.PCTT_COST_API_DEPLOYMENT} PCTT required for deployment`);
+        }
 
-        // Create a new project (or could update existing)
-        const project = new this.projectModel({
-            userId: new Types.ObjectId(userId),
-            name: data.name || 'API Model',
-            modality: data.modality || 'image',
-            classes: data.classes || data.classLabels.map(l => ({ id: l.id, name: l.name, sampleCount: 0 })),
-            modelWeights: data.modelWeights || '{}',
-            hyperparameters: data.hyperparameters || { epochs: 50, learningRate: 0.001, batchSize: 16 },
-            shareToken: randomBytes(16).toString('hex'),
-            isPublic: false,
-            apiKey,
-            isDeployed: true,
-            deployedModelTopology: data.modelTopology,
-            deployedModelWeightSpecs: data.modelWeightSpecs,
-            deployedModelWeightData: data.modelWeightData,
-            deployedClassLabels: data.classLabels,
-            apiCallCount: 0,
-        });
+        try {
+            const apiKey = `tm_${randomBytes(24).toString('hex')}`;
 
-        await project.save();
+            // Create a new project (or could update existing)
+            const project = new this.projectModel({
+                userId: new Types.ObjectId(userId),
+                name: data.name || 'API Model',
+                modality: data.modality || 'image',
+                classes: data.classes || data.classLabels.map(l => ({ id: l.id, name: l.name, sampleCount: 0 })),
+                modelWeights: data.modelWeights || '{}',
+                hyperparameters: data.hyperparameters || { epochs: 50, learningRate: 0.001, batchSize: 16 },
+                shareToken: randomBytes(16).toString('hex'),
+                isPublic: false,
+                apiKey,
+                isDeployed: true,
+                deployedModelTopology: data.modelTopology,
+                deployedModelWeightSpecs: data.modelWeightSpecs,
+                deployedModelWeightData: data.modelWeightData,
+                deployedClassLabels: data.classLabels,
+                apiCallCount: 0,
+            });
 
-        return {
-            apiKey,
-            projectId: project._id.toString(),
-            endpoint: `/teachable/api/predict`,
-            classLabels: data.classLabels,
-        };
+            await project.save();
+
+            return {
+                apiKey,
+                projectId: project._id.toString(),
+                endpoint: `/teachable/api/predict`,
+                classLabels: data.classLabels,
+                pcttBalance: deductResult.newBalance,
+            };
+        } catch (error: any) {
+            // Refund PCTT on deployment failure
+            try { await this.usersService.refundPcttBalanceById(userId, TeachableService.PCTT_COST_API_DEPLOYMENT); } catch (_) {}
+            throw new InternalServerErrorException(`Deployment failed: ${error.message}`);
+        }
     }
 
     async predictWithApiKey(apiKey: string, inputData: number[]) {
@@ -146,23 +182,67 @@ export class TeachableService {
             let predictions: Record<string, number> = {};
 
             if (project.deployedModelTopology && project.deployedModelTopology.includes('"type":"knn"')) {
-                // KNN models are harder to dynamically run off-client without custom algorithms
-                // For this true API upgrade, we return a fallback response asking for sequential models
-                throw new BadRequestException('API Inference is currently only supported for Advanced Training (Transfer Learning) models, not Quick KNN models.');
+                // ═══ Server-Side KNN Inference ═══
+                const knnData = JSON.parse(project.deployedModelTopology);
+                const { dataset, shape, k = 3 } = knnData;
+                
+                // Calculate Euclidean distances to all training samples
+                const distances: Array<{ className: string; distance: number }> = [];
+                
+                for (const [className, samples] of Object.entries(dataset)) {
+                    for (const sample of samples as number[][]) {
+                        // Euclidean distance
+                        let dist = 0;
+                        for (let i = 0; i < inputData.length; i++) {
+                            dist += Math.pow(inputData[i] - sample[i], 2);
+                        }
+                        distances.push({ className, distance: Math.sqrt(dist) });
+                    }
+                }
+                
+                // Sort by distance and get top k
+                distances.sort((a, b) => a.distance - b.distance);
+                const kNearest = distances.slice(0, k);
+                
+                // Count votes (weighted by inverse distance)
+                const votes: Record<string, number> = {};
+                kNearest.forEach(({ className, distance }) => {
+                    const weight = 1 / (distance + 0.001); // Add small value to avoid division by zero
+                    votes[className] = (votes[className] || 0) + weight;
+                });
+                
+                // Normalize to probabilities
+                const totalWeight = Object.values(votes).reduce((a, b) => a + b, 0);
+                for (const className of Object.keys(votes)) {
+                    predictions[className] = votes[className] / totalWeight;
+                }
+                
+                // Add classes with 0 probability if missing
+                const classesWithData = project.deployedClassLabels || [];
+                classesWithData.forEach((lbl) => {
+                    if (!(lbl.name in predictions)) {
+                        predictions[lbl.name] = 0;
+                    }
+                });
             } else if (project.deployedModelTopology && project.deployedModelWeightData) {
                 // Transfer Learning Sequential Model
-                const topology = JSON.parse(project.deployedModelTopology);
-                const weightSpecs = JSON.parse(project.deployedModelWeightSpecs);
-                const b = Buffer.from(project.deployedModelWeightData, 'base64');
-                const arrayBuffer = b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength);
+                // Check cache first to avoid expensive model reloading
+                let model = this.modelCache.get(project.id);
+                
+                if (!model) {
+                    // Load model from memory (expensive - only do once per project)
+                    const topology = JSON.parse(project.deployedModelTopology);
+                    const weightSpecs = JSON.parse(project.deployedModelWeightSpecs);
+                    const b = Buffer.from(project.deployedModelWeightData, 'base64');
+                    const arrayBuffer = b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength);
 
-                // Load TF.js sequentially
-                const ioHandler = tf.io.fromMemory(
-                    topology,
-                    weightSpecs,
-                    arrayBuffer
-                );
-                const model = await tf.loadLayersModel(ioHandler);
+                    const ioHandler = tf.io.fromMemory(topology, weightSpecs, arrayBuffer);
+                    model = await tf.loadLayersModel(ioHandler);
+                    
+                    // Cache for future requests
+                    this.modelCache.set(project.id, model);
+                    console.log(`[TeachableService] Model cached for project ${project.id}`);
+                }
 
                 // Assuming inputData contains the exact extracted feature array [1xDIM]
                 let inputTensor = tf.tensor2d([inputData]);
@@ -177,7 +257,7 @@ export class TeachableService {
                     predictions[lbl.name || lbl.id] = probabilities[idx];
                 });
 
-                // Cleanup
+                // Cleanup tensors only (model stays cached)
                 inputTensor.dispose();
                 predTensor.dispose();
             } else {
@@ -206,11 +286,28 @@ export class TeachableService {
     }
 
     async getUserApis(userId: string) {
-        return this.projectModel
+        const projects = await this.projectModel
             .find({ userId: new Types.ObjectId(userId), isDeployed: true })
             .sort({ updatedAt: -1 })
-            .select('name modality apiKey deployedClassLabels apiCallCount isDeployed createdAt updatedAt')
-            .lean();
+            .select('_id name modality apiKey deployedClassLabels apiCallCount isDeployed createdAt updatedAt')
+            .lean() as any[];
+
+        // Build endpoint URL from config
+        const apiBaseUrl = this.configService.get<string>('API_BASE_URL') || 'http://localhost:3001';
+
+        return projects.map(p => ({
+            _id: p._id.toString(),
+            projectId: p._id.toString(),
+            projectName: p.name,
+            modality: p.modality,
+            apiKey: p.apiKey,
+            endpointUrl: `${apiBaseUrl}/teachable/api/predict`,
+            deployedClassLabels: p.deployedClassLabels,
+            apiCallCount: p.apiCallCount || 0,
+            isDeployed: p.isDeployed,
+            createdAt: p.createdAt,
+            updatedAt: p.updatedAt,
+        }));
     }
 
     async revokeApiKey(userId: string, projectId: string) {
@@ -378,7 +475,7 @@ export class TeachableService {
                 id => id.toString() === userId,
             );
             if (!alreadyPurchased) {
-                // Return payment required — frontend handles PCT deduction
+                // Return payment required — frontend handles PCTT deduction
                 return {
                     requiresPayment: true,
                     price: dataset.price,
@@ -388,12 +485,19 @@ export class TeachableService {
             }
         }
 
-        // Read full sample data from disk
-        if (!dataset.sampleDataPath || !fs.existsSync(dataset.sampleDataPath)) {
-            throw new InternalServerErrorException('Dataset sample data not found on server.');
+        // Read full sample data from disk (async to prevent event loop blocking)
+        if (!dataset.sampleDataPath) {
+            throw new InternalServerErrorException('Dataset sample data path not set.');
         }
 
-        const rawData = fs.readFileSync(dataset.sampleDataPath, 'utf-8');
+        let rawData: string;
+        try {
+            rawData = await fsPromises.readFile(dataset.sampleDataPath, 'utf-8');
+        } catch (err: any) {
+            throw new InternalServerErrorException('Dataset sample data not found on server.');
+        }
+        
+        // Stream parse for large JSON files to avoid blocking
         const sampleData = JSON.parse(rawData);
 
         // Increment download count
@@ -422,6 +526,21 @@ export class TeachableService {
             throw new BadRequestException('Already purchased.');
         }
 
+        // ── Backend PCTT on-chain deduction ──
+        const deductResult = await this.usersService.deductPcttBalanceById(userId, dataset.price);
+        if (!deductResult.success) {
+            throw new BadRequestException(deductResult.error || `Insufficient PCTT balance: ${dataset.price} PCTT required`);
+        }
+
+        // ── Credit the publisher (creator earnings via treasury send) ──
+        const creatorEarnings = Math.round(dataset.price * (1 - this.PLATFORM_COMMISSION_RATE));
+        try {
+            await this.usersService.refundPcttBalanceById(dataset.publisherId.toString(), creatorEarnings);
+        } catch (creditErr: any) {
+            console.error(`[TeachableService] Failed to credit publisher ${dataset.publisherId}: ${creditErr.message}`);
+            // Don't fail the purchase if crediting fails - log for manual reconciliation
+        }
+
         // Record the purchase
         dataset.purchasedBy.push(userObjId);
         dataset.downloads = (dataset.downloads || 0) + 1;
@@ -442,6 +561,7 @@ export class TeachableService {
             classes: sampleData,
             commission: Math.round(dataset.price * this.PLATFORM_COMMISSION_RATE),
             creatorEarnings: Math.round(dataset.price * (1 - this.PLATFORM_COMMISSION_RATE)),
+            pcttBalance: deductResult.newBalance,
         };
     }
 

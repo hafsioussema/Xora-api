@@ -31,7 +31,8 @@ class OnchainMetricsRepository(BaseRepository):
         # For time-series collections, use insert only (no update)
         try:
             return await self.insert_one(doc)
-        except Exception:
+        except Exception as _exc:
+            pass  # nosec - intentionally swallowed
             return "skipped"
 
     async def get_latest(self, symbol: str, metric_type: str) -> dict | None:

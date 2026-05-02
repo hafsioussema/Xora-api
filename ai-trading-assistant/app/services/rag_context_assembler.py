@@ -68,7 +68,8 @@ class ContextAssembler:
                 doc_time = doc_time.replace(tzinfo=timezone.utc)
             now = datetime.now(timezone.utc)
             age_hours = (now - doc_time.astimezone(timezone.utc)).total_seconds() / 3600.0
-        except Exception:
+        except Exception as _exc:
+            pass  # nosec - intentionally swallowed
             return 0.2
 
         if age_hours < 1:

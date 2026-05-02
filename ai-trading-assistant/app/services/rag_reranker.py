@@ -1,13 +1,13 @@
 from __future__ import annotations
 
 import asyncio
-import logging
+import structlog
 from importlib import import_module
 from typing import Any
 
 from app.config import settings
 
-logger = logging.getLogger(__name__)
+logger = structlog.get_logger(__name__)
 
 
 class RAGRerankerService:

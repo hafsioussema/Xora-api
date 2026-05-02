@@ -69,8 +69,8 @@ export class User extends Document {
   @Prop({ default: 100 })
   credits: number;
 
-  @Prop({ default: 0 })
-  pctBalance: number;
+
+
   @Prop({ default: 0 })
   webMakerTrialUsed: number;
   @Prop({ type: Object, default: null })
@@ -93,6 +93,64 @@ export class User extends Document {
 
   @Prop({ type: Object, default: {} })
   n8nCredentials: Record<string, string>; // Map of service name -> n8n credential ID (e.g. { telegram: '1' })
+
+  // ── Trader Profile (BF-02) ────────────────────────────────
+  // Progressive profiling: all fields optional with safe defaults.
+  // Existing users are unaffected — Mongoose returns defaults for missing fields.
+
+  @Prop({ type: String, enum: ['beginner', 'intermediate', 'expert'], default: 'beginner' })
+  traderLevel?: string;
+
+  @Prop({ type: [String], default: [] })
+  preferredMarkets?: string[];
+
+  @Prop({ type: String, enum: ['conservative', 'medium', 'aggressive'], default: 'medium' })
+  riskTolerance?: string;
+
+  @Prop({ default: false })
+  onboardingComplete?: boolean;
+
+  @Prop({ default: 0 })
+  sessionCount?: number;
+
+  @Prop({ default: 0 })
+  sandboxTradeCount?: number;
+
+  @Prop({ type: String, enum: ['USD', 'EUR', 'GBP', 'JPY', 'CAD', 'CHF'], default: 'USD' })
+  currency?: string;
+
+  @Prop({ type: String, default: 'UTC' })
+  timezone?: string;
+
+  @Prop({ type: String, default: 'en-US' })
+  locale?: string;
+
+  @Prop({ type: [String], default: ['in_app'] })
+  notificationChannels?: string[];
+
+  @Prop({
+    type: Object,
+    default: {
+      in_app: { enabled: true, granularity: 'important' },
+      email: { enabled: false, digestFrequency: 'daily' },
+      sms: { enabled: false },
+      push: { enabled: false, granularity: 'important' },
+      telegram: { enabled: false, handle: '' },
+      webhook: { enabled: false, url: '', secret: '' },
+    },
+  })
+  notificationSettings?: Record<string, any>;
+
+  @Prop({ type: Object, default: null })
+  walletAnalysis?: {
+    analyzedAt: Date;
+    txCount: number;
+    defiProtocols: string[];
+    tokenDiversity: number;
+    totalVolumeUsd: number;
+    walletAgeMonths: number;
+    source: string;
+  } | null;
 
   // Timestamps automatiques (createdAt, updatedAt)
 }

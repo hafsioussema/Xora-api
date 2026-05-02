@@ -1,17 +1,26 @@
 """
 Risk Management Router
 """
+import structlog
+from typing import Any
+
 from fastapi import APIRouter, Depends, Query, HTTPException
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
-from app.dependencies import get_database
+from app.dependencies import get_database, get_authenticated_user_id
 from app.services.risk_management import RiskManagementService
 from app.models.risk_signals import RiskEvaluateRequest
 
-router = APIRouter(prefix="/api/v1/risk", tags=["Risk Management"])
+logger = structlog.get_logger(__name__)
+
+router = APIRouter(
+    prefix="/risk",
+    tags=["Risk Management"],
+    dependencies=[Depends(get_authenticated_user_id)],
+)
 
 
-def _service(db: AsyncIOMotorDatabase = Depends(get_database)) -> RiskManagementService:
+def _service(db: Any = Depends(get_database)) -> RiskManagementService:
     if db is None:
         raise HTTPException(status_code=503, detail="MongoDB is not connected")
     return RiskManagementService(db)

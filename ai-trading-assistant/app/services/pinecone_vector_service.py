@@ -217,5 +217,6 @@ class PineconeVectorService:
         try:
             stats = await self.describe_index_stats()
             return stats is not None
-        except Exception:
+        except Exception as _exc:
+            logger.debug("Silenced exception", exc_info=True)
             return False

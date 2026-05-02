@@ -2,27 +2,31 @@
 WebSocket/Streaming Router - Exposes real-time data streams to clients.
 Phase 3: WebSocket endpoints for live prices, balance notifications, and alerts.
 """
-import logging
+import structlog
 import asyncio
 import json
+from collections import defaultdict
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect, Depends
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
-from app.dependencies import get_database
+from app.config import settings
+from app.dependencies import get_database, get_authenticated_user_id, _validate_token_http
 from app.services.websocket_manager import get_ws_manager
 from app.services.portfolio_change_detector import PortfolioChangeDetector
+from app.services.decision_event_bus import get_decision_event_bus
 from app.services.realtime_orchestrator import get_realtime_orchestrator
 
-logger = logging.getLogger(__name__)
+logger = structlog.get_logger(__name__)
 
 router = APIRouter(
-    prefix="/api/v1/stream",
+    prefix="/stream",
     tags=["streaming", "websocket"],
 )
 
 # Track active WebSocket connections
 active_price_streams: set = set()
 active_balance_streams: set = set()
+active_decision_streams_by_user: dict[str, set[WebSocket]] = defaultdict(set)
 
 
 # ─────────────────────────────────────────────────────────────
@@ -60,7 +64,7 @@ async def websocket_price_stream(websocket: WebSocket, symbol: str, db: AsyncIOM
     await websocket.accept()
     active_price_streams.add(websocket)
     
-    logger.info(f"💻 WebSocket client connected: {symbol}")
+    logger.info(f" WebSocket client connected: {symbol}")
     
     try:
         # Get WebSocket manager and start streaming
@@ -75,7 +79,7 @@ async def websocket_price_stream(websocket: WebSocket, symbol: str, db: AsyncIOM
                 }
                 await websocket.send_json(message)
             except Exception as e:
-                logger.error(f"❌ Failed to send price update: {e}")
+                logger.error(f" Failed to send price update: {e}")
         
         # Start streaming with callback
         await ws_manager.start_streaming(symbol, callback=send_price_update)
@@ -89,7 +93,7 @@ async def websocket_price_stream(websocket: WebSocket, symbol: str, db: AsyncIOM
                 message = json.loads(data)
                 
                 if message.get('action') == 'stop':
-                    logger.info(f"🛑 Client requested stop for {symbol}")
+                    logger.info(f" Client requested stop for {symbol}")
                     break
                 elif message.get('action') == 'ping':
                     await websocket.send_json({'type': 'pong'})
@@ -103,10 +107,10 @@ async def websocket_price_stream(websocket: WebSocket, symbol: str, db: AsyncIOM
                     break
 
     except WebSocketDisconnect:
-        logger.info(f"🔌 WebSocket client disconnected: {symbol}")
+        logger.info(f" WebSocket client disconnected: {symbol}")
     
     except Exception as exc:
-        logger.error(f"❌ WebSocket error for {symbol}: {exc}", exc_info=True)
+        logger.error(f" WebSocket error for {symbol}: {exc}", exc_info=True)
     
     finally:
         if websocket in active_price_streams:
@@ -118,8 +122,8 @@ async def websocket_price_stream(websocket: WebSocket, symbol: str, db: AsyncIOM
         
         try:
             await websocket.close()
-        except Exception:
-            pass
+        except Exception as _exc:
+            logger.debug("Silenced exception", exc_info=True)
 
 
 # ─────────────────────────────────────────────────────────────
@@ -156,7 +160,7 @@ async def websocket_balance_stream(websocket: WebSocket, db: AsyncIOMotorDatabas
     await websocket.accept()
     active_balance_streams.add(websocket)
     
-    logger.info("💻 Balance stream client connected")
+    logger.info(" Balance stream client connected")
     
     try:
         if db is not None:
@@ -174,10 +178,10 @@ async def websocket_balance_stream(websocket: WebSocket, db: AsyncIOMotorDatabas
                     for client in active_balance_streams:
                         try:
                             await client.send_json(message)
-                        except Exception:
-                            pass
+                        except Exception as _exc:
+                            logger.debug("Silenced exception", exc_info=True)
                 except Exception as e:
-                    logger.error(f"❌ Failed to send balance notification: {e}")
+                    logger.error(f" Failed to send balance notification: {e}")
             
             detector.register_listener(send_balance_notification)
             
@@ -210,10 +214,10 @@ async def websocket_balance_stream(websocket: WebSocket, db: AsyncIOMotorDatabas
             return
 
     except WebSocketDisconnect:
-        logger.info("🔌 Balance stream client disconnected")
+        logger.info(" Balance stream client disconnected")
     
     except Exception as exc:
-        logger.error(f"❌ Balance stream error: {exc}", exc_info=True)
+        logger.error(f" Balance stream error: {exc}", exc_info=True)
     
     finally:
         if websocket in active_balance_streams:
@@ -221,13 +225,85 @@ async def websocket_balance_stream(websocket: WebSocket, db: AsyncIOMotorDatabas
         
         try:
             await websocket.close()
-        except Exception:
-            pass
+        except Exception as _exc:
+            logger.debug("Silenced exception", exc_info=True)
 
 
 # ─────────────────────────────────────────────────────────────
 #  Status Endpoints
 # ─────────────────────────────────────────────────────────────
+
+@router.websocket("/ws/decisions")
+async def websocket_decision_stream(websocket: WebSocket):
+    """WebSocket endpoint for user-scoped real-time decision events."""
+    await websocket.accept()
+
+    try:
+        raw_auth = await asyncio.wait_for(websocket.receive_text(), timeout=5.0)
+        auth_msg = json.loads(raw_auth)
+        if auth_msg.get("type") != "auth":
+            raise ValueError("Expected auth message type")
+        token = auth_msg.get("token", "").strip()
+    except Exception:
+        try:
+            await websocket.send_json({"type": "error", "message": "Authentication required within 5s"})
+            await websocket.close(code=1008)
+        except Exception:
+            pass  # Client already disconnected
+        return
+
+    if settings.auth_enabled:
+        try:
+            user_id = await _validate_token_http(token)
+        except Exception:
+            await websocket.send_json({"type": "error", "message": "Unauthorized"})
+            await websocket.close(code=1008)
+            return
+    else:
+        user_id = (websocket.headers.get("x-user-id") or websocket.query_params.get("user_id") or "demo-user").strip()
+
+    if user_id not in active_decision_streams_by_user:
+        active_decision_streams_by_user[user_id] = set()
+    active_decision_streams_by_user[user_id].add(websocket)
+
+    bus = get_decision_event_bus()
+
+    async def send_event(event: dict):
+        try:
+            await websocket.send_json({"type": "decision_event", **event})
+        except Exception:
+            logger.debug("decision_event_send_failed", exc_info=True)
+
+    await bus.subscribe(user_id, send_event)
+    logger.info(f" Decision stream client connected: user={user_id}")
+
+    try:
+        while True:
+            try:
+                raw = await asyncio.wait_for(websocket.receive_text(), timeout=45.0)
+                message = json.loads(raw)
+                action = message.get("action")
+                if action == "ping":
+                    await websocket.send_json({"type": "pong", "timestamp": asyncio.get_event_loop().time()})
+                elif action == "stop":
+                    break
+            except asyncio.TimeoutError:
+                await websocket.send_json({"type": "heartbeat"})
+    except WebSocketDisconnect:
+        logger.info(f" Decision stream client disconnected: user={user_id}")
+    except Exception as exc:
+        logger.error(f" Decision stream error: {exc}", exc_info=True)
+    finally:
+        await bus.unsubscribe(user_id, send_event)
+        clients = active_decision_streams_by_user.get(user_id)
+        if clients and websocket in clients:
+            clients.remove(websocket)
+        if clients is not None and len(clients) == 0:
+            active_decision_streams_by_user.pop(user_id, None)
+        try:
+            await websocket.close()
+        except Exception as _exc:
+            logger.debug("Silenced exception", exc_info=True)
 
 @router.get("/status")
 async def get_streaming_status(db: AsyncIOMotorDatabase = Depends(get_database)):
@@ -246,12 +322,16 @@ async def get_streaming_status(db: AsyncIOMotorDatabase = Depends(get_database))
         }
     
     except Exception as exc:
-        logger.error(f"❌ Failed to get status: {exc}")
+        logger.error(f" Failed to get status: {exc}")
         return {'status': 'error', 'message': str(exc)}
 
 
-@router.post("/price/{symbol}/start")
-async def start_price_monitoring(symbol: str, db: AsyncIOMotorDatabase = Depends(get_database)):
+@router.post("/price/{symbol:path}/start")
+async def start_price_monitoring(
+    symbol: str,
+    db: AsyncIOMotorDatabase = Depends(get_database),
+    _auth_user_id: str = Depends(get_authenticated_user_id),
+):
     """Manually start price monitoring for a symbol."""
     try:
         ws_manager = await get_ws_manager()
@@ -272,12 +352,16 @@ async def start_price_monitoring(symbol: str, db: AsyncIOMotorDatabase = Depends
             }
     
     except Exception as exc:
-        logger.error(f"❌ Failed to start monitoring: {exc}")
+        logger.error(f" Failed to start monitoring: {exc}")
         return {'status': 'error', 'message': str(exc)}
 
 
-@router.post("/price/{symbol}/stop")
-async def stop_price_monitoring(symbol: str, db: AsyncIOMotorDatabase = Depends(get_database)):
+@router.post("/price/{symbol:path}/stop")
+async def stop_price_monitoring(
+    symbol: str,
+    db: AsyncIOMotorDatabase = Depends(get_database),
+    _auth_user_id: str = Depends(get_authenticated_user_id),
+):
     """Manually stop price monitoring for a symbol."""
     try:
         ws_manager = await get_ws_manager()
@@ -297,7 +381,7 @@ async def stop_price_monitoring(symbol: str, db: AsyncIOMotorDatabase = Depends(
             }
     
     except Exception as exc:
-        logger.error(f"❌ Failed to stop monitoring: {exc}")
+        logger.error(f" Failed to stop monitoring: {exc}")
         return {'status': 'error', 'message': str(exc)}
 
 
@@ -316,11 +400,11 @@ async def get_latest_prices(db: AsyncIOMotorDatabase = Depends(get_database)):
         }
     
     except Exception as exc:
-        logger.error(f"❌ Failed to get prices: {exc}")
+        logger.error(f" Failed to get prices: {exc}")
         return {'status': 'error', 'message': str(exc)}
 
 
-@router.get("/price/{symbol}")
+@router.get("/price/{symbol:path}")
 async def get_latest_price(symbol: str, db: AsyncIOMotorDatabase = Depends(get_database)):
     """Get latest price for a specific symbol."""
     try:
@@ -340,5 +424,5 @@ async def get_latest_price(symbol: str, db: AsyncIOMotorDatabase = Depends(get_d
             }
     
     except Exception as exc:
-        logger.error(f"❌ Failed to get price: {exc}")
+        logger.error(f" Failed to get price: {exc}")
         return {'status': 'error', 'message': str(exc)}

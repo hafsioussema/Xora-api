@@ -152,13 +152,13 @@ export class DeploymentController {
   }
 
   /**
-   * GET /api/deployment/pct-balance/:accountId
-   * Get PCT token balance for an account (PUBLIC)
+   * GET /api/deployment/pctt-balance/:accountId
+   * Get PCTT token balance for an account from Hedera testnet mirror node (PUBLIC)
    */
-  @Get('pct-balance/:accountId')
-  async getPctBalance(@Param('accountId') accountId: string): Promise<any> {
-    const balance = await this.deploymentService.getPctBalance(accountId);
-    return { accountId, pctBalance: balance };
+  @Get('pctt-balance/:accountId')
+  async getPcttBalance(@Param('accountId') accountId: string): Promise<any> {
+    const balance = await this.deploymentService.getPcttBalance(accountId);
+    return { accountId, pcttBalance: balance };
   }
 
   /**
@@ -184,7 +184,7 @@ export class DeploymentController {
 
   /**
    * POST /api/deployment/deduct-coins
-   * Deduct PCT tokens after contract generation (PUBLIC - accountId is proof of ownership)
+   * Deduct PCTT tokens after contract generation (PUBLIC - accountId is proof of ownership)
    */
   @Post('deduct-coins')
   async deductCoins(
@@ -195,19 +195,19 @@ export class DeploymentController {
       reason?: string;
     },
   ): Promise<any> {
-    this.logger.log(`💸 Deduct request: ${request.amount} PCT from ${request.accountId} (${request.reason || 'contract-generation'})`);
+    this.logger.log(`💸 Deduct request: ${request.amount} PCTT from ${request.accountId} (${request.reason || 'contract-generation'})`);
     const result = await this.deploymentService.deductPctTokens(request.accountId, request.amount);
     return {
       ...result,
       accountId: request.accountId,
       amountDeducted: result.success ? request.amount : 0,
-      pctBalance: result.newBalance,
+      pcttBalance: result.newBalance,
     };
   }
 
   /**
    * GET /api/deployment/account-balance/:accountId/:network
-   * Get account HBAR & PCT balance (PROTECTED)
+  * Get account HBAR & PCTT balance (PROTECTED)
    */
   @Get('account-balance/:accountId/:network')
   @UseGuards(JwtAuthGuard)

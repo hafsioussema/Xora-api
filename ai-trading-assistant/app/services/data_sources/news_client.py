@@ -4,13 +4,13 @@ Fetches recent crypto news with community sentiment votes.
 Free tier: requires API key (sign up at cryptopanic.com/developers/api/).
 Falls back gracefully if no API key is provided.
 """
-import logging
+import structlog
 from datetime import datetime, timezone
 import httpx
 
 from app.config import settings
 
-logger = logging.getLogger(__name__)
+logger = structlog.get_logger(__name__)
 
 CRYPTOPANIC_URL = "https://cryptopanic.com/api/free/v1/posts/"
 
@@ -31,11 +31,11 @@ class NewsClient:
         which we use to approximate a sentiment score.
         """
         if not self.api_key:
-            logger.info("📰 CryptoPanic API key not set — skipping news sentiment.")
+            logger.info(" CryptoPanic API key not set — skipping news sentiment.")
             return None
 
         try:
-            logger.info("📰 Fetching news sentiment for %s", symbol)
+            logger.info(" Fetching news sentiment for %s", symbol)
             params = {
                 "auth_token": self.api_key,
                 "currencies": symbol,
@@ -48,7 +48,7 @@ class NewsClient:
 
             results = data.get("results", [])
             if not results:
-                logger.info("  ℹ️  No news articles found for %s", symbol)
+                logger.info("    No news articles found for %s", symbol)
                 return {
                     "timestamp": datetime.now(timezone.utc),
                     "symbol": symbol,
@@ -90,7 +90,7 @@ class NewsClient:
                 "keywords": keywords[:10],
             }
         except Exception as exc:
-            logger.error("  ❌ News sentiment fetch failed: %s", exc)
+            logger.error("   News sentiment fetch failed: %s", exc)
             return None
 
     @staticmethod

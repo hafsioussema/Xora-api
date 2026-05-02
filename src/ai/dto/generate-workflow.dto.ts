@@ -11,7 +11,7 @@ import {
 } from 'class-validator';
 
 export enum AiBillingMode {
-    PCT = 'pct',
+    PCTT = 'pctt',
     BYOK = 'byok',
 }
 
@@ -59,18 +59,18 @@ export class GenerateWorkflowDto {
     billingMode?: AiBillingMode;
 
     /** BYOK provider (required when billingMode=byok) */
-    @ValidateIf((o) => (o.billingMode || AiBillingMode.PCT) === AiBillingMode.BYOK)
+    @ValidateIf((o) => (o.billingMode || AiBillingMode.PCTT) === AiBillingMode.BYOK)
     @IsEnum(AiProvider)
     provider?: AiProvider;
 
     /** BYOK model id (required when billingMode=byok) */
-    @ValidateIf((o) => (o.billingMode || AiBillingMode.PCT) === AiBillingMode.BYOK)
+    @ValidateIf((o) => (o.billingMode || AiBillingMode.PCTT) === AiBillingMode.BYOK)
     @IsString()
     @IsNotEmpty()
     model?: string;
 
     /** BYOK API key (required when billingMode=byok) */
-    @ValidateIf((o) => (o.billingMode || AiBillingMode.PCT) === AiBillingMode.BYOK && o.provider !== AiProvider.GITHUB)
+    @ValidateIf((o) => (o.billingMode || AiBillingMode.PCTT) === AiBillingMode.BYOK && o.provider !== AiProvider.GITHUB)
     @IsString()
     @IsNotEmpty()
     apiKey?: string;

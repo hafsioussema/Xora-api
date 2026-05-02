@@ -14,7 +14,7 @@ from app.dependencies import (
 from app.models.strategies import StrategyCreate, StrategyUpdate
 from app.services.strategy_engine import StrategyService
 
-router = APIRouter(prefix="/api/v1/strategies", tags=["Strategies"])
+router = APIRouter(prefix="/strategies", tags=["Strategies"])
 
 
 def _service(db: AsyncIOMotorDatabase = Depends(get_database)) -> StrategyService:

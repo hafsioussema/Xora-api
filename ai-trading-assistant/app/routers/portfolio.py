@@ -2,7 +2,7 @@
 Portfolio & Wallet API Endpoints (Phase 2).
 Exposes real portfolio state, balance, positions, and P&L tracking.
 """
-import logging
+import structlog
 from fastapi import APIRouter, Depends, Query
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
@@ -10,10 +10,10 @@ from app.dependencies import get_database
 from app.services.orchestrators_portfolio import PortfolioOrchestrator
 from app.services.portfolio_analytics import PortfolioAnalyticsService
 
-logger = logging.getLogger(__name__)
+logger = structlog.get_logger(__name__)
 
 router = APIRouter(
-    prefix="/api/v1/portfolio",
+    prefix="/portfolio",
     tags=["portfolio"],
 )
 
@@ -32,7 +32,7 @@ async def get_portfolio_correlation(
     Get Pearson correlation matrix for a list of assets.
     """
     try:
-        if not db:
+        if db is None:
             return {'status': 'error', 'message': 'Database connection failed'}
             
         symbol_list = [s.strip() for s in symbols.split(",") if s.strip()]
@@ -51,7 +51,7 @@ async def get_portfolio_correlation(
             **result
         }
     except Exception as exc:
-        logger.error(f"❌ Failed to calculate correlation: {exc}")
+        logger.error(f" Failed to calculate correlation: {exc}")
         return {
             'status': 'error',
             'message': str(exc)
@@ -76,7 +76,7 @@ async def get_portfolio_summary(db: AsyncIOMotorDatabase = Depends(get_database)
     }
     """
     try:
-        if not db:
+        if db is None:
             return {
                 'status': 'error',
                 'message': 'Database connection failed'
@@ -87,7 +87,7 @@ async def get_portfolio_summary(db: AsyncIOMotorDatabase = Depends(get_database)
         return summary
     
     except Exception as exc:
-        logger.error(f"❌ Failed to get portfolio summary: {exc}")
+        logger.error(f" Failed to get portfolio summary: {exc}")
         return {
             'status': 'error',
             'message': str(exc)
@@ -98,7 +98,7 @@ async def get_portfolio_summary(db: AsyncIOMotorDatabase = Depends(get_database)
 async def get_portfolio_value(db: AsyncIOMotorDatabase = Depends(get_database)):
     """Get current portfolio value in USD."""
     try:
-        if not db:
+        if db is None:
             return {'status': 'error', 'message': 'Database connection failed', 'value': 0}
         
         portfolio = PortfolioOrchestrator(db)
@@ -111,7 +111,7 @@ async def get_portfolio_value(db: AsyncIOMotorDatabase = Depends(get_database)):
         }
     
     except Exception as exc:
-        logger.error(f"❌ Failed to get portfolio value: {exc}")
+        logger.error(f" Failed to get portfolio value: {exc}")
         return {
             'status': 'error',
             'message': str(exc),
@@ -140,7 +140,7 @@ async def get_account_balance(db: AsyncIOMotorDatabase = Depends(get_database)):
     }
     """
     try:
-        if not db:
+        if db is None:
             return {
                 'status': 'error',
                 'message': 'Database connection failed'
@@ -151,7 +151,7 @@ async def get_account_balance(db: AsyncIOMotorDatabase = Depends(get_database)):
         return balance
     
     except Exception as exc:
-        logger.error(f"❌ Failed to get balance: {exc}")
+        logger.error(f" Failed to get balance: {exc}")
         return {
             'status': 'error',
             'message': str(exc)
@@ -178,7 +178,7 @@ async def get_held_positions(db: AsyncIOMotorDatabase = Depends(get_database)):
     }
     """
     try:
-        if not db:
+        if db is None:
             return {'status': 'error', 'message': 'Database connection failed'}
         
         portfolio = PortfolioOrchestrator(db)
@@ -191,7 +191,7 @@ async def get_held_positions(db: AsyncIOMotorDatabase = Depends(get_database)):
         }
     
     except Exception as exc:
-        logger.error(f"❌ Failed to get positions: {exc}")
+        logger.error(f" Failed to get positions: {exc}")
         return {
             'status': 'error',
             'message': str(exc)
@@ -215,7 +215,7 @@ async def get_position_allocation(
     }
     """
     try:
-        if not db:
+        if db is None:
             return {'status': 'error', 'message': 'Database connection failed'}
         
         portfolio = PortfolioOrchestrator(db)
@@ -234,7 +234,7 @@ async def get_position_allocation(
         }
     
     except Exception as exc:
-        logger.error(f"❌ Failed to get position allocation: {exc}")
+        logger.error(f" Failed to get position allocation: {exc}")
         return {
             'status': 'error',
             'message': str(exc)
@@ -261,7 +261,7 @@ async def get_closed_pnl(db: AsyncIOMotorDatabase = Depends(get_database)):
     }
     """
     try:
-        if not db:
+        if db is None:
             return {'status': 'error', 'message': 'Database connection failed'}
         
         portfolio = PortfolioOrchestrator(db)
@@ -273,7 +273,7 @@ async def get_closed_pnl(db: AsyncIOMotorDatabase = Depends(get_database)):
         }
     
     except Exception as exc:
-        logger.error(f"❌ Failed to get P&L: {exc}")
+        logger.error(f" Failed to get P&L: {exc}")
         return {
             'status': 'error',
             'message': str(exc)
@@ -298,7 +298,7 @@ async def record_position_entry(
     }
     """
     try:
-        if not db:
+        if db is None:
             return {'status': 'error', 'message': 'Database connection failed'}
         
         portfolio = PortfolioOrchestrator(db)
@@ -314,7 +314,7 @@ async def record_position_entry(
         }
     
     except Exception as exc:
-        logger.error(f"❌ Failed to record entry: {exc}")
+        logger.error(f" Failed to record entry: {exc}")
         return {
             'status': 'error',
             'message': str(exc)
@@ -337,7 +337,7 @@ async def record_position_exit(
     }
     """
     try:
-        if not db:
+        if db is None:
             return {'status': 'error', 'message': 'Database connection failed'}
         
         portfolio = PortfolioOrchestrator(db)
@@ -349,7 +349,7 @@ async def record_position_exit(
         }
     
     except Exception as exc:
-        logger.error(f"❌ Failed to record exit: {exc}")
+        logger.error(f" Failed to record exit: {exc}")
         return {
             'status': 'error',
             'message': str(exc)
@@ -386,7 +386,7 @@ async def get_trading_history(
     ]
     """
     try:
-        if not db:
+        if db is None:
             return {'status': 'error', 'message': 'Database connection failed'}
         
         portfolio = PortfolioOrchestrator(db)
@@ -400,7 +400,7 @@ async def get_trading_history(
         }
     
     except Exception as exc:
-        logger.error(f"❌ Failed to get history: {exc}")
+        logger.error(f" Failed to get history: {exc}")
         return {
             'status': 'error',
             'message': str(exc)

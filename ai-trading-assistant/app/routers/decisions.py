@@ -2,7 +2,7 @@
 Decision Engine Router
 Builds and returns trade recommendations from prediction + risk + portfolio context.
 """
-import logging
+import structlog
 import re
 import time
 from collections import defaultdict, deque
@@ -19,8 +19,9 @@ from app.models.decisions import (
     DecisionRecommendRequest,
 )
 from app.services.decision_engine import DecisionEngineService
+from app.core.error_envelope import build_error_detail
 
-logger = logging.getLogger(__name__)
+logger = structlog.get_logger(__name__)
 
 ALLOWED_TIMEFRAMES = {"15m", "1h", "4h", "1d", "1w"}
 SYMBOL_PATTERN = re.compile(r"^[A-Z0-9]{2,12}/[A-Z0-9]{2,12}$")
@@ -29,7 +30,7 @@ _recommend_rate_windows: dict[str, deque[float]] = defaultdict(deque)
 _recommend_rate_lock = asyncio.Lock()
 
 router = APIRouter(
-    prefix="/api/v1/decisions",
+    prefix="/decisions",
     tags=["Decision Engine"],
     dependencies=[Depends(get_authenticated_user_id)],
 )
@@ -37,7 +38,10 @@ router = APIRouter(
 
 def _service(db: AsyncIOMotorDatabase = Depends(get_database)) -> DecisionEngineService:
     if db is None:
-        raise HTTPException(status_code=503, detail="MongoDB is not connected")
+        raise HTTPException(
+            status_code=503,
+            detail=build_error_detail("DECISION_DB_UNAVAILABLE", "MongoDB is not connected"),
+        )
     return DecisionEngineService(db)
 
 

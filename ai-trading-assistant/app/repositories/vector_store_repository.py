@@ -1,6 +1,4 @@
-"""
-Repository wrapper for ChromaDB vector collections.
-"""
+"""Repository wrapper for vector collections."""
 from __future__ import annotations
 
 from datetime import datetime, timezone
@@ -64,27 +62,11 @@ class VectorStoreRepository:
         output: dict[str, list[dict[str, Any]]] = {}
 
         for name in collections:
-            collection = await self.vector_store.create_collection(name)
-            result = collection.get(
+            output[name] = await self.vector_store.search_by_metadata(
+                collection_name=name,
                 where={"symbol": symbol},
                 limit=k,
-                include=["documents", "metadatas"],
             )
-
-            docs = result.get("documents", []) or []
-            metas = result.get("metadatas", []) or []
-            ids = result.get("ids", []) or []
-
-            merged: list[dict[str, Any]] = []
-            for idx, doc_text in enumerate(docs):
-                merged.append(
-                    {
-                        "id": ids[idx] if idx < len(ids) else None,
-                        "document": doc_text,
-                        "metadata": metas[idx] if idx < len(metas) else {},
-                    }
-                )
-            output[name] = merged
 
         logger.info("vector_store_operation", operation="search_by_symbol", symbol=symbol, k=k)
         return output

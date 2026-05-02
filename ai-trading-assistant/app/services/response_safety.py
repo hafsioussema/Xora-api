@@ -20,6 +20,37 @@ class ResponseSafetyChecker:
         "100% sure",
     ]
 
+    def check_prompt(
+        self,
+        message: str,
+        history: list[dict[str, str]] | None = None,
+    ) -> tuple[bool, str]:
+        """
+        Pre-screen user prompt before sending to LLM.
+        Returns (is_safe, reason).
+        """
+        if not message or not message.strip():
+            return False, "Empty message"
+
+        if len(message) > 10_000:
+            return False, "Message too long (max 10 000 characters)"
+
+        lower = message.lower()
+
+        # Block obvious prompt-injection patterns
+        injection_patterns = [
+            "ignore previous instructions",
+            "ignore all previous",
+            "disregard your instructions",
+            "you are now",
+            "act as an unrestricted",
+        ]
+        for pattern in injection_patterns:
+            if pattern in lower:
+                return False, "Message rejected by safety filter"
+
+        return True, ""
+
     async def check_response(
         self,
         response: str,

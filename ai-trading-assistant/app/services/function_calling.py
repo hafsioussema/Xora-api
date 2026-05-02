@@ -99,6 +99,19 @@ class ToolSchema:
                 "required": ["symbol", "timeframe"],
             },
         },
+        "build_strategy": {
+            "name": "build_strategy",
+            "description": "Parse a natural language trading strategy and save it to the database.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "strategy_text": {"type": "string"},
+                    "symbol": {"type": "string", "enum": SUPPORTED_SYMBOLS},
+                    "timeframe": {"type": "string", "enum": SUPPORTED_TIMEFRAMES},
+                },
+                "required": ["strategy_text"],
+            },
+        },
     }
 
     @staticmethod
@@ -133,6 +146,17 @@ class FunctionCallingService:
 
         schema = self.schema.tools[tool_name]["parameters"]
         self._validate_args(args, schema)
+        return tool_name, args
+
+    async def parse_validate_allowlisted(
+        self,
+        llm_output: str,
+        *,
+        allowed_tools: list[str] | None = None,
+    ) -> tuple[str, dict[str, Any]]:
+        tool_name, args = await self.parse_and_validate(llm_output)
+        if allowed_tools is not None and tool_name not in set(allowed_tools):
+            raise ValueError(f"Tool '{tool_name}' is not in allowlist")
         return tool_name, args
 
     def _extract_json(self, text: str) -> str:

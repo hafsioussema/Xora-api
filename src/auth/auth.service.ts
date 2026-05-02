@@ -1,7 +1,9 @@
 import { Injectable } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
+import { randomBytes } from 'crypto';
+import { SiweMessage } from 'siwe';
 import { UsersService } from '../users/users.service';
-import { CreateUserDto, LoginDto } from '../users/dto/user.dto';
+import { CreateUserDto, LoginDto, Web3VerifyDto } from '../users/dto/user.dto';
 import { UserDocument } from '../users/schemas/user.schema';
 
 /**
@@ -28,13 +30,15 @@ export class AuthService {
     }
 
     // Créer l'utilisateur
-    const user = await this.usersService.create({
+    const createdUser = await this.usersService.create({
       email: createUserDto.email,
       password: createUserDto.password,
       firstName: createUserDto.firstName,
       lastName: createUserDto.lastName,
       bio: createUserDto.bio || '',
     });
+
+    const user = await this.usersService.incrementSessionCount(createdUser._id.toString()) || createdUser;
 
     // Générer les tokens
     const { access_token, refresh_token } = await this.generateTokens(user);
@@ -65,18 +69,68 @@ export class AuthService {
       throw new Error('Invalid email or password');
     }
 
-    // Mettre à jour la date du dernier login
-    await this.usersService.updateLastLogin(user._id.toString());
+    // Incrémenter la session de connexion de manière atomique
+    const sessionUser = await this.usersService.incrementSessionCount(user._id.toString()) || user;
 
     // Générer les tokens
-    const { access_token, refresh_token } = await this.generateTokens(user);
+    const { access_token, refresh_token } = await this.generateTokens(sessionUser);
 
     // Sauvegarder le refresh token
-    await this.usersService.updateRefreshToken(user._id.toString(), refresh_token);
+    await this.usersService.updateRefreshToken(sessionUser._id.toString(), refresh_token);
 
     return {
       access_token,
       refresh_token,
+      user: await this.formatUserResponse(sessionUser),
+    };
+  }
+
+  /**
+   * Générer un nonce wallet après provisioning minimal de l’utilisateur.
+   */
+  async getWalletNonce(walletAddress: string) {
+    const normalizedWallet = walletAddress.toLowerCase();
+    const { user } = await this.usersService.findOrCreateByWallet(normalizedWallet);
+    const nonce = randomBytes(16).toString('hex');
+    const expiresAt = new Date(Date.now() + 10 * 60 * 1000);
+
+    await this.usersService.updateNonce(normalizedWallet, nonce, expiresAt);
+
+    return {
+      nonce,
+      walletAddress: user.walletAddress || normalizedWallet,
+    };
+  }
+
+  /**
+   * Vérifier la signature SIWE et finaliser le lien wallet.
+   */
+  async verifyWallet(verifyDto: Web3VerifyDto) {
+    const siweMessage = new SiweMessage(verifyDto.message);
+    const verification = await siweMessage.verify({
+      signature: verifyDto.signature,
+      domain: siweMessage.domain,
+      nonce: siweMessage.nonce,
+    });
+
+    if (!verification.success) {
+      throw new Error('Invalid wallet signature');
+    }
+
+    const walletAddress = siweMessage.address.toLowerCase();
+    const nonce = siweMessage.nonce;
+    if (!nonce) {
+      throw new Error('Wallet nonce missing');
+    }
+
+    await this.usersService.validateAndInvalidateNonce(walletAddress, nonce);
+    const { user: walletUser } = await this.usersService.findOrCreateByWallet(walletAddress);
+    const user = await this.usersService.incrementSessionCount(walletUser._id.toString()) || walletUser;
+    void this.usersService.scheduleWalletAnalysis(walletAddress);
+
+    return {
+      success: true,
+      message: 'Wallet connected successfully',
       user: await this.formatUserResponse(user),
     };
   }
@@ -94,7 +148,13 @@ export class AuthService {
 
     // ✅ SECURITY: Verify refresh token signature before accepting it
     try {
-      const decoded = this.jwtService.verify(refreshToken);
+      const decoded = this.jwtService.verify(refreshToken, {
+        secret: process.env.JWT_REFRESH_SECRET || 'your-refresh-secret-key-change-in-prod'
+      });
+
+      if (decoded.type !== 'refresh') {
+        throw new Error('Invalid token type');
+      }
 
       // Ensure token belongs to the requesting user
       if (decoded.sub !== userId) {
@@ -131,10 +191,13 @@ export class AuthService {
       expiresIn: (process.env.JWT_EXPIRATION || '15m') as any,
     });
 
-    const refresh_token = this.jwtService.sign(payload, {
-      expiresIn: (process.env.JWT_REFRESH_EXPIRATION || '7d') as any,
-      // Utiliser la même clé que pour l'access_token pour la cohérence
-    });
+    const refresh_token = this.jwtService.sign(
+      { ...payload, type: 'refresh' },
+      {
+        expiresIn: (process.env.JWT_REFRESH_EXPIRATION || '7d') as any,
+        secret: process.env.JWT_REFRESH_SECRET || 'your-refresh-secret-key-change-in-prod',
+      }
+    );
 
     return { access_token, refresh_token };
   }
@@ -163,6 +226,14 @@ export class AuthService {
       lastName: user.lastName,
       role: user.role,
       bio: user.bio,
+      walletAddress: user.walletAddress || null,
+      credits: user.credits,
+      traderLevel: user.traderLevel,
+      preferredMarkets: user.preferredMarkets,
+      riskTolerance: user.riskTolerance,
+      onboardingComplete: user.onboardingComplete,
+      sessionCount: user.sessionCount,
+      sandboxTradeCount: user.sandboxTradeCount,
     };
   }
 
@@ -172,6 +243,14 @@ export class AuthService {
   async logout(userId: string) {
     await this.usersService.updateRefreshToken(userId, null);
     return { message: 'Déconnexion réussie' };
+  }
+
+  /**
+   * Délier un wallet du compte utilisateur.
+   */
+  async disconnectWallet(userId: string) {
+    await this.usersService.unlinkWallet(userId);
+    return { success: true, message: 'Wallet disconnected successfully' };
   }
 
 }

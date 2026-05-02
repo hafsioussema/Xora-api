@@ -1,5 +1,6 @@
 import { Injectable, NotFoundException, ForbiddenException, UnauthorizedException, BadRequestException, InternalServerErrorException } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
+import { ConfigService } from '@nestjs/config';
 import { Model, Types } from 'mongoose';
 import { randomBytes } from 'crypto';
 import * as tf from '@tensorflow/tfjs';
@@ -29,6 +30,7 @@ export class TeachableService {
         @InjectModel(DatasetListing.name)
         private datasetModel: Model<DatasetListingDocument>,
         private readonly usersService: UsersService,
+        private readonly configService: ConfigService,
     ) {
         // Ensure uploads directory exists
         if (!fs.existsSync(DATASETS_DIR)) {
@@ -284,11 +286,28 @@ export class TeachableService {
     }
 
     async getUserApis(userId: string) {
-        return this.projectModel
+        const projects = await this.projectModel
             .find({ userId: new Types.ObjectId(userId), isDeployed: true })
             .sort({ updatedAt: -1 })
-            .select('name modality apiKey deployedClassLabels apiCallCount isDeployed createdAt updatedAt')
-            .lean();
+            .select('_id name modality apiKey deployedClassLabels apiCallCount isDeployed createdAt updatedAt')
+            .lean() as any[];
+
+        // Build endpoint URL from config
+        const apiBaseUrl = this.configService.get<string>('API_BASE_URL') || 'http://localhost:3001';
+
+        return projects.map(p => ({
+            _id: p._id.toString(),
+            projectId: p._id.toString(),
+            projectName: p.name,
+            modality: p.modality,
+            apiKey: p.apiKey,
+            endpointUrl: `${apiBaseUrl}/teachable/api/predict`,
+            deployedClassLabels: p.deployedClassLabels,
+            apiCallCount: p.apiCallCount || 0,
+            isDeployed: p.isDeployed,
+            createdAt: p.createdAt,
+            updatedAt: p.updatedAt,
+        }));
     }
 
     async revokeApiKey(userId: string, projectId: string) {

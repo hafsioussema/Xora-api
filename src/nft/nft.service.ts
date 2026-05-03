@@ -9,7 +9,7 @@ import { InjectQueue } from '@nestjs/bullmq';
 import { User } from '../users/schemas/user.schema';
 import { UsersService } from '../users/users.service';
 import { fal } from '@fal-ai/client';
-import * as FormData from 'form-data';
+import FormData from 'form-data';
 import axios from 'axios';
 import * as https from 'https';
 import {
@@ -136,10 +136,10 @@ export class NFTService {
   // ═════════════════════ USERS ═════════════════════
 
   async getOrCreateDefaultUser(): Promise<string> {
-    let defaultUser = await this.userModel.findOne({ email: 'demo@promptchain.com' });
+    let defaultUser = await this.userModel.findOne({ email: 'demo@xora.com' });
     if (!defaultUser) {
       defaultUser = new this.userModel({
-        email: 'demo@promptchain.com',
+        email: 'demo@xora.com',
         firstName: 'Demo',
         lastName: 'User',
         role: 'user',
@@ -356,8 +356,8 @@ export class NFTService {
   }
 
   private async generateImageGemini(fullPrompt: string, customApiKey?: string): Promise<string> {
-    const geminiKey = customApiKey || this.configService.get<string>('GEMINI_API_KEY');
-    if (!geminiKey) throw new BadRequestException('Gemini API key is required you must supply one');
+    const geminiKey = customApiKey?.trim();
+    if (!geminiKey) throw new BadRequestException('Gemini API key is required for premium NFT models');
 
     const geminiModels = [
       'gemini-2.5-flash-image',
@@ -441,7 +441,7 @@ export class NFTService {
    * to Gemini's vision model so it can modify the existing image rather than generating from scratch.
    */
   private async generateImageGeminiEdit(editPrompt: string, referenceImageUrl: string, customApiKey?: string): Promise<string> {
-    const geminiKey = customApiKey || this.configService.get<string>('GEMINI_API_KEY');
+    const geminiKey = customApiKey?.trim();
     if (!geminiKey) throw new BadRequestException('Gemini API key is required for image editing');
 
     console.log(`[NFTService] Gemini image-to-image edit mode activated...`);
@@ -824,7 +824,7 @@ export class NFTService {
         filename: `nft-${Date.now()}-${index}.png`,
         contentType: 'image/png',
       });
-      imgFormData.append('pinataMetadata', JSON.stringify({ name: `PromptChain NFT Image #${index + 1}` }));
+      imgFormData.append('pinataMetadata', JSON.stringify({ name: `Xora NFT Image #${index + 1}` }));
 
       // Retry logic for Pinata uploads (handles ECONNRESET, 429, 5xx)
       let imgPinRes: any;
@@ -870,11 +870,11 @@ export class NFTService {
       // 3) Create and pin metadata JSON
       const metadata = {
         name: `${prompt.split(' ').slice(0, 4).join(' ')} #${index + 1}`,
-        description: `AI-generated NFT by PromptChain. Model: ${modelId}. Prompt: "${prompt}"`,
+        description: `AI-generated NFT by Xora. Model: ${modelId}. Prompt: "${prompt}"`,
         image: ipfsImageUrl,
         attributes: [
           { trait_type: 'Model', value: modelId },
-          { trait_type: 'Platform', value: 'PromptChain' },
+          { trait_type: 'Platform', value: 'Xora' },
           ...(styles.length > 0 ? [{ trait_type: 'Style', value: styles.join(', ') }] : []),
         ],
       };
@@ -883,7 +883,7 @@ export class NFTService {
         'https://api.pinata.cloud/pinning/pinJSONToIPFS',
         {
           pinataContent: metadata,
-          pinataMetadata: { name: `PromptChain NFT Metadata #${index + 1}` },
+          pinataMetadata: { name: `Xora NFT Metadata #${index + 1}` },
         },
         {
           headers: {
@@ -1008,7 +1008,7 @@ export class NFTService {
     const supplyKey = PrivateKey.fromStringECDSA(this.hederaOperatorKey);
 
     const createTx = new TokenCreateTransaction()
-      .setTokenName('PromptChain AI NFT')
+      .setTokenName('Xora AI NFT')
       .setTokenSymbol('PCNFT')
       .setTokenType(TokenType.NonFungibleUnique)
       .setSupplyType(TokenSupplyType.Infinite)
@@ -1063,7 +1063,7 @@ export class NFTService {
 
       // Build the metadata URI
       const metadataJson = {
-        name: nft.metadata?.name || nft.prompt?.substring(0, 40) || 'PromptChain NFT',
+        name: nft.metadata?.name || nft.prompt?.substring(0, 40) || 'Xora NFT',
         description: nft.metadata?.description || nft.prompt || '',
         image: nft.ipfsImageUrl || nft.imageUrl,
         attributes: nft.metadata?.attributes || [],
@@ -1179,7 +1179,7 @@ export class NFTService {
 
       let builder = createNft(umi, {
         mint,
-        name: nft.metadata?.name || 'PromptChain NFT',
+        name: nft.metadata?.name || 'Xora NFT',
         uri: metadataUri,
         sellerFeeBasisPoints: percentAmount(0),
       });

@@ -12,8 +12,8 @@ services:
       - NODE_ENV=production
       - PORT=3001
       - NODE_OPTIONS=--max-old-space-size=1024
-    env_file:
-      - .env
+    env_file: !reset
+      - .env.prod
     # Disable development bind mounts in production
     volumes: !reset []
     networks:

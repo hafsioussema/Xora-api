@@ -31,11 +31,11 @@ jobs:
             # For workflow_run, use the triggering workflow's head SHA.
             # For manual runs, fall back to the current workflow's SHA.
             SHA="${{ github.event.workflow_run.head_sha || github.sha }}"
-            TAG="sha-${SHA}"
+            TAG="sha-${SHA:0:7}"
             API_IMAGE="ghcr.io/${{ github.repository_owner }}/xora-api:${TAG}"
             AI_IMAGE="ghcr.io/${{ github.repository_owner }}/xora-ai-trading-assistant:${TAG}"
 
-            cd /opt/xora/xora-api
+            cd /opt/xora/Xora-api
 
             echo "${{ secrets.GHCR_PAT }}" | docker login ghcr.io -u "${{ secrets.GHCR_USERNAME }}" --password-stdin
 

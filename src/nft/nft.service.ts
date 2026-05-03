@@ -904,6 +904,50 @@ export class NFTService {
     }
   }
 
+  /**
+   * Upload NFT metadata JSON to IPFS (for EVM minting when tokenURI is missing)
+   */
+  private async uploadMetadataToIPFS(nft: NFTDocument): Promise<string | null> {
+    const pinataJwt = this.configService.get<string>('PINATA_JWT');
+    if (!pinataJwt) {
+      console.warn('[NFTService] PINATA_JWT not configured, cannot upload metadata');
+      return null;
+    }
+
+    try {
+      // Build metadata JSON
+      const metadataJson = {
+        name: nft.metadata?.name || nft.prompt?.substring(0, 40) || 'Xora NFT',
+        description: nft.metadata?.description || nft.prompt || '',
+        image: nft.ipfsImageUrl || nft.imageUrl,
+        attributes: nft.metadata?.attributes || [],
+      };
+
+      // Pin metadata JSON to IPFS via Pinata
+      const metaPinRes = await axios.post(
+        'https://api.pinata.cloud/pinning/pinJSONToIPFS',
+        {
+          pinataContent: metadataJson,
+          pinataMetadata: { name: `Xora NFT Metadata - ${metadataJson.name}` },
+        },
+        {
+          headers: {
+            Authorization: `Bearer ${pinataJwt}`,
+            'Content-Type': 'application/json',
+          },
+        },
+      );
+
+      const metadataCID = metaPinRes.data.IpfsHash;
+      const tokenURI = `ipfs://${metadataCID}`;
+      console.log(`[NFTService] Metadata uploaded to IPFS: ${tokenURI}`);
+      return tokenURI;
+    } catch (e: any) {
+      console.error('[NFTService] Metadata upload error:', e.message);
+      return null;
+    }
+  }
+
   // ═════════════════════ HEDERA MINT ═════════════════════
 
   async mintOnHedera(nftId: string, userId: string, accountId?: string): Promise<any> {
@@ -1061,14 +1105,17 @@ export class NFTService {
       ];
       const contract = new ethers.Contract(evmContractAddress, abi, wallet);
 
-      // Build the metadata URI
-      const metadataJson = {
-        name: nft.metadata?.name || nft.prompt?.substring(0, 40) || 'Xora NFT',
-        description: nft.metadata?.description || nft.prompt || '',
-        image: nft.ipfsImageUrl || nft.imageUrl,
-        attributes: nft.metadata?.attributes || [],
-      };
-      const tokenUri = nft.tokenURI || `data:application/json;base64,${Buffer.from(JSON.stringify(metadataJson)).toString('base64')}`;
+      // Ensure we have a valid tokenURI - upload to IPFS if needed
+      let tokenUri = nft.tokenURI;
+      if (!tokenUri) {
+        console.log('[NFTService] No tokenURI found, uploading metadata to IPFS...');
+        tokenUri = await this.uploadMetadataToIPFS(nft);
+        if (!tokenUri) {
+          throw new BadRequestException('Failed to upload metadata to IPFS. Ensure PINATA_JWT is configured.');
+        }
+        // Update NFT with the new tokenURI for future mints
+        await this.nftModel.findByIdAndUpdate(nftId, { tokenURI: tokenUri });
+      }
 
       console.log(`[NFTService] Minting NFT on EVM to ${wallet.address}...`);
 

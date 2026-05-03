@@ -6,6 +6,7 @@ import json
 import structlog
 import uuid
 from collections import defaultdict
+from datetime import date, datetime
 from typing import Awaitable, Callable
 
 from redis.asyncio import Redis
@@ -15,6 +16,12 @@ from app.config import settings
 logger = structlog.get_logger(__name__)
 
 DecisionEventCallback = Callable[[dict], Awaitable[None]]
+
+
+def _json_default(value: object) -> str:
+    if isinstance(value, (datetime, date)):
+        return value.isoformat()
+    return str(value)
 
 
 class DecisionEventBus:
@@ -112,7 +119,8 @@ class DecisionEventBus:
                             "source": self._instance_id,
                             "user_id": user_id,
                             "event": event,
-                        }
+                        },
+                        default=_json_default,
                     ),
                 )
             except Exception:

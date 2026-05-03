@@ -115,6 +115,39 @@ class GeminiHandler:
         )
         return scrubbed
 
+    @staticmethod
+    def _extract_error_message(body_text: str) -> str:
+        if not body_text:
+            return ""
+        try:
+            parsed = json.loads(body_text)
+            message = parsed.get("error", {}).get("message")
+            if isinstance(message, str):
+                return message.strip()
+        except Exception:
+            pass
+        return body_text.strip()
+
+    def _build_http_error(self, status_code: int, body_text: str, *, stream: bool, model: str) -> RuntimeError:
+        scrubbed_body = self._scrub_sensitive((body_text or "")[:400])
+        provider_message = self._extract_error_message(scrubbed_body)
+        provider_lower = provider_message.lower()
+
+        if status_code == 429:
+            if "quota" in provider_lower or "billing" in provider_lower:
+                return RuntimeError("Gemini quota exceeded (HTTP 429). Please check Google AI billing/quota.")
+            return RuntimeError("Gemini rate limit reached (HTTP 429). Please retry in a moment.")
+
+        if status_code in (401, 403):
+            return RuntimeError(f"Gemini authentication/permission error (HTTP {status_code}) for model {model}.")
+
+        if status_code in (500, 502, 503):
+            mode = "stream" if stream else "request"
+            return RuntimeError(f"Gemini upstream {mode} error (HTTP {status_code}).")
+
+        detail = provider_message or f"HTTP {status_code}"
+        return RuntimeError(f"Gemini error {status_code}: {detail}")
+
     def _build_payload(
         self,
         system: str,
@@ -227,10 +260,14 @@ class GeminiHandler:
                         self._record_success()
                         return ""
 
-                # Handle rate-limit (429) and server errors (5xx) with retry
-                if resp.status_code in (429, 500, 502, 503):
-                    scrubbed_body = self._scrub_sensitive(resp.text[:200])
-                    last_error = RuntimeError(f"Gemini Error {resp.status_code}: {scrubbed_body}")
+                # Retry only transient upstream failures (5xx).
+                if resp.status_code in (500, 502, 503):
+                    last_error = self._build_http_error(
+                        resp.status_code,
+                        resp.text,
+                        stream=False,
+                        model=target_model,
+                    )
                     logger.debug("gemini_call_retryable_error", extra={"error": str(last_error)})
                     if attempt < max_retries:
                         wait = (2 ** (attempt - 1)) + random.uniform(0, 0.5)
@@ -240,10 +277,23 @@ class GeminiHandler:
                         )
                         await asyncio.sleep(wait)
                         continue
+                elif resp.status_code == 429:
+                    last_error = self._build_http_error(
+                        resp.status_code,
+                        resp.text,
+                        stream=False,
+                        model=target_model,
+                    )
+                    logger.error("gemini_call_quota_or_rate_limited", extra={"error": str(last_error)})
+                    break
                 else:
                     # Non-retryable client error (400, 401, 403, etc.)
-                    scrubbed_body = self._scrub_sensitive(resp.text[:200])
-                    last_error = RuntimeError(f"Gemini Error {resp.status_code}: {scrubbed_body}")
+                    last_error = self._build_http_error(
+                        resp.status_code,
+                        resp.text,
+                        stream=False,
+                        model=target_model,
+                    )
                     logger.error("gemini_call_client_error", extra={"error": str(last_error)})
                     break
 
@@ -271,9 +321,7 @@ class GeminiHandler:
         self._record_failure()
         safe_err = self._safe_error_str(last_error) if last_error else "Unknown error"
         logger.error("❌ Gemini failed after %d attempts: %s", max_retries, safe_err)
-        raise RuntimeError(
-            f"Gemini API unreachable (model: {target_model}). Details: {safe_err}"
-        )
+        raise RuntimeError(f"Gemini request failed (model: {target_model}). Details: {safe_err}")
 
     async def stream(self, system: str, user_msg: str, model: str | None = None) -> AsyncGenerator[str, None]:
         """
@@ -303,8 +351,12 @@ class GeminiHandler:
                 ) as resp:
                     if resp.status_code != 200:
                         body = await resp.aread()
-                        scrubbed_body = self._scrub_sensitive(body.decode()[:200])
-                        raise RuntimeError(f"Gemini Error {resp.status_code}: {scrubbed_body}")
+                        raise self._build_http_error(
+                            resp.status_code,
+                            body.decode(errors="ignore"),
+                            stream=True,
+                            model=target_model,
+                        )
 
                     buffer = ""
                     async for line in resp.aiter_lines():
@@ -340,7 +392,7 @@ class GeminiHandler:
 
         self._record_failure()
         safe_exc = self._safe_error_str(last_exc) if last_exc else "Unknown error"
-        raise RuntimeError(f"Gemini API unreachable (stream failed). Details: {safe_exc}")
+        raise RuntimeError(f"Gemini stream failed. Details: {safe_exc}")
 
     @staticmethod
     def detect_prompt_injection(message: str) -> list[str]:

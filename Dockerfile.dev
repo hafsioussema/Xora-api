@@ -6,7 +6,9 @@ WORKDIR /app
 COPY package.json .npmrc* ./
 
 # Install ALL dependencies including dev tools (for nest CLI, typescript, hot-reloading)
-RUN npm install --ignore-scripts
+RUN npm install --ignore-scripts \
+	&& npm cache clean --force \
+	&& rm -rf /root/.npm
 
 # We do NOT copy the code here via COPY. 
 # The source code will be securely mounted as a volume in docker-compose.yml for live editing.

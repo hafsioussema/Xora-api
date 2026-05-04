@@ -89,7 +89,7 @@
     "pdf-parse": "^2.4.5",
     "pinata": "^2.5.5",
     "puppeteer": "^24.37.5",
-    "rate-limiter-flexible": "^11.0.1",
+    "rate-limiter-flexible": "^11.0.2",
     "reflect-metadata": "^0.1.13",
     "rxjs": "^7.8.0",
     "siwe": "^2.3.0",

@@ -9,7 +9,9 @@ WORKDIR /app
 COPY package.json package-lock.json* .npmrc* ./
 
 # Install ALL dependencies (with --ignore-scripts since we only use safe JS deps now)
-RUN npm install --ignore-scripts
+RUN npm install --ignore-scripts \
+	&& npm cache clean --force \
+	&& rm -rf /root/.npm
 
 # Copy source code + config files needed for build
 COPY tsconfig.json nest-cli.json ./

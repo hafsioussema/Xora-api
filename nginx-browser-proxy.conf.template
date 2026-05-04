@@ -7,8 +7,12 @@ server {
     listen 5680;
     server_name _;
 
+    # Docker DNS resolver for dynamic service IP updates
+    resolver 127.0.0.11 ipv6=off valid=30s;
+    set $pc_gateway_upstream http://nginx-n8n:5679;
+
     location / {
-        proxy_pass http://nginx-n8n:5679;
+        proxy_pass $pc_gateway_upstream;
         proxy_set_header Host $http_host;
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;

@@ -36,19 +36,19 @@ export class ExchangeOrder extends Document {
   })
   status: string;
 
-  @Prop({ default: null })
+  @Prop({ type: String, default: null })
   inboundTxId: string | null;
 
-  @Prop({ default: null })
+  @Prop({ type: String, default: null })
   outboundTxId: string | null;
 
-  @Prop({ default: null })
+  @Prop({ type: Date, default: null })
   completedAt: Date | null;
 
-  @Prop({ default: null })
+  @Prop({ type: String, default: null })
   error: string | null;
 
-  @Prop({ default: null })
+  @Prop({ type: Date, default: null })
   expiresAt: Date | null;
 }
 

@@ -54,11 +54,20 @@ export class PctBillingService {
   }
 
   async ensureCanAfford(userId: string, minimumPct: number): Promise<{ canAfford: boolean; balance: number }> {
+    await this.usersService.resolvePcttBillingAccountByUserId(userId, {
+      context: 'ensure-can-afford',
+      throwOnMissing: true,
+    });
     const balance = await this.usersService.getPcttBalanceById(userId);
     return { canAfford: balance >= minimumPct, balance };
   }
 
   async settleCharge(userId: string, estimate: BillingEstimate, idempotencyKey?: string): Promise<BillingSettlement | null> {
+    await this.usersService.resolvePcttBillingAccountByUserId(userId, {
+      context: 'settle-charge',
+      throwOnMissing: true,
+    });
+
     let lockAcquired = false;
 
     if (idempotencyKey) {

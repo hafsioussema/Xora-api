@@ -14,6 +14,8 @@
     "test": "jest",
     "test:watch": "jest --watch",
     "test:cov": "jest --coverage",
+    "pctt:backfill-hedera": "node scripts/backfill-hedera-billing.js",
+    "pctt:backfill-hedera:apply": "node scripts/backfill-hedera-billing.js --apply",
     "scrape": "ts-node src/scraping/scripts/run-scraper.ts",
     "scrape:n8n": "ts-node src/scraping/scripts/run-scraper.ts --n8n-pages=100 --xyz-pages=0",
     "scrape:xyz": "ts-node src/scraping/scripts/run-scraper.ts --n8n-pages=0 --xyz-pages=100",

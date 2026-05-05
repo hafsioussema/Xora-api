@@ -9,6 +9,7 @@ import {
     IsEnum,
     ValidateIf,
 } from 'class-validator';
+import { Transform } from 'class-transformer';
 
 export enum AiBillingMode {
     PCTT = 'pctt',
@@ -54,6 +55,14 @@ export class GenerateWorkflowDto {
     topK?: number;
 
     /** Billing mode: pct (default) or byok */
+    @Transform(({ value }) => {
+        if (value === undefined || value === null || value === '') return undefined;
+        const normalized = String(value).trim().toLowerCase();
+        if (normalized === 'pct') return AiBillingMode.PCTT;
+        if (normalized === 'pctt') return AiBillingMode.PCTT;
+        if (normalized === 'byok') return AiBillingMode.BYOK;
+        return value;
+    })
     @IsEnum(AiBillingMode)
     @IsOptional()
     billingMode?: AiBillingMode;

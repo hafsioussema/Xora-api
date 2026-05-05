@@ -227,6 +227,8 @@ export class AuthService {
       role: user.role,
       bio: user.bio,
       walletAddress: user.walletAddress || null,
+      hederaAccountId: user.hederaAccountId || null,
+      hederaNetwork: user.hederaNetwork || null,
       credits: user.credits,
       traderLevel: user.traderLevel,
       preferredMarkets: user.preferredMarkets,

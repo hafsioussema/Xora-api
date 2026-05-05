@@ -193,6 +193,7 @@ export class LinkHederaWalletDto {
     example: 'testnet',
   })
   @IsString()
+  @IsIn(['mainnet', 'testnet', 'previewnet'])
   @IsOptional()
   network?: 'mainnet' | 'testnet' | 'previewnet';
 }

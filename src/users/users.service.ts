@@ -767,6 +767,7 @@ export class UsersService {
           error: 'Insufficient PCTT balance',
         };
       }
+
       const pull = await this.executePcttAllowancePullByUserId(userId, amount);
       const newBalance = await this.getPcttBalanceById(userId);
       return {

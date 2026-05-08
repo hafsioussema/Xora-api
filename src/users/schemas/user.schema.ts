@@ -37,6 +37,16 @@ export class User extends Document {
   @Prop({ default: undefined, unique: true, sparse: true })
   walletAddress?: string;
 
+  /**
+   * Canonical Hedera account id for PCTT billing (0.0.x).
+   * Kept separate from walletAddress because walletAddress can be EVM (SIWE).
+   */
+  @Prop({ type: String, default: null, unique: true, sparse: true })
+  hederaAccountId?: string | null;
+
+  @Prop({ type: String, enum: ['mainnet', 'testnet', 'previewnet'], default: null })
+  hederaNetwork?: 'mainnet' | 'testnet' | 'previewnet' | null;
+
   // ⚠️ DEPRECATED: Moved to Wallet collection
   @Prop({ type: String, default: null })
   nonce: string | null;

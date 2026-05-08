@@ -283,19 +283,20 @@ export class WorkflowsService {
             }
 
             // Add the new workflow to the user's editor session(s)
-            const workflowId =
-                (savedWorkflow as WorkflowObjectIdLike)?._id &&
-                typeof (savedWorkflow as WorkflowObjectIdLike)._id === 'object' &&
-                typeof (savedWorkflow as WorkflowObjectIdLike)._id?.toString === 'function'
+            const allowedWorkflowId = savedWorkflow.n8nWorkflowId
+                ? String(savedWorkflow.n8nWorkflowId)
+                : (savedWorkflow as WorkflowObjectIdLike)?._id &&
+                  typeof (savedWorkflow as WorkflowObjectIdLike)._id === 'object' &&
+                  typeof (savedWorkflow as WorkflowObjectIdLike)._id?.toString === 'function'
                     ? (savedWorkflow as WorkflowObjectIdLike)._id.toString()
                     : String((savedWorkflow as WorkflowObjectIdLike)?._id || '');
 
-            if (!workflowId) {
+            if (!allowedWorkflowId) {
                 this.logger.warn(`Unable to resolve workflow id for session update (userId=${userId})`);
                 return savedWorkflow;
             }
 
-            await this.editorSessionService.addWorkflowToUserSessions(userId, workflowId);
+            await this.editorSessionService.addWorkflowToUserSessions(userId, allowedWorkflowId);
 
             return savedWorkflow;
         } catch (error: any) {

@@ -7,17 +7,21 @@ services:
       - "127.0.0.1:8001:8001"
     env_file:
       - ${AI_ENV_FILE:-.env.ai.prod}
-    environment:
-      - API_HOST=0.0.0.0
-      - API_PORT=8001
-      - MONGODB_URI=${MONGODB_URI}
-      - REDIS_URL=${REDIS_URL:-redis://redis:6379/0}
-      - AUTH_VALIDATE_URL=${AUTH_VALIDATE_URL}
-      - CORS_ALLOWED_ORIGINS=${CORS_ALLOWED_ORIGINS}
-      - OLLAMA_ENABLED=${OLLAMA_ENABLED:-false}
-      - OLLAMA_BASE_URL=${OLLAMA_BASE_URL:-http://host.docker.internal:11434}
+    # All environment variables are now in .env.ai.prod.
+    # The previous `environment:` block used ${SHELL_VARS} that resolved to
+    # empty strings on the host, silently overriding the good values from
+    # env_file.  Removed to prevent that class of bug entirely.
+    volumes:
+      - trading_models:/app/models
+      - trading_hf_cache:/app/data/hf_cache
     networks:
       - n8n_network
+
+volumes:
+  trading_models:
+    external: false
+  trading_hf_cache:
+    external: false
 
 networks:
   n8n_network:

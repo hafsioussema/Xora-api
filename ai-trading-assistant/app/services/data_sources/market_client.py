@@ -27,6 +27,7 @@ class MarketClient:
     """Async OHLCV candle fetcher via ccxt."""
 
     def __init__(self, api_key: str = "", api_secret: str = ""):
+        self._session = _make_session()
         self.exchange = ccxt.binance({
             "apiKey": api_key or None,
             "secret": api_secret or None,
@@ -34,8 +35,14 @@ class MarketClient:
             "timeout": 15000,
             # ccxt uses aiohttp internally — we inject our custom session
             # with ThreadedResolver to fix DNS issues on Windows
-            "session": _make_session(),
+            "session": self._session,
         })
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *args):
+        await self.close()
 
     async def fetch_ohlcv(
         self,
@@ -108,5 +115,14 @@ class MarketClient:
         raise last_exc  # type: ignore[misc]
 
     async def close(self):
-        """Close the exchange connection."""
-        await self.exchange.close()
+        """Close the exchange connection and its underlying aiohttp session."""
+        try:
+            await self.exchange.close()
+        except Exception:
+            pass
+        # ccxt doesn't close injected sessions — close ours explicitly
+        try:
+            if self._session and not self._session.closed:
+                await self._session.close()
+        except Exception:
+            pass

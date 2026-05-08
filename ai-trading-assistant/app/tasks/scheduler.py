@@ -429,6 +429,57 @@ async def _auto_retrain_models():
         logger.error("auto_retrain_scheduler_failed", error=str(exc), exc_info=True)
 
 
+async def _auto_retrain_if_no_models():
+    """One-time boot check: if no trained models exist, trigger initial training."""
+    try:
+        db = get_database()
+        if db is None:
+            return
+
+        # Check if any active models exist with GridFS storage (usable in Docker)
+        active_model = await db["model_versions"].find_one({
+            "is_active": True,
+            "gridfs_id": {"$exists": True, "$ne": None, "$ne": ""},
+        })
+        if active_model:
+            logger.info(
+                "initial_training_skipped_models_exist",
+                model_id=str(active_model.get("_id", "")),
+            )
+            return
+
+        logger.info("initial_training_triggered_no_models_found")
+
+        # Ensure we have enough features by force-computing from existing candles
+        from app.services.feature_engineering import FeatureEngineeringService
+        feature_eng = FeatureEngineeringService(db)
+        symbols = [s.strip() for s in settings.trading_supported_symbols.split(",") if s.strip()]
+        if not symbols:
+            symbols = ["HBAR/USDT"]
+
+        for sym in symbols:
+            try:
+                result = await feature_eng.compute_features(sym, "1h", lookback=500, force=True)
+                logger.info(
+                    "initial_training_features_computed",
+                    symbol=sym,
+                    features_computed=result.get("features_computed", 0),
+                )
+            except Exception as exc:
+                logger.warning("initial_training_feature_computation_failed", symbol=sym, error=str(exc))
+
+        await _auto_retrain_models()
+        logger.info("initial_training_completed")
+    except Exception as exc:
+        logger.error("initial_training_check_failed", error=str(exc), exc_info=True)
+    finally:
+        # Self-remove: this job only needs to run once
+        try:
+            scheduler.remove_job("initial_training_check")
+        except Exception:
+            pass
+
+
 async def _scheduler_heartbeat():
     """Write a heartbeat document so the staleness watchdog can detect scheduler death."""
     try:
@@ -519,6 +570,17 @@ def start_scheduler():
         id="auto_retrain_models_job",
         name="Weekly ML Model Retraining",
         replace_existing=True,
+    )
+
+    # Boot-time auto-train: train immediately if no models exist (fresh deploy)
+    scheduler.add_job(
+        _auto_retrain_if_no_models,
+        trigger=IntervalTrigger(seconds=1),
+        id="initial_training_check",
+        name="Initial Model Training (fresh deploy)",
+        replace_existing=True,
+        next_run_time=now + timedelta(seconds=90),
+        max_instances=1,
     )
 
     # Scheduler heartbeat — lets the staleness watchdog detect scheduler death

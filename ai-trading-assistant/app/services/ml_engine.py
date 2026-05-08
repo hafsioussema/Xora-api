@@ -71,7 +71,7 @@ class MLEngineService:
         # Run training (CPU-bound, synchronous)
         results = run_training_pipeline(
             feature_docs, symbol, timeframe,
-            model_types, test_size, threshold,
+            model_types, test_size,
         )
 
         # Save model metadata to MongoDB

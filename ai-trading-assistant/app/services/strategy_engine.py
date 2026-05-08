@@ -2,10 +2,6 @@
 Strategy Engine Service
 CRUD operations + signal evaluation for user-defined trading strategies.
 """
-"""
-Strategy Engine Service
-CRUD operations + signal evaluation for user-defined trading strategies.
-"""
 import logging
 import uuid
 from datetime import datetime, timezone
@@ -116,7 +112,104 @@ class StrategyService:
         strategy = await self.strategies_repo.get_by_id(strategy_id, user_id=user_id)
         if not strategy or strategy.get("status") != "active":
             return None
+
+        symbol = strategy.get("symbol", "HBAR/USDT")
+        entry_rules = strategy.get("entry_rules", {})
+
+        # ── Fetch latest market data ──────────────────────────
+        candles = await self.market_repo.get_candles(symbol=symbol, timeframe="1h", limit=100)
+        if not candles or len(candles) < 35:
+            logger.warning("Not enough candles for strategy %s (%s): got %d",
+                           strategy_id, symbol, len(candles) if candles else 0)
+            return None
+
+        # Candles come in DESC order from the repo; reverse for indicator math
+        candles = list(reversed(candles))
+        closes = [c["close"] for c in candles]
+        current_price = closes[-1]
+
+        # ── Compute indicators ────────────────────────────────
+        rsi = compute_rsi(closes)
+        macd_data = compute_macd(closes)
+        bb_data = compute_bollinger(closes)
+
+        # ── Evaluate entry conditions ─────────────────────────
+        conditions_met: list[bool] = []
+        reasons: list[str] = []
+
+        # RSI condition
+        rsi_oversold = entry_rules.get("rsi_oversold", 30)
+        rsi_overbought = entry_rules.get("rsi_overbought", 70)
+        if rsi is not None:
+            if rsi < rsi_oversold:
+                conditions_met.append(True)
+                reasons.append(f"RSI oversold ({rsi:.1f} < {rsi_oversold})")
+            elif rsi > rsi_overbought:
+                conditions_met.append(True)
+                reasons.append(f"RSI overbought ({rsi:.1f} > {rsi_overbought})")
+            else:
+                conditions_met.append(False)
+
+        # MACD condition
+        macd_line = macd_data.get("macd_line")
+        macd_signal = macd_data.get("macd_signal")
+        if macd_line is not None and macd_signal is not None:
+            if macd_line > macd_signal:
+                conditions_met.append(True)
+                reasons.append("MACD bullish crossover")
+            else:
+                conditions_met.append(False)
+
+        # Bollinger Bands condition
+        bb_pct_b = bb_data.get("bb_percent_b")
+        if bb_pct_b is not None:
+            if bb_pct_b < 0.05:
+                conditions_met.append(True)
+                reasons.append(f"Price near lower Bollinger Band (%B={bb_pct_b:.2f})")
+            elif bb_pct_b > 0.95:
+                conditions_met.append(True)
+                reasons.append(f"Price near upper Bollinger Band (%B={bb_pct_b:.2f})")
+            else:
+                conditions_met.append(False)
+
+        # No conditions triggered → no signal
+        if not any(conditions_met):
+            return None
+
+        # ── Determine direction ───────────────────────────────
+        bullish_signals = 0
+        bearish_signals = 0
+        if rsi is not None and rsi < rsi_oversold:
+            bullish_signals += 1
+        if rsi is not None and rsi > rsi_overbought:
+            bearish_signals += 1
+        if macd_line is not None and macd_signal is not None and macd_line > macd_signal:
+            bullish_signals += 1
+        elif macd_line is not None and macd_signal is not None:
+            bearish_signals += 1
+        if bb_pct_b is not None and bb_pct_b < 0.05:
+            bullish_signals += 1
+        if bb_pct_b is not None and bb_pct_b > 0.95:
+            bearish_signals += 1
+
+        direction = "buy" if bullish_signals >= bearish_signals else "sell"
+
+        # ── Calculate stop loss and take profit ───────────────
+        exit_rules = strategy.get("exit_rules", {"take_profit_pct": 5.0, "stop_loss_pct": 2.0})
+        tp_pct = exit_rules.get("take_profit_pct", 5.0) / 100
+        sl_pct = exit_rules.get("stop_loss_pct", 2.0) / 100
+
+        if direction == "buy":
+            stop_loss = current_price * (1 - sl_pct)
+            take_profit = current_price * (1 + tp_pct)
+        else:
+            stop_loss = current_price * (1 + sl_pct)
+            take_profit = current_price * (1 - tp_pct)
+
+        signal_id = f"sig_{uuid.uuid4().hex[:8]}"
+
         signal = {
+            "signal_id": signal_id,
             "strategy_id": strategy_id,
             "user_id": strategy.get("user_id", "default"),
             "symbol": symbol,

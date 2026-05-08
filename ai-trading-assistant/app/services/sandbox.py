@@ -200,12 +200,6 @@ class SandboxService:
         async with await self.db.client.start_session() as session:
             async with session.start_transaction():
                 await self.collection.update_one({"user_id": user_id}, update, session=session)
-                if signal_id and trade_id:
-                    await self.db["strategy_signals"].update_one(
-                        {"signal_id": signal_id, "user_id": user_id},
-                        {"$set": {"trade_id": trade_id}},
-                        session=session,
-                    )
         
         return {
             "status": "success",

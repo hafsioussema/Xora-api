@@ -26,6 +26,7 @@ from app.services.backtest_metrics import (
     simulate_prediction_trades,
     validate_backtest_metrics,
 )
+from app.services.backtest_costs import CostModel
 from app.services.indicators import (
     compute_rsi,
     compute_macd,
@@ -45,6 +46,7 @@ class BacktestingService:
         self.features_repo = FeaturesRepository(db)
         self.predictions_repo = PredictionsRepository(db)
         self.market_repo = MarketDataRepository(db)
+        self.cost_model = CostModel()
 
     # ── Main Backtest Runner ─────────────────────────────────
 
@@ -71,9 +73,14 @@ class BacktestingService:
         now = datetime.now(timezone.utc)
 
         logger.info(
-            " Starting backtest %s: %s on %s (%s) [mode=%s]",
-            backtest_id, strategy_name, symbol, timeframe,
+            " Starting backtest %s: %s on %s (%s) [walk_forward=%s]",
+            backtest_id, strategy_name, symbol, timeframe, walk_forward,
         )
+
+        # Defaults for optional parameters used throughout
+        strict = params.get("strict", False)
+        fallback_used: list[str] = []
+        intrabar_seq = params.get("intrabar_sequence", "auto")
 
         # Create pending record
         doc = {

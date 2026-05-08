@@ -180,6 +180,18 @@ Set `.env.prod` minimum:
 - `N8N_API_KEY`
 - `N8N_ADMIN_EMAIL`
 - `N8N_ADMIN_PASSWORD`
+- `N8N_DB_TYPE=postgresdb`
+- `N8N_DB_POSTGRES_HOST`
+- `N8N_DB_POSTGRES_PORT=5432`
+- `N8N_DB_POSTGRES_DB`
+- `N8N_DB_POSTGRES_USER`
+- `N8N_DB_POSTGRES_PASSWORD`
+- `N8N_DB_POSTGRES_SCHEMA=public`
+- `N8N_DB_POSTGRES_SSL=true`
+- `N8N_DB_POSTGRES_SSL_REJECT_UNAUTHORIZED=false`
+- `POSTGRES_DB=xora_n8n`
+- `POSTGRES_USER=xora`
+- `POSTGRES_PASSWORD=replace-with-strong-password`
 - `AI_PROVIDER=gemini` (or your cloud provider)
 - `XORA_API_IMAGE=ghcr.io/<owner>/xora-api:latest`
 

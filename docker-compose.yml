@@ -4,6 +4,15 @@ services:
     ports:
       - "5678:5678"
     environment:
+      - DB_TYPE=${N8N_DB_TYPE:-postgresdb}
+      - DB_POSTGRESDB_HOST=${N8N_DB_POSTGRES_HOST}
+      - DB_POSTGRESDB_PORT=${N8N_DB_POSTGRES_PORT:-5432}
+      - DB_POSTGRESDB_DATABASE=${N8N_DB_POSTGRES_DB}
+      - DB_POSTGRESDB_USER=${N8N_DB_POSTGRES_USER}
+      - DB_POSTGRESDB_PASSWORD=${N8N_DB_POSTGRES_PASSWORD}
+      - DB_POSTGRESDB_SCHEMA=${N8N_DB_POSTGRES_SCHEMA:-public}
+      - DB_POSTGRESDB_SSL=${N8N_DB_POSTGRES_SSL:-false}
+      - DB_POSTGRESDB_SSL_REJECT_UNAUTHORIZED=${N8N_DB_POSTGRES_SSL_REJECT_UNAUTHORIZED:-true}
       - N8N_HOST=localhost
       - N8N_PORT=5678
       - N8N_PROTOCOL=http
@@ -130,12 +139,30 @@ services:
     networks:
       - n8n_network
 
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      - POSTGRES_DB=${POSTGRES_DB}
+      - POSTGRES_USER=${POSTGRES_USER}
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+    networks:
+      - n8n_network
+
 volumes:
   n8n_data:
   redis_data:
   promptchain_api_node_modules:
   trading_models:
   trading_hf_cache:
+  postgres_data:
 
 networks:
   n8n_network:

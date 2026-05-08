@@ -54,6 +54,18 @@ cp .env.ai.prod.example .env.ai.prod
 - `N8N_API_KEY`
 - `N8N_ADMIN_EMAIL`
 - `N8N_ADMIN_PASSWORD`
+- `N8N_DB_TYPE=postgresdb`
+- `N8N_DB_POSTGRES_HOST`
+- `N8N_DB_POSTGRES_PORT=5432`
+- `N8N_DB_POSTGRES_DB`
+- `N8N_DB_POSTGRES_USER`
+- `N8N_DB_POSTGRES_PASSWORD`
+- `N8N_DB_POSTGRES_SCHEMA=public`
+- `N8N_DB_POSTGRES_SSL=true`
+- `N8N_DB_POSTGRES_SSL_REJECT_UNAUTHORIZED=false`
+- `POSTGRES_DB=xora_n8n`
+- `POSTGRES_USER=xora`
+- `POSTGRES_PASSWORD=replace-with-strong-password`
 - `AI_PROVIDER=gemini` (or another cloud provider)
 - `XORA_API_IMAGE`
 
@@ -88,7 +100,7 @@ docker compose --project-name xora-api \
   -f docker-compose.yml \
   -f docker-compose.prod.yml \
   -f docker-compose.prod-vm.yml \
-  up -d --force-recreate promptchain-api nginx-n8n n8n redis
+  up -d --force-recreate promptchain-api nginx-n8n n8n redis postgres
 ```
 
 ## 6) Deploy AI stack

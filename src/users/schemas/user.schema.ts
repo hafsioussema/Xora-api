@@ -44,7 +44,7 @@ export class User extends Document {
   @Prop({ type: String, default: null, sparse: true })
   hederaAccountId?: string | null;
 
-  @Prop({ type: String, enum: ['mainnet', 'testnet', 'previewnet'], default: null })
+  @Prop({ type: String, enum: ['mainnet', 'testnet', 'previewnet', null], default: null })
   hederaNetwork?: 'mainnet' | 'testnet' | 'previewnet' | null;
 
   // ⚠️ DEPRECATED: Moved to Wallet collection

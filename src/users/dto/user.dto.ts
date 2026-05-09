@@ -65,6 +65,22 @@ export class UpdateUserDto {
   firstName?: string;
 
   @ApiPropertyOptional({
+    description: 'Email de l\'utilisateur',
+    example: 'user@example.com',
+  })
+  @IsString()
+  @IsOptional()
+  email?: string;
+
+  @ApiPropertyOptional({
+    description: 'Mot de passe (sera hashé)',
+    example: 'newpassword123',
+  })
+  @IsString()
+  @IsOptional()
+  password?: string;
+
+  @ApiPropertyOptional({
     description: 'Nom de famille à mettre à jour',
     example: 'Smith',
   })

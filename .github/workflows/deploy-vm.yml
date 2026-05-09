@@ -51,8 +51,8 @@ jobs:
             export XORA_AI_IMAGE="${AI_IMAGE}"
 
             docker compose --env-file .env.prod -f docker-compose.yml -f docker-compose.prod.yml -f docker-compose.prod-vm.yml config > /tmp/xora-api-stack-config.yaml
-            docker compose --project-name xora-api --env-file .env.prod -f docker-compose.yml -f docker-compose.prod.yml -f docker-compose.prod-vm.yml pull promptchain-api n8n nginx-n8n redis postgres
-            docker compose --project-name xora-api --env-file .env.prod -f docker-compose.yml -f docker-compose.prod.yml -f docker-compose.prod-vm.yml up -d --force-recreate promptchain-api nginx-n8n n8n redis postgres
+            docker compose --project-name xora-api --env-file .env.prod -f docker-compose.yml -f docker-compose.prod.yml -f docker-compose.prod-vm.yml pull promptchain-api n8n nginx-n8n redis
+            docker compose --project-name xora-api --env-file .env.prod -f docker-compose.yml -f docker-compose.prod.yml -f docker-compose.prod-vm.yml up -d --force-recreate promptchain-api nginx-n8n n8n redis
 
             docker compose --env-file .env.ai.prod -f docker-compose.ai.prod-vm.yml config > /tmp/xora-ai-stack-config.yaml
             docker compose --project-name xora-ai --env-file .env.ai.prod -f docker-compose.ai.prod-vm.yml pull ai-trading-assistant

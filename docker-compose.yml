@@ -139,22 +139,6 @@ services:
     networks:
       - n8n_network
 
-  postgres:
-    image: postgres:16-alpine
-    environment:
-      - POSTGRES_DB=${POSTGRES_DB}
-      - POSTGRES_USER=${POSTGRES_USER}
-      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD}
-    volumes:
-      - postgres_data:/var/lib/postgresql/data
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
-      interval: 10s
-      timeout: 5s
-      retries: 10
-      start_period: 20s
-    networks:
-      - n8n_network
 
 volumes:
   n8n_data:
@@ -162,7 +146,6 @@ volumes:
   promptchain_api_node_modules:
   trading_models:
   trading_hf_cache:
-  postgres_data:
 
 networks:
   n8n_network:

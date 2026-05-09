@@ -9,7 +9,7 @@ import { InjectQueue } from '@nestjs/bullmq';
 import { User } from '../users/schemas/user.schema';
 import { UsersService } from '../users/users.service';
 import { fal } from '@fal-ai/client';
-import FormData from 'form-data';
+import FormData = require('form-data');
 import axios from 'axios';
 import * as https from 'https';
 import {

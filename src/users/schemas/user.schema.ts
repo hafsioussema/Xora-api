@@ -34,17 +34,17 @@ export class User extends Document {
 
   // ⚠️ DEPRECATED: Use Wallet collection instead (multi-wallet support)
   // Kept for backward compatibility only
-  @Prop({ default: undefined, unique: true, sparse: true })
+  @Prop({ default: undefined, sparse: true })
   walletAddress?: string;
 
   /**
    * Canonical Hedera account id for PCTT billing (0.0.x).
    * Kept separate from walletAddress because walletAddress can be EVM (SIWE).
    */
-  @Prop({ type: String, default: null, unique: true, sparse: true })
+  @Prop({ type: String, default: null, sparse: true })
   hederaAccountId?: string | null;
 
-  @Prop({ type: String, enum: ['mainnet', 'testnet', 'previewnet'], default: null })
+  @Prop({ type: String, enum: ['mainnet', 'testnet', 'previewnet', null], default: null })
   hederaNetwork?: 'mainnet' | 'testnet' | 'previewnet' | null;
 
   // ⚠️ DEPRECATED: Moved to Wallet collection
@@ -79,7 +79,8 @@ export class User extends Document {
   @Prop({ default: 100 })
   credits: number;
 
-
+  @Prop({ default: 0 })
+  pctBalance: number;
 
   @Prop({ default: 0 })
   webMakerTrialUsed: number;

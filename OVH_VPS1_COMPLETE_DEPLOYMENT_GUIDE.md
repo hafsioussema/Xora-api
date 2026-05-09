@@ -189,9 +189,6 @@ Set `.env.prod` minimum:
 - `N8N_DB_POSTGRES_SCHEMA=public`
 - `N8N_DB_POSTGRES_SSL=true`
 - `N8N_DB_POSTGRES_SSL_REJECT_UNAUTHORIZED=false`
-- `POSTGRES_DB=xora_n8n`
-- `POSTGRES_USER=xora`
-- `POSTGRES_PASSWORD=replace-with-strong-password`
 - `AI_PROVIDER=gemini` (or your cloud provider)
 - `XORA_API_IMAGE=ghcr.io/<owner>/xora-api:latest`
 

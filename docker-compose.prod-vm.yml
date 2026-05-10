@@ -16,6 +16,7 @@ services:
       - N8N_URL=https://${N8N_PUBLIC_HOST}${N8N_PATH:-/}
       - N8N_PATH=${N8N_PATH:-/}
       - WEBHOOK_URL=${WEBHOOK_URL}
+      - N8N_PROXY_HOPS=${N8N_PROXY_HOPS:-1}
 
   # Embedded editor gateway exposed only on localhost.
   nginx-n8n:

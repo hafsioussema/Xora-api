@@ -4,10 +4,20 @@ services:
     ports:
       - "5678:5678"
     environment:
+      - DB_TYPE=${N8N_DB_TYPE:-postgresdb}
+      - DB_POSTGRESDB_HOST=${N8N_DB_POSTGRES_HOST}
+      - DB_POSTGRESDB_PORT=${N8N_DB_POSTGRES_PORT:-5432}
+      - DB_POSTGRESDB_DATABASE=${N8N_DB_POSTGRES_DB}
+      - DB_POSTGRESDB_USER=${N8N_DB_POSTGRES_USER}
+      - DB_POSTGRESDB_PASSWORD=${N8N_DB_POSTGRES_PASSWORD}
+      - DB_POSTGRESDB_SCHEMA=${N8N_DB_POSTGRES_SCHEMA:-public}
+      - DB_POSTGRESDB_SSL=${N8N_DB_POSTGRES_SSL:-false}
+      - DB_POSTGRESDB_SSL_REJECT_UNAUTHORIZED=${N8N_DB_POSTGRES_SSL_REJECT_UNAUTHORIZED:-true}
       - N8N_HOST=localhost
       - N8N_PORT=5678
       - N8N_PROTOCOL=http
-      - N8N_URL=http://localhost:5679
+      - N8N_URL=http://localhost:5679${N8N_PATH:-/}
+      - N8N_PATH=${N8N_PATH:-/}
       - NODE_ENV=production
       - WEBHOOK_URL=${WEBHOOK_URL}
       - GENERIC_TIMEZONE=Europe/Paris
@@ -129,6 +139,7 @@ services:
       - redis_data:/data
     networks:
       - n8n_network
+
 
 volumes:
   n8n_data:

@@ -13,8 +13,11 @@ services:
     environment:
       - N8N_HOST=${N8N_PUBLIC_HOST}
       - N8N_PROTOCOL=https
-      - N8N_URL=https://${N8N_PUBLIC_HOST}
+      - N8N_URL=https://${N8N_PUBLIC_HOST}/editor/
+      - N8N_PATH=/editor/
       - WEBHOOK_URL=${WEBHOOK_URL}
+      - N8N_TRUST_PROXY=true
+      - N8N_PROXY_HOPS=${N8N_PROXY_HOPS:-2}
 
   # Embedded editor gateway exposed only on localhost.
   nginx-n8n:

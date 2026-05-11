@@ -4,6 +4,7 @@ import {
   Put,
   Post,
   Body,
+  Param,
   UseGuards,
   Req,
   Headers,
@@ -392,19 +393,71 @@ export class UsersController {
       if (!/^\d+\.\d+\.\d+$/.test(accountId)) {
         throw new HttpException('Invalid Hedera account id format', HttpStatus.BAD_REQUEST);
       }
-      await this.usersService.linkWalletToUser(userId, accountId);
-      const updated = await this.usersService.findById(userId);
+      const updated = await this.usersService.linkHederaAccountToUser(
+        userId,
+        accountId,
+        body.network,
+      );
+
+      this.logger.log(
+        `[PCTT][link-hedera-wallet] user=${userId} linkedAccount=${accountId} network=${updated?.hederaNetwork || body.network || 'unknown'}`,
+      );
+
       return {
         success: true,
+        hederaAccountId: updated?.hederaAccountId || accountId,
         walletAddress: updated?.walletAddress || null,
+        hederaNetwork: updated?.hederaNetwork || body.network || null,
       };
     } catch (error) {
+      this.logger.warn(
+        `[PCTT][link-hedera-wallet] link failed for user=${req?.user?.userId || 'unknown'}: ${(error as any)?.message || 'unknown error'}`,
+      );
       if (error instanceof HttpException) throw error;
       throw new HttpException(
         (error as any)?.message || 'Failed to link Hedera wallet',
         HttpStatus.BAD_REQUEST,
       );
     }
+  }
+
+  @Get('pctt-billing-diagnostics')
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth('JWT')
+  @ApiOperation({
+    summary: 'Get current user PCTT billing diagnostics',
+    description: 'Returns wallet identity mapping and resolved Hedera source used for PCTT billing.',
+  })
+  async getPcttBillingDiagnostics(@Req() req: any) {
+    const userId = req.user.userId;
+    const diagnostics = await this.usersService.getPcttBillingDiagnosticsByUserId(userId);
+    this.logger.debug(
+      `[PCTT][diagnostics] user=${userId} source=${diagnostics.resolutionSource} resolved=${diagnostics.resolvedHederaAccountId || 'none'} walletKind=${diagnostics.walletAddressKind}`,
+    );
+    return {
+      success: true,
+      ...diagnostics,
+    };
+  }
+
+  @Get('pctt-billing-diagnostics/:walletAddress')
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth('JWT')
+  @ApiOperation({
+    summary: 'Get PCTT billing diagnostics by wallet address',
+    description: 'Returns wallet identity mapping and resolved Hedera source for a given wallet/account reference.',
+  })
+  async getPcttBillingDiagnosticsByWallet(
+    @Param('walletAddress') walletAddress: string,
+  ) {
+    const diagnostics = await this.usersService.getPcttBillingDiagnosticsByWalletAddress(walletAddress);
+    this.logger.debug(
+      `[PCTT][diagnostics-by-wallet] wallet=${walletAddress} source=${diagnostics.resolutionSource} resolved=${diagnostics.resolvedHederaAccountId || 'none'} walletKind=${diagnostics.walletAddressKind}`,
+    );
+    return {
+      success: true,
+      ...diagnostics,
+    };
   }
 
   /**

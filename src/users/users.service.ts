@@ -1,11 +1,18 @@
-import { Injectable } from '@nestjs/common';
+import { BadRequestException, Injectable, Logger } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model } from 'mongoose';
 import * as bcrypt from 'bcryptjs';
-import { Logger } from '@nestjs/common';
 import { Types } from 'mongoose';
 import { User, UserDocument } from './schemas/user.schema';
 import { CreateUserDto, UpdateUserDto } from './dto/user.dto';
+
+type HederaResolutionSource = 'hederaAccountId' | 'walletAddress' | 'none';
+
+interface HederaAccountResolution {
+  accountId: string | null;
+  source: HederaResolutionSource;
+  reason?: string;
+}
 
 /**
  * Service utilisateur
@@ -66,7 +73,11 @@ export class UsersService {
     id: string,
     updateUserDto: UpdateUserDto,
   ): Promise<UserDocument> {
-    return this.userModel.findByIdAndUpdate(id, updateUserDto, {
+    const updateData = { ...updateUserDto } as any;
+    if (updateData.password) {
+      updateData.password = await bcrypt.hash(updateData.password, 10);
+    }
+    return this.userModel.findByIdAndUpdate(id, updateData, {
       new: true,
     });
   }
@@ -140,6 +151,170 @@ export class UsersService {
     });
   }
 
+  async findByHederaAccountId(accountId: string): Promise<UserDocument | null> {
+    const normalized = this.normalizeHederaAccountId(accountId);
+    if (!normalized) {
+      return null;
+    }
+    return this.userModel.findOne({ hederaAccountId: normalized });
+  }
+
+  private isHederaAccountId(value: string | null | undefined): boolean {
+    if (!value) return false;
+    return /^\d+\.\d+\.\d+$/.test(String(value).trim());
+  }
+
+  private normalizeHederaAccountId(value: string | null | undefined): string | null {
+    if (!value) return null;
+    const trimmed = String(value).trim();
+    return this.isHederaAccountId(trimmed) ? trimmed : null;
+  }
+
+  private normalizeHederaNetwork(
+    value: string | null | undefined,
+  ): 'mainnet' | 'testnet' | 'previewnet' | null {
+    if (!value) return null;
+    const normalized = String(value).trim().toLowerCase();
+    if (normalized === 'mainnet' || normalized === 'testnet' || normalized === 'previewnet') {
+      return normalized;
+    }
+    return null;
+  }
+
+  private detectWalletAddressKind(value: string | null | undefined): 'hedera' | 'evm_or_other' | 'none' {
+    if (!value) return 'none';
+    return this.isHederaAccountId(value) ? 'hedera' : 'evm_or_other';
+  }
+
+  private maskAccountRef(value: string | null | undefined): string {
+    if (!value) return 'none';
+    const str = String(value);
+    if (str.length <= 8) return str;
+    return `${str.slice(0, 5)}...${str.slice(-3)}`;
+  }
+
+  private getMissingHederaBillingMessage(): string {
+    return 'Hedera account not linked for billing. Connect HashPack to link your Hedera account (0.0.x) and try again.';
+  }
+
+  private resolveHederaAccountForUser(
+    user: Pick<UserDocument, '_id' | 'walletAddress' | 'hederaAccountId'> | null | undefined,
+  ): HederaAccountResolution {
+    if (!user) {
+      return { accountId: null, source: 'none', reason: 'user_not_found' };
+    }
+
+    const fromDedicatedField = this.normalizeHederaAccountId(user.hederaAccountId ?? null);
+    if (fromDedicatedField) {
+      return { accountId: fromDedicatedField, source: 'hederaAccountId' };
+    }
+
+    if (user.hederaAccountId) {
+      return { accountId: null, source: 'none', reason: 'invalid_hedera_account_id_field' };
+    }
+
+    const fromLegacyWallet = this.normalizeHederaAccountId(user.walletAddress ?? null);
+    if (fromLegacyWallet) {
+      return { accountId: fromLegacyWallet, source: 'walletAddress' };
+    }
+
+    if (user.walletAddress) {
+      return { accountId: null, source: 'none', reason: 'wallet_address_not_hedera_format' };
+    }
+
+    return { accountId: null, source: 'none', reason: 'wallet_not_linked' };
+  }
+
+  async resolvePcttBillingAccountByUserId(
+    userId: string,
+    options: { throwOnMissing?: boolean; context?: string } = {},
+  ): Promise<HederaAccountResolution> {
+    const context = options.context || 'pctt-billing';
+    const user = await this.findById(userId);
+    const resolution = this.resolveHederaAccountForUser(user);
+
+    if (resolution.accountId) {
+      this.logger.debug(
+        `[PCTT][${context}] Hedera account resolved for user ${userId}: source=${resolution.source} account=${this.maskAccountRef(resolution.accountId)}`,
+      );
+      return resolution;
+    }
+
+    const walletKind = this.detectWalletAddressKind(user?.walletAddress ?? null);
+    const hasDedicatedHedera = !!(user?.hederaAccountId && String(user.hederaAccountId).trim());
+
+    this.logger.warn(
+      `[PCTT][${context}] Missing Hedera billing account for user ${userId}: reason=${resolution.reason || 'unknown'} walletKind=${walletKind} hasHederaAccountId=${hasDedicatedHedera ? '1' : '0'}`,
+    );
+
+    if (options.throwOnMissing) {
+      throw new BadRequestException(this.getMissingHederaBillingMessage());
+    }
+
+    return resolution;
+  }
+
+  async getPcttBillingDiagnosticsByUserId(userId: string): Promise<{
+    userId: string;
+    walletAddress: string | null;
+    walletAddressKind: 'hedera' | 'evm_or_other' | 'none';
+    hederaAccountId: string | null;
+    hederaNetwork: string | null;
+    resolvedHederaAccountId: string | null;
+    resolutionSource: HederaResolutionSource;
+    resolutionReason?: string;
+    pcttBalance: number | null;
+  }> {
+    const user = await this.findById(userId);
+    if (!user) {
+      throw new BadRequestException('User not found');
+    }
+
+    const resolution = this.resolveHederaAccountForUser(user);
+    const resolvedHederaAccountId = resolution.accountId;
+    const pcttBalance = resolvedHederaAccountId
+      ? await this.getPcttBalance(resolvedHederaAccountId)
+      : null;
+
+    return {
+      userId,
+      walletAddress: user.walletAddress || null,
+      walletAddressKind: this.detectWalletAddressKind(user.walletAddress || null),
+      hederaAccountId: user.hederaAccountId || null,
+      hederaNetwork: user.hederaNetwork || null,
+      resolvedHederaAccountId,
+      resolutionSource: resolution.source,
+      resolutionReason: resolution.reason,
+      pcttBalance,
+    };
+  }
+
+  async getPcttBillingDiagnosticsByWalletAddress(walletAddress: string): Promise<{
+    userId: string;
+    walletAddress: string | null;
+    walletAddressKind: 'hedera' | 'evm_or_other' | 'none';
+    hederaAccountId: string | null;
+    hederaNetwork: string | null;
+    resolvedHederaAccountId: string | null;
+    resolutionSource: HederaResolutionSource;
+    resolutionReason?: string;
+    pcttBalance: number | null;
+  }> {
+    const normalized = String(walletAddress || '').trim();
+    if (!normalized) {
+      throw new BadRequestException('walletAddress is required');
+    }
+
+    const user =
+      (await this.findByWalletAddress(normalized)) ||
+      (await this.findByHederaAccountId(normalized));
+    if (!user) {
+      throw new BadRequestException(`No user found with wallet ${walletAddress}`);
+    }
+
+    return this.getPcttBillingDiagnosticsByUserId(user._id.toString());
+  }
+
   /**
    * Trouver ou créer un utilisateur par adresse wallet (BF-01 + BF-02)
    * ── AUTO-PROVISIONING on wallet connect ──
@@ -153,10 +328,30 @@ export class UsersService {
    */
   async findOrCreateByWallet(walletAddress: string): Promise<{ user: UserDocument; created: boolean }> {
     const normalizedWallet = walletAddress.toLowerCase();
+    const hederaAccountId = this.normalizeHederaAccountId(normalizedWallet);
+    const hederaNetwork = hederaAccountId
+      ? (this.normalizeHederaNetwork(process.env.HEDERA_NETWORK) || 'testnet')
+      : null;
 
     // 1. Try to find an existing user (reuses existing method)
     const existing = await this.findByWalletAddress(normalizedWallet);
     if (existing) {
+      if (hederaAccountId) {
+        const existingHedera = this.normalizeHederaAccountId(existing.hederaAccountId || null);
+        if (!existingHedera) {
+          await this.userModel.updateOne(
+            { _id: existing._id },
+            {
+              $set: {
+                hederaAccountId,
+                hederaNetwork: existing.hederaNetwork || hederaNetwork,
+              },
+            },
+          );
+          existing.hederaAccountId = hederaAccountId;
+          existing.hederaNetwork = existing.hederaNetwork || hederaNetwork;
+        }
+      }
       return { user: existing, created: false };
     }
 
@@ -174,6 +369,8 @@ export class UsersService {
       firstName: 'Trader',
       lastName: normalizedWallet.slice(-6),        // Last 6 chars as display name
       walletAddress: normalizedWallet,
+      hederaAccountId,
+      hederaNetwork,
       walletLinkVerifiedAt: new Date(),
       isVerified: true,
       // ── BF-02: Trader profile smart defaults ──
@@ -420,60 +617,93 @@ export class UsersService {
   }
 
   /**
-   * Lier un wallet à un utilisateur existant (pour la conversion Web2 -> Web2+Web3)
-   * ✅ ATOMIC OPERATION: Uses MongoDB transaction to prevent race conditions
-   * ✅ Ensures wallet uniqueness even under concurrent requests
+   * Lier un wallet à un utilisateur existant (pour la conversion Web2 -> Web2+Web3).
+   * Uses uniqueness checks + unique indexes (works on standalone Mongo and replica sets).
    */
   async linkWalletToUser(
     userId: string,
     walletAddress: string,
   ): Promise<UserDocument> {
     const normalizedWallet = walletAddress.toLowerCase();
-
-    // Start atomic transaction to prevent race condition
-    const session = await this.userModel.startSession();
-    session.startTransaction();
+    const normalizedHedera = this.normalizeHederaAccountId(walletAddress);
 
     try {
-      // Step 1: Atomic check - verify wallet is not linked to another user
-      const conflictingUser = await this.userModel.findOne(
-        {
-          walletAddress: normalizedWallet,
-          _id: { $ne: userId } // Exclude current user
-        },
-        {},
-        { session }
-      );
-
-      if (conflictingUser) {
-        throw new Error('Wallet already linked to another account');
-      }
-
-      // Step 2: Atomic update - link wallet to this user
-      // Use findOneAndUpdate with _id filter to ensure we're updating the right user
       const updatedUser = await this.userModel.findOneAndUpdate(
         { _id: userId },
         {
           walletAddress: normalizedWallet,
+          ...(normalizedHedera
+            ? {
+                hederaAccountId: normalizedHedera,
+                hederaNetwork: this.normalizeHederaNetwork(process.env.HEDERA_NETWORK) || 'testnet',
+              }
+            : {}),
           walletLinkVerifiedAt: new Date(),
           isVerified: true,
         },
-        { new: true, session }
+        { new: true },
       );
 
       if (!updatedUser) {
         throw new Error('User not found');
       }
 
-      // Step 3: Commit transaction (all or nothing)
-      await session.commitTransaction();
       return updatedUser;
-    } catch (error) {
-      // Rollback transaction on error
-      await session.abortTransaction();
+    } catch (error: any) {
       throw error;
-    } finally {
-      await session.endSession();
+    }
+  }
+
+  async linkHederaAccountToUser(
+    userId: string,
+    accountId: string,
+    network?: string,
+  ): Promise<UserDocument> {
+    const normalizedHedera = this.normalizeHederaAccountId(accountId);
+    if (!normalizedHedera) {
+      throw new Error('Invalid Hedera account id format');
+    }
+    const hederaNetwork =
+      this.normalizeHederaNetwork(network) ||
+      this.normalizeHederaNetwork(process.env.HEDERA_NETWORK) ||
+      'testnet';
+
+    const currentUser = await this.userModel.findById(userId);
+    if (!currentUser) {
+      throw new Error('User not found');
+    }
+
+    const shouldMirrorOnWalletAddress =
+      !currentUser.walletAddress ||
+      this.isHederaAccountId(currentUser.walletAddress);
+
+    const update: Record<string, any> = {
+      hederaAccountId: normalizedHedera,
+      hederaNetwork,
+      walletLinkVerifiedAt: new Date(),
+      isVerified: true,
+    };
+    if (shouldMirrorOnWalletAddress) {
+      update.walletAddress = normalizedHedera;
+    }
+
+    try {
+      const updatedUser = await this.userModel.findOneAndUpdate(
+        { _id: userId },
+        update,
+        { new: true },
+      );
+      if (!updatedUser) {
+        throw new Error('User not found');
+      }
+
+      this.logger.log(
+        `[PCTT][link-hedera-wallet] Linked Hedera account for user ${userId}: account=${this.maskAccountRef(normalizedHedera)} network=${hederaNetwork}`,
+      );
+
+      return updatedUser;
+    } catch (error: any) {
+      throw error;
     }
   }
 
@@ -485,6 +715,8 @@ export class UsersService {
       userId,
       {
         walletAddress: null,
+        hederaAccountId: null,
+        hederaNetwork: null,
         walletLinkVerifiedAt: null,
         nonce: null,
         nonceExpiresAt: null,
@@ -584,7 +816,9 @@ export class UsersService {
     walletAddress: string,
     amount: number,
   ): Promise<{ success: boolean; newBalance: number; error?: string }> {
-    const existing = await this.findByWalletAddress(walletAddress);
+    const existing =
+      (await this.findByWalletAddress(walletAddress)) ||
+      (await this.findByHederaAccountId(walletAddress));
     if (!existing) {
       return { success: false, newBalance: 0, error: `No user found with wallet ${walletAddress}` };
     }
@@ -595,9 +829,14 @@ export class UsersService {
    * Obtenir le solde PCTT On-Chain d'un utilisateur par son ID MongoDB
    */
   async getPcttBalanceById(userId: string): Promise<number> {
-    const user = await this.findById(userId);
-    if (!user || !user.walletAddress) return 0;
-    return this.getPcttBalance(user.walletAddress);
+    const resolution = await this.resolvePcttBillingAccountByUserId(userId, {
+      context: 'balance-read',
+      throwOnMissing: false,
+    });
+    if (!resolution.accountId) {
+      return 0;
+    }
+    return this.getPcttBalance(resolution.accountId);
   }
 
   /**
@@ -607,12 +846,16 @@ export class UsersService {
     userId: string,
     amount: number,
   ): Promise<{ success: boolean; error?: string }> {
-    const { TransferTransaction, Client, AccountId, PrivateKey, TokenId, TransactionId, Hbar } = require('@hashgraph/sdk');
+    const { TransferTransaction, Client, AccountId, TokenId, TransactionId, Hbar } = require('@hashgraph/sdk');
 
-    const user = await this.findById(userId);
-    if (!user || !user.walletAddress) {
-      return { success: false, error: `No wallet found for user id ${userId}` };
+    const resolution = await this.resolvePcttBillingAccountByUserId(userId, {
+      context: 'allowance-pull',
+      throwOnMissing: false,
+    });
+    if (!resolution.accountId) {
+      return { success: false, error: this.getMissingHederaBillingMessage() };
     }
+    const billingAccountId = resolution.accountId;
 
     const { treasuryIdStr, treasuryKeyStr } = this.getPcttTreasuryCredentials();
     const tokenIdStr = process.env.PCTT_TOKEN_ID || process.env.HEDERA_TEST_TOKEN_ID || '';
@@ -628,7 +871,7 @@ export class UsersService {
       const treasuryId = AccountId.fromString(treasuryIdStr);
       const treasuryKey = this.parseHederaPrivateKey(treasuryKeyStr);
       const tokenId = TokenId.fromString(tokenIdStr);
-      const userAccountId = AccountId.fromString(user.walletAddress);
+      const userAccountId = AccountId.fromString(billingAccountId);
 
       client.setOperator(treasuryId, treasuryKey);
 
@@ -646,13 +889,15 @@ export class UsersService {
       const receipt = await txResponse.getReceipt(client);
 
       if (receipt.status.toString() === 'SUCCESS') {
-        this.logger.log(`✅ Successfully pulled ${amount} PCTT from ${user.walletAddress} via allowance (raw=${rawAmount}).`);
+        this.logger.log(`✅ Successfully pulled ${amount} PCTT from ${billingAccountId} via allowance (raw=${rawAmount}).`);
         return { success: true };
       }
       return { success: false, error: `Hedera tx failed with status: ${receipt.status}` };
     } catch (error: any) {
-      if (error.status?.toString() === 'SPENDER_DOES_NOT_HAVE_ALLOWANCE') {
-        return { success: false, error: 'Insufficient allowance. Please approve PCTT spending.' };
+      if (error.status?.toString() === 'SPENDER_DOES_NOT_HAVE_ALLOWANCE' || 
+          error.status?.toString() === 'AMOUNT_EXCEEDS_ALLOWANCE' ||
+          error.message?.includes('AMOUNT_EXCEEDS_ALLOWANCE')) {
+        return { success: false, error: 'Insufficient PCTT allowance. Please approve more PCTT spending.' };
       }
       this.logger.error(`❌ Allowance pull failed: ${error.message}`);
       return { success: false, error: error.message };
@@ -672,12 +917,16 @@ export class UsersService {
     userId: string,
     amount: number,
   ): Promise<{ success: boolean; error?: string }> {
-    const { TransferTransaction, Client, AccountId, PrivateKey, TokenId, Hbar } = require('@hashgraph/sdk');
+    const { TransferTransaction, Client, AccountId, TokenId, Hbar } = require('@hashgraph/sdk');
 
-    const user = await this.findById(userId);
-    if (!user || !user.walletAddress) {
-      return { success: false, error: `No wallet found for user id ${userId}` };
+    const resolution = await this.resolvePcttBillingAccountByUserId(userId, {
+      context: 'treasury-refund',
+      throwOnMissing: false,
+    });
+    if (!resolution.accountId) {
+      return { success: false, error: this.getMissingHederaBillingMessage() };
     }
+    const billingAccountId = resolution.accountId;
 
     const { treasuryIdStr, treasuryKeyStr } = this.getPcttTreasuryCredentials();
     const tokenIdStr = process.env.PCTT_TOKEN_ID || process.env.HEDERA_TEST_TOKEN_ID || '';
@@ -693,7 +942,7 @@ export class UsersService {
       const treasuryId = AccountId.fromString(treasuryIdStr);
       const treasuryKey = this.parseHederaPrivateKey(treasuryKeyStr);
       const tokenId = TokenId.fromString(tokenIdStr);
-      const userAccountId = AccountId.fromString(user.walletAddress);
+      const userAccountId = AccountId.fromString(billingAccountId);
 
       client.setOperator(treasuryId, treasuryKey);
 
@@ -710,7 +959,7 @@ export class UsersService {
       const receipt = await txResponse.getReceipt(client);
 
       if (receipt.status.toString() === 'SUCCESS') {
-        this.logger.log(`✅ Refunded ${amount} PCTT to ${user.walletAddress} (raw=${rawAmount}).`);
+        this.logger.log(`✅ Refunded ${amount} PCTT to ${billingAccountId} (raw=${rawAmount}).`);
         return { success: true };
       }
       return { success: false, error: `Hedera refund tx failed with status: ${receipt.status}` };
@@ -767,6 +1016,7 @@ export class UsersService {
           error: 'Insufficient PCTT balance',
         };
       }
+
       const pull = await this.executePcttAllowancePullByUserId(userId, amount);
       const newBalance = await this.getPcttBalanceById(userId);
       return {

@@ -894,8 +894,10 @@ export class UsersService {
       }
       return { success: false, error: `Hedera tx failed with status: ${receipt.status}` };
     } catch (error: any) {
-      if (error.status?.toString() === 'SPENDER_DOES_NOT_HAVE_ALLOWANCE') {
-        return { success: false, error: 'Insufficient allowance. Please approve PCTT spending.' };
+      if (error.status?.toString() === 'SPENDER_DOES_NOT_HAVE_ALLOWANCE' || 
+          error.status?.toString() === 'AMOUNT_EXCEEDS_ALLOWANCE' ||
+          error.message?.includes('AMOUNT_EXCEEDS_ALLOWANCE')) {
+        return { success: false, error: 'Insufficient PCTT allowance. Please approve more PCTT spending.' };
       }
       this.logger.error(`❌ Allowance pull failed: ${error.message}`);
       return { success: false, error: error.message };

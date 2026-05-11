@@ -27,6 +27,7 @@ from app.services.backtest_metrics import (
     validate_backtest_metrics,
 )
 from app.services.backtest_costs import CostModel
+from app.services.backtest_reliability import compute_reliability_score
 from app.services.indicators import (
     compute_rsi,
     compute_macd,
@@ -442,10 +443,7 @@ class BacktestingService:
             fold_trades = simulate_prediction_trades(
                 test_preds, test_prices,
                 stop_loss_pct, take_profit_pct, min_confidence,
-                slippage_bps, fee_bps, intrabar_sequence=intrabar_sequence,
-                latency_ms=latency_ms,
-                position_sizing=position_sizing,
-                position_fraction=position_fraction,
+                slippage_bps, fee_bps,
             )
 
             fold_metrics = compute_trade_metrics(fold_trades)
@@ -510,10 +508,7 @@ class BacktestingService:
         trades = simulate_prediction_trades(
             predictions, prices,
             stop_loss_pct, take_profit_pct, min_confidence,
-            slippage_bps, fee_bps, intrabar_sequence=intrabar_sequence,
-            latency_ms=latency_ms,
-            position_sizing=position_sizing,
-            position_fraction=position_fraction,
+            slippage_bps, fee_bps,
         )
 
         trade_metrics = compute_trade_metrics(trades)

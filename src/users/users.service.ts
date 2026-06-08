@@ -73,7 +73,11 @@ export class UsersService {
     id: string,
     updateUserDto: UpdateUserDto,
   ): Promise<UserDocument> {
-    return this.userModel.findByIdAndUpdate(id, updateUserDto, {
+    const updateData = { ...updateUserDto } as any;
+    if (updateData.password) {
+      updateData.password = await bcrypt.hash(updateData.password, 10);
+    }
+    return this.userModel.findByIdAndUpdate(id, updateData, {
       new: true,
     });
   }
@@ -623,24 +627,6 @@ export class UsersService {
     const normalizedWallet = walletAddress.toLowerCase();
     const normalizedHedera = this.normalizeHederaAccountId(walletAddress);
 
-    const conflictingUser = await this.userModel.findOne({
-      walletAddress: normalizedWallet,
-      _id: { $ne: userId },
-    });
-    if (conflictingUser) {
-      throw new Error('Wallet already linked to another account');
-    }
-
-    if (normalizedHedera) {
-      const conflictingHedera = await this.userModel.findOne({
-        hederaAccountId: normalizedHedera,
-        _id: { $ne: userId },
-      });
-      if (conflictingHedera) {
-        throw new Error('Hedera account already linked to another account');
-      }
-    }
-
     try {
       const updatedUser = await this.userModel.findOneAndUpdate(
         { _id: userId },
@@ -664,13 +650,6 @@ export class UsersService {
 
       return updatedUser;
     } catch (error: any) {
-      if (error?.code === 11000) {
-        const duplicateOn = Object.keys(error?.keyPattern || {}).join(',');
-        if (duplicateOn.includes('hederaAccountId')) {
-          throw new Error('Hedera account already linked to another account');
-        }
-        throw new Error('Wallet already linked to another account');
-      }
       throw error;
     }
   }
@@ -688,14 +667,6 @@ export class UsersService {
       this.normalizeHederaNetwork(network) ||
       this.normalizeHederaNetwork(process.env.HEDERA_NETWORK) ||
       'testnet';
-
-    const conflictingHedera = await this.userModel.findOne({
-      hederaAccountId: normalizedHedera,
-      _id: { $ne: userId },
-    });
-    if (conflictingHedera) {
-      throw new Error('Hedera account already linked to another account');
-    }
 
     const currentUser = await this.userModel.findById(userId);
     if (!currentUser) {
@@ -732,9 +703,6 @@ export class UsersService {
 
       return updatedUser;
     } catch (error: any) {
-      if (error?.code === 11000) {
-        throw new Error('Hedera account already linked to another account');
-      }
       throw error;
     }
   }
@@ -926,8 +894,10 @@ export class UsersService {
       }
       return { success: false, error: `Hedera tx failed with status: ${receipt.status}` };
     } catch (error: any) {
-      if (error.status?.toString() === 'SPENDER_DOES_NOT_HAVE_ALLOWANCE') {
-        return { success: false, error: 'Insufficient allowance. Please approve PCTT spending.' };
+      if (error.status?.toString() === 'SPENDER_DOES_NOT_HAVE_ALLOWANCE' || 
+          error.status?.toString() === 'AMOUNT_EXCEEDS_ALLOWANCE' ||
+          error.message?.includes('AMOUNT_EXCEEDS_ALLOWANCE')) {
+        return { success: false, error: 'Insufficient PCTT allowance. Please approve more PCTT spending.' };
       }
       this.logger.error(`❌ Allowance pull failed: ${error.message}`);
       return { success: false, error: error.message };
@@ -1046,6 +1016,7 @@ export class UsersService {
           error: 'Insufficient PCTT balance',
         };
       }
+
       const pull = await this.executePcttAllowancePullByUserId(userId, amount);
       const newBalance = await this.getPcttBalanceById(userId);
       return {

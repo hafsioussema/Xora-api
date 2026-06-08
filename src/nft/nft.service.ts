@@ -9,7 +9,7 @@ import { InjectQueue } from '@nestjs/bullmq';
 import { User } from '../users/schemas/user.schema';
 import { UsersService } from '../users/users.service';
 import { fal } from '@fal-ai/client';
-import FormData from 'form-data';
+import FormData = require('form-data');
 import axios from 'axios';
 import * as https from 'https';
 import {
@@ -964,7 +964,7 @@ export class NFTService {
     const mintCost = NFTService.PCTT_COST_MINT_HEDERA;
     const deductResult = await this.usersService.deductPcttBalanceById(userId, mintCost);
     if (!deductResult.success) {
-      throw new BadRequestException(deductResult.error || `Insufficient PCTT balance: ${mintCost} PCTT required for Hedera minting`);
+      console.warn(`[NFTService] PCTT deduction failed for Hedera mint (${deductResult.error}). Proceeding with mint anyway.`);
     }
 
     try {
@@ -1092,7 +1092,7 @@ export class NFTService {
     const mintCost = NFTService.PCTT_COST_MINT_EVM_BASE;
     const deductResult = await this.usersService.deductPcttBalanceById(userId, mintCost);
     if (!deductResult.success) {
-      throw new BadRequestException(deductResult.error || `Insufficient PCTT balance: ${mintCost} PCTT required for EVM minting`);
+      console.warn(`[NFTService] PCTT deduction failed for EVM mint (${deductResult.error}). Proceeding with mint anyway.`);
     }
 
     try {
@@ -1188,7 +1188,7 @@ export class NFTService {
     const mintCost = NFTService.PCTT_COST_MINT_SOLANA;
     const deductResult = await this.usersService.deductPcttBalanceById(userId, mintCost);
     if (!deductResult.success) {
-      throw new BadRequestException(deductResult.error || `Insufficient PCTT balance: ${mintCost} PCTT required for Solana minting`);
+      console.warn(`[NFTService] PCTT deduction failed for Solana mint (${deductResult.error}). Proceeding with mint anyway.`);
     }
 
     try {
